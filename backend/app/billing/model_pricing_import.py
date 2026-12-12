@@ -28,7 +28,7 @@ router = APIRouter(prefix="/site/admin/model-pricing/import", tags=["site-admin"
 class PreviewInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     source_version: str
-    model_ids: list[str] | None = None
+    model_ids: list[str] | None = Field(default=None, max_length=5000)
     refresh: bool = False
     reference_fingerprint: str | None = None
 
@@ -46,6 +46,9 @@ class ApplyInput(BaseModel):
     source_version: str
     reference_fingerprint: str
     selections: list[ApplySelection] = Field(max_length=500)
+    batch_id: str | None = Field(default=None, max_length=120)
+    batch_index: int | None = Field(default=None, ge=0)
+    batch_count: int | None = Field(default=None, ge=1, le=100)
 
 
 def _source_info(*, fetched_at=None, version=None, cached=False, stale=False, error=None):
@@ -63,6 +66,8 @@ def _fetch(*, refresh=False):
         response = httpx.get(SOURCE_URL, timeout=20, follow_redirects=True)
         response.raise_for_status()
         body = response.json()
+        if not isinstance(body, dict):
+            raise ValueError("models.dev 返回格式不是对象")
         raw = json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
         version = hashlib.sha256(raw).hexdigest()
         _cache = {"body": body, "version": version, "fetched_at": datetime.now(timezone.utc)}
@@ -97,11 +102,20 @@ def _credits(cost, credits_per_yuan):
 
 def _iter_models(body):
     for provider_id, provider in (body or {}).items():
-        if not isinstance(provider, dict):
+        if not isinstance(provider_id, str) or len(provider_id) > 120 or not isinstance(provider, dict):
             continue
-        for model_id, model in (provider.get("models") or {}).items():
-            if isinstance(model, dict):
+        models = provider.get("models")
+        if not isinstance(models, dict):
+            continue
+        for model_id, model in models.items():
+            if isinstance(model_id, str) and len(model_id) <= 300 and isinstance(model, dict):
                 yield provider_id, provider, model_id, model
+
+
+def _bounded_text(value, fallback, limit):
+    if not isinstance(value, str) or not value.strip():
+        return fallback
+    return value.strip()[:limit]
 
 
 def _source_key(provider_id, model_id):
@@ -125,9 +139,12 @@ def _model_entry(provider_id, provider, model_id, model, credits_per_yuan, exist
         prices[capability] = {"capability": capability, "unit": "tokens", "unit_size": unit_size,
                               "credits_per_unit": credits, "enabled": True}
     status = "existing" if existing else "new"
+    model_name = _bounded_text(model.get("name"), model_id, 120)
+    provider_name = _bounded_text(provider.get("name"), provider_id, 120)
+    canonical_model_id = _bounded_text(model.get("canonical_model_id"), "", 300) or None
     metadata = {"source": SOURCE_NAME, "source_key": source_key, "source_url": SOURCE_URL, "source_model_id": model_id,
-                "provider_id": provider_id, "provider_name": provider.get("name", provider_id),
-                "name": model.get("name", model_id), "canonical_model_id": model.get("canonical_model_id"),
+                "provider_id": provider_id, "provider_name": provider_name,
+                "name": model_name, "canonical_model_id": canonical_model_id,
                 "modalities": model.get("modalities", {}), "context_limit": (model.get("limit") or {}).get("context"),
                 "output_limit": (model.get("limit") or {}).get("output"), "cost_usd_per_1m": cost,
                 "last_updated": model.get("last_updated"), "release_date": model.get("release_date")}
@@ -141,8 +158,8 @@ def _model_entry(provider_id, provider, model_id, model, credits_per_yuan, exist
         action, reason = "updated", None
     else:
         action, reason = "new", None
-    return {"model_id": source_key, "source_model_id": model_id, "provider_id": provider_id, "provider_name": provider.get("name", provider_id),
-            "id": source_key, "name": model.get("name", model_id), "canonical_model_id": model.get("canonical_model_id"),
+    return {"model_id": source_key, "source_model_id": model_id, "provider_id": provider_id, "provider_name": provider_name,
+            "id": source_key, "name": model_name, "canonical_model_id": canonical_model_id,
             "modalities": model.get("modalities", {}), "context_limit": metadata["context_limit"],
             "output_limit": metadata["output_limit"], "prices": cost, "currency": "USD", "unit": "per_1m_tokens",
             "status": status, "action": action, "reason": reason, "metadata": metadata,

@@ -34,6 +34,8 @@
 
 管理员先用 `POST /site/admin/model-pricing/import/preview` 携带 `source_version` 和可选 `model_ids` 预览，再显式选择 `new` 或 `update` 调用 `POST /site/admin/model-pricing/import/apply`。应用前会重新抓取并校验源版本、共享模型版本；冲突只跳过，不覆盖新修改。导入只更新所选 `CatalogModel` 的基准价和来源元数据，不创建或启用供应商映射，不修改供应商倍率、别名或历史账单。
 
+单次应用最多 500 个模型；更大的选择应由管理界面分批提交。每批都是独立事务：若源或参考套餐在后续批次变化，服务端返回 409，之前已成功提交的批次不会回滚；调用方必须向管理员展示实际已提交批次数量，不能把分批过程伪报为全量原子回滚。
+
 价格换算固定 USD=CNY 1:1，无汇率、利润或手续费。每元积分沿用充值套餐目录中 `reference_package` 的最大 `credits_per_yuan`。原始价格是每百万 Token：后端统一先尝试每 1000 Token 的积分值；若四位小数无法精确表示，再使用每 1,000,000 Token 的单位；两者都无法在既有四位小数/上限内精确表示时返回 `precision_overflow`。预览和应用共用同一换算函数，`after` 直接返回管理页使用的 `policies`，前端不重复计算。
 
 不可同步项会保留原模型并标记原因：`missing_cost`、`missing_capability_price`、`tiered_cost`、`unsupported_unit`、`invalid_price`、`precision_overflow`、`alias_conflict`、`version_conflict` 或 `source_unavailable`。手动定价不会自动覆盖；只有管理员在预览后明确选择的模型才会应用。
