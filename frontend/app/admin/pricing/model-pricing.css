@@ -4,6 +4,12 @@
   display: grid;
   gap: var(--form-section-gap);
   padding-bottom: var(--form-section-gap);
+  /* 单列网格的子项默认 min-width:auto，长内容会把列撑出容器。 */
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.pricing-board > * {
+  min-width: 0;
 }
 
 .pricing-summary-strip {
