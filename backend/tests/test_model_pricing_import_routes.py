@@ -1,0 +1,150 @@
+from decimal import Decimal
+from uuid import UUID
+
+import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+from app.billing import model_pricing_import as importer
+from app.infra.db import get_db
+from app.infra.db import Base
+from app.models import CatalogModel
+
+SOURCE = "source-v1"
+FINGERPRINT = "package-v1"
+
+
+def fake_source():
+    return {
+        "provider-a": {"name": "Provider A", "models": {
+            "model-a": {"name": "Model A", "modalities": {"input": ["text"], "output": ["text"]},
+                         "limit": {"context": 8192, "output": 1024},
+                         "cost": {"input": 0.3, "cache_read": 0.03, "output": 1.5}},
+        }},
+    }
+
+
+def fake_reference(_db):
+    return object(), Decimal("100"), {"id": "starter", "credits_per_yuan": "100"}, FINGERPRINT
+
+
+@pytest.fixture
+def admin_app(monkeypatch):
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    CatalogModel.__table__.create(engine)
+    db = Session(engine)
+    app = FastAPI()
+    app.include_router(importer.router)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[importer.site_admin] = lambda: object()
+    monkeypatch.setattr(importer, "_reference", fake_reference)
+    monkeypatch.setattr(importer, "_fetch", lambda refresh=False: (fake_source(), {
+        "url": importer.SOURCE_URL, "version": SOURCE, "fetched_at": "2026-01-01T00:00:00+00:00",
+        "cached": False, "stale": False, "age_seconds": 0, "error": None,
+    }))
+    with TestClient(app) as client:
+        yield client, db, app
+    db.close()
+    engine.dispose()
+
+
+def apply_new(client):
+    return client.post("/site/admin/model-pricing/import/apply", json={
+        "source_version": SOURCE, "reference_fingerprint": FINGERPRINT,
+        "selections": [{"model_id": "provider-a:model-a", "action": "new", "allow_manual_override": False}],
+    })
+
+
+def test_preview_new_repeat_update_and_fingerprint_guard(admin_app, monkeypatch):
+    client, db, _ = admin_app
+    listed = client.get("/site/admin/model-pricing/import/models.dev")
+    assert listed.status_code == 200
+    assert listed.json()["models"][0]["model_id"] == "provider-a:model-a"
+    preview = client.post("/site/admin/model-pricing/import/preview", json={"source_version": SOURCE})
+    assert preview.status_code == 200
+    item = preview.json()["items"][0]
+    assert item["action"] == "new" and item["after"]["policies"][0]["unit_size"] == 1000
+
+    applied = apply_new(client)
+    assert applied.status_code == 200 and applied.json()["applied"][0]["action"] == "new"
+    catalog = db.scalar(select(CatalogModel).where(CatalogModel.source_key == "provider-a:model-a"))
+    assert catalog is not None
+
+    repeat = client.post("/site/admin/model-pricing/import/preview", json={"source_version": SOURCE})
+    repeat_item = repeat.json()["items"][0]
+    assert repeat_item["action"] == "unchanged"
+    assert repeat_item["catalog_model_id"] == str(catalog.id) and repeat_item["version"] == 1
+
+    monkeypatch.setattr(importer, "_reference", lambda _db: (object(), Decimal("200"), {"id": "changed"}, "changed"))
+    guarded = client.post("/site/admin/model-pricing/import/apply", json={
+        "source_version": SOURCE, "reference_fingerprint": FINGERPRINT,
+        "selections": [{"model_id": "provider-a:model-a", "action": "update", "catalog_model_id": str(catalog.id), "version": catalog.version}],
+    })
+    assert guarded.status_code == 409
+    db.refresh(catalog)
+    assert catalog.version == 1
+
+
+def test_update_requires_version_and_succeeds_with_preview_identity(admin_app, monkeypatch):
+    client, db, _ = admin_app
+    created = apply_new(client).json()["applied"][0]
+    row = db.get(CatalogModel, UUID(created["catalog_model_id"]))
+    monkeypatch.setattr(importer, "_reference", fake_reference)
+    missing = client.post("/site/admin/model-pricing/import/apply", json={
+        "source_version": SOURCE, "reference_fingerprint": FINGERPRINT,
+        "selections": [{"model_id": "provider-a:model-a", "action": "update"}],
+    }).json()
+    assert missing["skipped"][0]["reason"] == "version_conflict"
+    updated = client.post("/site/admin/model-pricing/import/apply", json={
+        "source_version": SOURCE, "reference_fingerprint": FINGERPRINT,
+        "selections": [{"model_id": "provider-a:model-a", "action": "update", "catalog_model_id": str(row.id), "version": row.version}],
+    })
+    assert updated.status_code == 200 and updated.json()["applied"][0]["action"] == "updated"
+    db.refresh(row)
+    assert row.version == 2
+
+
+def test_manual_price_warning_and_explicit_override(admin_app):
+    client, db, _ = admin_app
+    created = apply_new(client).json()["applied"][0]
+    row = db.get(CatalogModel, UUID(created["catalog_model_id"]))
+    prices = {**row.prices, "llm_input_tokens": {**row.prices["llm_input_tokens"], "credits_per_unit": "9"}}
+    row.prices = prices
+    db.commit()
+    preview = client.post("/site/admin/model-pricing/import/preview", json={"source_version": SOURCE}).json()
+    assert preview["items"][0]["warnings"] == ["manual_pricing"]
+    skipped = client.post("/site/admin/model-pricing/import/apply", json={
+        "source_version": SOURCE, "reference_fingerprint": FINGERPRINT,
+        "selections": [{"model_id": "provider-a:model-a", "action": "update", "catalog_model_id": str(row.id), "version": row.version}],
+    }).json()
+    assert skipped["skipped"][0]["reason"] == "manual_pricing"
+    applied = client.post("/site/admin/model-pricing/import/apply", json={
+        "source_version": SOURCE, "reference_fingerprint": FINGERPRINT,
+        "selections": [{"model_id": "provider-a:model-a", "action": "update", "catalog_model_id": str(row.id), "version": row.version, "allow_manual_override": True}],
+    })
+    assert applied.status_code == 200 and applied.json()["applied"][0]["action"] == "updated"
+
+
+def test_refresh_failure_is_rejected_without_write(admin_app, monkeypatch):
+    client, db, _ = admin_app
+    before = apply_new(client).json()["applied"][0]
+    row = db.get(CatalogModel, UUID(before["catalog_model_id"]))
+    monkeypatch.setattr(importer, "_fetch", lambda refresh=False: (_ for _ in ()).throw(HTTPException(503, "source down")))
+    failed = client.post("/site/admin/model-pricing/import/apply", json={
+        "source_version": SOURCE, "reference_fingerprint": FINGERPRINT,
+        "selections": [{"model_id": "provider-a:model-a", "action": "update", "catalog_model_id": str(row.id), "version": row.version}],
+    })
+    assert failed.status_code == 503
+    db.refresh(row)
+    assert row.version == 1
+
+
+def test_imported_price_is_stored_in_existing_catalog_shape(admin_app):
+    client, db, _ = admin_app
+    result = apply_new(client)
+    assert result.status_code == 200
+    row = db.scalar(select(CatalogModel).where(CatalogModel.source_key == "provider-a:model-a"))
+    assert row.prices["llm_input_tokens"]["credits_per_unit"] == "0.03"

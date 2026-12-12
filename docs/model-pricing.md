@@ -27,3 +27,13 @@
 `0084_catalog_model_pricing` 为每条旧映射独立创建共享模型，原样复制旧价格、单位、启用状态及来源版本，保留原映射和所有关联 ID；已有供应商默认 `1×`、映射无覆盖。迁移不通过名称或别名猜测同一模型，也不动账单、价格快照或既有计费开关。只有管理员显式调整绑定或定价时才改变相应的未来价格；请在重绑旧映射前核对其价格。重绑不会删除旧共享模型，可以重新选择旧绑定。
 
 回退到 `0083_skill_presets` 会将映射的**生效价**展开到旧结构，失去共享关联和倍率配置，但不重写账务。若当前生效价无法用旧结构最多四位小数、原有价格上限精确表示，回退会中止而不是四舍五入。部署或回退时应按既有流程备份并排空旧版 API/Worker；不要在版本混用时结算新的价格快照。仍保留旧工作区定价模式及其既有切换流程，本次数据迁移不替站点激活另一种计费模式。
+
+## models.dev 公开价格导入
+
+`GET /site/admin/model-pricing/import/models.dev` 会实时抓取公开目录，并返回 provider、模型名称与上游 ID、能力（`modalities`）、上下文/输出上限、原始 USD/M 报价、抓取时间和内容哈希版本。临时网络失败时才返回内存缓存，并明确 `cached`、`stale`、`age_seconds` 和错误，不把缺失报价写成免费。
+
+管理员先用 `POST /site/admin/model-pricing/import/preview` 携带 `source_version` 和可选 `model_ids` 预览，再显式选择 `new` 或 `update` 调用 `POST /site/admin/model-pricing/import/apply`。应用前会重新抓取并校验源版本、共享模型版本；冲突只跳过，不覆盖新修改。导入只更新所选 `CatalogModel` 的基准价和来源元数据，不创建或启用供应商映射，不修改供应商倍率、别名或历史账单。
+
+价格换算固定 USD=CNY 1:1，无汇率、利润或手续费。每元积分沿用充值套餐目录中 `reference_package` 的最大 `credits_per_yuan`。原始价格是每百万 Token：后端统一先尝试每 1000 Token 的积分值；若四位小数无法精确表示，再使用每 1,000,000 Token 的单位；两者都无法在既有四位小数/上限内精确表示时返回 `precision_overflow`。预览和应用共用同一换算函数，`after` 直接返回管理页使用的 `policies`，前端不重复计算。
+
+不可同步项会保留原模型并标记原因：`missing_cost`、`missing_capability_price`、`tiered_cost`、`unsupported_unit`、`invalid_price`、`precision_overflow`、`alias_conflict`、`version_conflict` 或 `source_unavailable`。手动定价不会自动覆盖；只有管理员在预览后明确选择的模型才会应用。
