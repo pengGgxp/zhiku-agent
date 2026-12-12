@@ -25,10 +25,13 @@ import {
   importReasonText,
   importSummary,
   isManualPricingWarning,
+  modelFacts,
+  partialFailureText,
   previewPriceRows,
   selectable,
   selectableIds,
   sourceHealth,
+  unitText,
   usdPriceText,
   type ImportApplyResult,
   type ImportApplyItem,
@@ -117,11 +120,14 @@ export function ModelImportPanel({ onApplied }: { onApplied: (receipt: string) =
         ? { catalog_model_id: item.catalog_model_id ?? undefined, version: item.version ?? undefined }
         : {}),
     }));
+    // 分批提交的状态必须在 try 外维护：中途失败时前面的成功结果仍需如实报告。
+    const applied: ImportApplyItem[] = [];
+    const skippedItems: ImportApplyItem[] = [];
+    let submitted = 0;
+    let lastSource: ImportSource | null = null;
+    let failure: unknown = null;
     try {
       // 后端单次上限 500 条，超出必须分批，最后合并回执。
-      const applied: ImportApplyItem[] = [];
-      const skippedItems: ImportApplyItem[] = [];
-      let lastSource: ImportSource | null = null;
       for (const batch of batchSelections(selections)) {
         const result = await request<ImportApplyResult>(`${root}/apply`, json({
           source_version: preview.source.version,
@@ -130,8 +136,14 @@ export function ModelImportPanel({ onApplied }: { onApplied: (receipt: string) =
         }));
         applied.push(...(result.applied ?? []));
         skippedItems.push(...(result.skipped ?? []));
+        submitted += batch.length;
         lastSource = result.source;
       }
+    } catch (error: unknown) {
+      failure = error;
+    }
+
+    if (!failure) {
       setAppliedResult({ applied: applied.length, skipped: skippedItems.length,
         reasons: skippedItems.map((entry) => importReasonText(entry.reason)).filter(Boolean) });
       setPreview(null);
@@ -140,19 +152,39 @@ export function ModelImportPanel({ onApplied }: { onApplied: (receipt: string) =
       setManualAccepted(false);
       // 回执交给父级展示：父级重载数据会卸载本面板。
       onApplied(`已应用 ${applied.length} 个模型${skippedItems.length ? `，跳过 ${skippedItems.length} 个` : ""}。源数据时间为 ${fetchedAtText(lastSource?.fetched_at ?? null)}。`);
-    } catch (error: unknown) {
-      setNotice({ kind: "error", text: errorText(error, "应用同步失败，请重试") });
-      /**
-       * 409 表示套餐指纹或模型版本已变，当前选择不再可信：
-       * 作废选择并要求重新预览，避免用过期版本覆盖。
-       */
-      if (error instanceof ApiError && error.status === 409) {
-        setConflict(true);
-        setPreview(null);
-        setSelected(new Set());
-        setManualAccepted(false);
-      }
-    } finally { setBusy(""); }
+      setBusy("");
+      return;
+    }
+
+    setBusy("");
+    /**
+     * 部分成功必须说清「已成功多少、还剩多少没做」，
+     * 否则管理员会以为整批失败而重复提交已经成功的部分。
+     */
+    const remaining = selections.length - submitted;
+    const reason = errorText(failure, "应用同步失败，请重试");
+    if (applied.length > 0) {
+      // 已有写入：刷新目录让页面反映真实状态，并保留已提交部分的信息。
+      onApplied(partialFailureText(applied.length, remaining, selections.length));
+      setPreview(null);
+      setSelected(new Set());
+      setCatalog(null);
+      setManualAccepted(false);
+      setNotice({ kind: "error",
+        text: `${partialFailureText(applied.length, remaining, selections.length)}${reason}` });
+      return;
+    }
+    setNotice({ kind: "error", text: `${partialFailureText(0, remaining, selections.length)}${reason}` });
+    /**
+     * 409 表示套餐指纹或模型版本已变，当前选择不再可信：
+     * 作废选择并要求重新预览，避免用过期版本覆盖。
+     */
+    if (failure instanceof ApiError && failure.status === 409) {
+      setConflict(true);
+      setPreview(null);
+      setSelected(new Set());
+      setManualAccepted(false);
+    }
   }
 
   const items = preview?.items ?? [];
@@ -172,9 +204,13 @@ export function ModelImportPanel({ onApplied }: { onApplied: (receipt: string) =
     && isManualPricingWarning(item)).length;
 
   function toggleAll() {
+    // 选择集合变化即视为新的授权范围，之前的手动覆盖确认作废。
+    setManualAccepted(false);
     setSelected(allSelected ? new Set() : new Set(selectableIds(items)));
   }
   function toggle(modelId: string) {
+    // 同上：增删任何一项都要求重新确认是否覆盖手动定价。
+    setManualAccepted(false);
     setSelected((current) => {
       const next = new Set(current);
       if (next.has(modelId)) next.delete(modelId); else next.add(modelId);
@@ -318,6 +354,7 @@ function ImportRow({ item, checked, toggle }: {
 }) {
   const canSelect = selectable(item);
   const rows = previewPriceRows(item);
+  const facts = modelFacts(item);
   const reason = importReasonText(item.reason);
   const warning = isManualPricingWarning(item);
   return <li className="import-row" data-action={item.action}>
@@ -339,27 +376,44 @@ function ImportRow({ item, checked, toggle }: {
         上游标识 {item.source_model_id ?? item.model_id}
         {item.provider_id && <span className="import-row-provider"> · {item.provider_id}</span>}
       </code>
+      {/* 能力与上下文用于核对换算到的是同一个模型，而不是同名但能力不同的条目。 */}
+      {facts.length > 0 && <p className="import-row-facts">{facts.join(" · ")}</p>}
       {reason && <p className="import-row-reason" data-warning={warning}>
         <CircleAlert size={13} aria-hidden="true" />{reason}</p>}
     </div>
-    <dl className="import-row-prices">
-      {rows.map((row) => <div key={row.capability} data-changed={row.changed}>
+    {/* 不可同步的行不会被写入，展示价格会让人误以为是目录缺数据而非按分档/精度跳过。 */}
+    {item.action === "skipped" ? null : <dl className="import-row-prices">
+      {rows.map((row) => <div key={row.capability} data-changed={row.changed}
+        data-unit-changed={row.unitChanged}>
         <dt>{row.label}</dt>
         <dd>
           {row.before === null
             /* 新增模型没有原价，直接给新价，不画“— →”误导成变更。 */
-            ? <span className="import-price import-price-after">
-                {row.after === null ? "—" : formatCredits(row.after)}</span>
+            ? (row.after === null
+                /* 无变化的行原本就没这一项，说明保持现状而不是“目录缺数据”。 */
+                ? <span className="import-price import-price-missing">
+                    {item.action === "unchanged" ? "保持现状" : "目录未提供"}</span>
+                : <>
+                    <span className="import-price import-price-after">{formatCredits(row.after)}</span>
+                    <small>{unitText(row.afterUnitSize)}</small>
+                  </>)
             : <>
               <span className={row.changed ? "import-price import-price-before" : "import-price"}>
                 {formatCredits(row.before)}</span>
               {row.changed && <ArrowRight size={13} aria-hidden="true" />}
-              {row.changed && <span className="import-price import-price-after">{formatCredits(row.after ?? 0)}</span>}
+              {row.changed && (row.after === null
+                ? <span className="import-price import-price-missing">不再写入</span>
+                : <span className="import-price import-price-after">{formatCredits(row.after)}</span>)}
             </>}
-          <small>积分 / {row.unitSize.toLocaleString()} Token</small>
+          {/* 前后单位不同时必须分别标注，否则同一数字会被误读成不同量级。 */}
+          {row.unitChanged
+            ? <small className="import-unit-split">
+                原 {unitText(row.beforeUnitSize)} → 新 {unitText(row.afterUnitSize)}
+              </small>
+            : <small>{unitText(row.unitSize)}</small>}
         </dd>
       </div>)}
-    </dl>
+    </dl>}
   </li>;
 }
 

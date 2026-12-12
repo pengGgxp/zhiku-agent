@@ -114,11 +114,17 @@ test("预览逐项对比前后积分，并识别是否变化", () => {
     before: set(policy("llm_input_tokens", 100), policy("llm_output_tokens", 400)),
     after: set(policy("llm_input_tokens", 150), policy("llm_output_tokens", 400)),
   }));
-  assert.equal(rows.length, 2);
+  // 现在固定列出三项（输入、缓存读取、输出），缓存读取前后都没有时为 null。
+  assert.equal(rows.length, 3);
   assert.deepEqual(rows[0], { capability: "llm_input_tokens", label: "输入",
-    before: 100, after: 150, unitSize: 1000, changed: true });
-  assert.deepEqual(rows[1], { capability: "llm_output_tokens", label: "输出",
-    before: 400, after: 400, unitSize: 1000, changed: false });
+    before: 100, after: 150, beforeUnitSize: 1000, afterUnitSize: 1000,
+    unitSize: 1000, unitChanged: false, changed: true, afterMissing: false });
+  assert.deepEqual(rows[2], { capability: "llm_output_tokens", label: "输出",
+    before: 400, after: 400, beforeUnitSize: 1000, afterUnitSize: 1000,
+    unitSize: 1000, unitChanged: false, changed: false, afterMissing: false });
+  assert.equal(rows[1].capability, "llm_cached_input_tokens");
+  assert.equal(rows[1].before, null);
+  assert.equal(rows[1].after, null);
 });
 
 test("新增模型没有基准价时对比为空，并按后端 unit_size 展示", () => {
@@ -130,14 +136,17 @@ test("新增模型没有基准价时对比为空，并按后端 unit_size 展示
   assert.equal(created[0].unitSize, 1000000);
   assert.equal(created[0].changed, true);
   // 单位必须原样取后端返回值，前端不得自行假定 1000。
-  assert.equal(created[1].unitSize, 1000000);
+  assert.equal(created[2].unitSize, 1000000);
+  // 缓存读取在这条预览里没有写入：标记缺失，单位回落到默认值而不冒充有价。
+  assert.equal(created[1].afterMissing, true);
+  assert.equal(created[1].after, null);
 });
 
 test("缺失前后价时不产生虚假的变化", () => {
   const rows = previewPriceRows(item("a", "skipped", { reason: "missing_cost" }));
-  assert.deepEqual(rows.map((row) => row.changed), [false, false]);
-  assert.deepEqual(rows.map((row) => row.before), [null, null]);
-  assert.deepEqual(rows.map((row) => row.after), [null, null]);
+  assert.deepEqual(rows.map((row) => row.changed), [false, false, false]);
+  assert.deepEqual(rows.map((row) => row.before), [null, null, null]);
+  assert.deepEqual(rows.map((row) => row.after), [null, null, null]);
 });
 
 test("价格补零与数字字符串都按原值比较", () => {

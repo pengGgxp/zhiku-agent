@@ -114,6 +114,24 @@ async function main() {
     assert.equal(await confirmBefore.isEnabled(), true, "确认后应可应用");
     record("手动覆盖确认后可应用", { enabled: true });
 
+    // 9d. 选择集合变化后，覆盖授权必须重置（避免沿用旧授权覆盖新选择）
+    const anySelectable = page.locator(".import-row").filter({ hasNot: page.locator('[disabled]') })
+      .locator('input[type=checkbox]').first();
+    const beforeToggle = await confirmBefore.isEnabled();
+    await anySelectable.click();
+    await page.waitForTimeout(250);
+    const afterToggle = await confirmBefore.isEnabled();
+    record("选择变化后覆盖授权重置", { beforeToggle, afterToggle });
+    assert.equal(afterToggle, false, "改动选择后必须重新确认，不能沿用上次授权");
+    const resetCheck = page.getByLabel(/我确认要用公开报价覆盖它们/);
+    assert.equal(await resetCheck.isChecked(), false, "确认框应被清除");
+    // 恢复选择与确认，继续后续流程。
+    await anySelectable.click();
+    await page.waitForTimeout(150);
+    await resetCheck.check();
+    await page.waitForTimeout(150);
+    assert.equal(await confirmBefore.isEnabled(), true, "重新确认后应可应用");
+
     const confirmText = await page.locator(".import-confirm").innerText();
     record("确认区文案", { confirmText });
     assert.match(confirmText, /不改变/, "必须声明不改变倍率等配置");
@@ -124,9 +142,23 @@ async function main() {
     // 10. 前后价格对比：更新项应同时显示旧价与新价
     const priceText = await manualRow.locator(".import-row-prices").innerText();
     record("更新项前后价格", { priceText });
-    assert.match(priceText, /积分 \/ 1,000 Token/, "应展示报价单位");
+    // 三项都要列出：漏掉缓存读取会让管理员以为它没变。
+    for (const label of ["输入", "缓存读取", "输出"]) {
+      assert.match(priceText, new RegExp(label), `应列出「${label}」的写入价`);
+    }
+    // 单位从 1,000,000 变成 1,000，必须分别标注，否则同一数字会被误读量级。
+    assert.match(priceText, /原 积分 \/ 1,000,000 Token → 新 积分 \/ 1,000 Token/,
+      "单位变化时必须同时标注原单位与新单位");
+    record("单位变化分别标注", { unitChanged: true });
     const beforeCount = await manualRow.locator(".import-price-before").count();
     assert.ok(beforeCount >= 1, "更新项应显示原价");
+
+    // 10b. 模型信息（能力/上下文）可用于核对是同一个模型
+    const facts = await manualRow.locator(".import-row-facts").innerText();
+    record("模型信息", { facts });
+    assert.match(facts, /上下文/, "应展示上下文容量");
+    assert.match(facts, /输出上限/, "应展示输出上限");
+    assert.match(facts, /输入 text/, "应展示输入模态");
 
     // 11. 桌面截图
     await page.screenshot({ path: path.join(shots, "import-desktop-1440.png"), fullPage: true });

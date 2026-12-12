@@ -265,6 +265,26 @@
 
 .import-row-reason svg { flex-shrink: 0; margin-top: 3px; }
 
+/* 能力与上下文，用于核对是同一个模型 */
+.import-row-facts {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+/* 某项在同步后没有价格时必须明确说明，不能显示成 0 */
+.import-price-missing {
+  color: var(--warning-foreground);
+  font-size: var(--form-label-size);
+}
+
+/* 前后单位不一致时分别标注，避免同一数字被误读成不同量级 */
+.import-unit-split {
+  color: var(--warning-foreground) !important;
+}
+
 /* 前后价格 */
 .import-row-prices {
   display: grid;

@@ -110,6 +110,12 @@ export type ImportPreviewItem = {
   version?: number | null;
   /** 已存在的共享模型 ID；更新时须随版本一起提交。 */
   catalog_model_id?: string | null;
+  /** 公开目录里的能力与容量，供管理员核对是否与预期模型一致。 */
+  context_limit?: number | null;
+  output_limit?: number | null;
+  modalities?: { input?: string[]; output?: string[] } | null;
+  /** 原始美元报价（每百万 Token），用于对照换算结果。 */
+  quoted?: { input?: number | null; output?: number | null; cache_read?: number | null } | null;
   source?: { id: string; name: string } | null;
 };
 
@@ -295,13 +301,17 @@ export function formatDecimal(value: number) {
 }
 
 /**
- * 某条预览前后的输入/输出积分对比，供确认前核对。
+ * 某条预览前后的三项积分对比，供确认前核对。
+ *
+ * 输入、缓存读取、输出都要列出：三者会分别写入共享模型，漏掉缓存读取
+ * 会让管理员以为它没变。各自带单位，单位不同（1000 与 1000000）时
+ * 必须分别标注，否则同一个数字会被误读成不同量级的价。
  *
  * Args:
  *   item: 预览条目。
  *
  * Returns:
- *   输入、输出的 before/after 文本。
+ *   三项能力的 before/after 与各自单位。
  */
 export function previewPriceRows(item: ImportPreviewItem) {
   const pick = (set: PriceSet | null | undefined, capability: string) =>
@@ -309,20 +319,87 @@ export function previewPriceRows(item: ImportPreviewItem) {
   const row = (capability: string, label: string) => {
     const before = pick(item.before, capability);
     const after = pick(item.after, capability);
+    const beforeUnit = before?.unit_size ?? null;
+    const afterUnit = after?.unit_size ?? null;
     return {
       capability,
       label,
       before: before?.credits_per_unit ?? null,
       after: after?.credits_per_unit ?? null,
+      beforeUnitSize: beforeUnit,
+      afterUnitSize: afterUnit,
       unitSize: after?.unit_size ?? before?.unit_size ?? 1000,
+      /** 前后单位不同时界面必须分别标注，避免误读量级。 */
+      unitChanged: beforeUnit !== null && afterUnit !== null && beforeUnit !== afterUnit,
       // 按数值比较："100.00" 与 100 是同一个价格，不能误报成更新。
       changed: !samePrice(before?.credits_per_unit, after?.credits_per_unit),
+      /** 该项在同步后没有价格（缺报价），界面要明确提示而不是显示 0。 */
+      afterMissing: !after,
     };
   };
   return [
     row("llm_input_tokens", "输入"),
+    row("llm_cached_input_tokens", "缓存读取"),
     row("llm_output_tokens", "输出"),
   ];
+}
+
+/**
+ * 单位数值的可读标注，用于同一行内区分前后单位。
+ *
+ * Args:
+ *   unitSize: 每单位 Token 数。
+ */
+export function unitText(unitSize: number | null | undefined) {
+  if (unitSize === null || unitSize === undefined) return "—";
+  return `积分 / ${unitSize.toLocaleString()} Token`;
+}
+
+/**
+ * 模型信息的可读摘要：上下文、输出上限与输入模态。
+ *
+ * 管理员需要据此核对换算到的确实是公开目录里的同一个模型，
+ * 而不是同名但能力不同的条目。
+ *
+ * Args:
+ *   item: 预览条目。
+ *
+ * Returns:
+ *   逐项文案；缺失的项不编造。
+ */
+export function modelFacts(item: ImportPreviewItem) {
+  const facts: string[] = [];
+  if (item.context_limit) facts.push(`上下文 ${formatCount(item.context_limit)}`);
+  if (item.output_limit) facts.push(`输出上限 ${formatCount(item.output_limit)}`);
+  const input = item.modalities?.input ?? [];
+  if (input.length) facts.push(`输入 ${input.join("、")}`);
+  return facts;
+}
+
+/**
+ * 大数值的可读展示（1050000 → 1,050,000）。
+ *
+ * Args:
+ *   value: 正整数。
+ */
+export function formatCount(value: number) {
+  return value.toLocaleString("zh-CN");
+}
+
+/**
+ * 分批应用的部分成功摘要。
+ *
+ * 多批提交中途失败时，必须同时说明「前面已成功多少」与「后面还有多少没做完」，
+ * 否则管理员会以为整批失败而重复提交已成功的部分。
+ *
+ * Args:
+ *   applied: 已成功条数。
+ *   remaining: 尚未提交或失败的条数。
+ *   total: 本次选中的总条数。
+ */
+export function partialFailureText(applied: number, remaining: number, total: number) {
+  if (applied <= 0) return `本次没有模型应用成功，${remaining} 个未应用。`;
+  return `已成功应用 ${applied} 个，剩余 ${remaining} 个未应用（共选中 ${total} 个）。`;
 }
 
 /**
