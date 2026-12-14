@@ -187,11 +187,12 @@ def test_catalog_pricing_upgrade_preserves_alias_rates_and_historical_billing(au
             assert historical(db) == before
 
         with engine.begin() as db:
+            revision_before_downgrade = db.scalar(text("SELECT version_num FROM alembic_version"))
             db.execute(text("UPDATE site_model_providers SET multiplier_override=0.1111 WHERE id=:id"), {"id": mappings[0]})
         refused = migrate("downgrade", "0083_skill_presets", check=False)
         assert refused.returncode != 0 and "ValueError" in refused.stderr.decode("utf-8", errors="replace")
         with engine.begin() as db:
-            assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0084_catalog_model_pricing"
+            assert db.scalar(text("SELECT version_num FROM alembic_version")) == revision_before_downgrade
             db.execute(text("UPDATE site_model_providers SET multiplier_override=2 WHERE id=:id"), {"id": mappings[0]})
         migrate("downgrade", "0083_skill_presets")
         with engine.connect() as db:

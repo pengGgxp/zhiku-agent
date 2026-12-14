@@ -43,7 +43,7 @@ def configure(accounts, monkeypatch):
     c = connection(client)
     config = {"generate": True, "edit": True, "specs": [{"operation": op, "size": "1024x1024", "quality": "standard", "credits_per_image": 3.25} for op in ("generate", "edit")]}
     result = client.post(f"/site/admin/model-connections/{c['id']}/models", json={"connection_version": 1,
-        "models": [{**model(c), "supports_chat": False, "policies": [], "image_config": config}]})
+        "models": [{**model(c, enabled=True), "supports_chat": False, "image_config": config}]})
     assert result.status_code == 201, result.text
     identifier = result.json()[0]["id"]
     saved = client.put("/site/admin/image-models", json={"version": 0, "generate_model_id": identifier, "edit_model_id": identifier})
