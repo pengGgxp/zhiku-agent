@@ -7,6 +7,8 @@ import sqlalchemy as sa
 revision = "0084_catalog_model_pricing"
 down_revision = "0083_skill_presets"
 branch_labels = depends_on = None
+# 旧应用依赖已移除的定价列，不能只回滚应用镜像。
+RESTORE_BACKUP_REQUIRED = True
 
 
 def upgrade():

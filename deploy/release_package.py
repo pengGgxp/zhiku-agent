@@ -12,6 +12,10 @@ import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from alembic_protection import (
+    AUTOMATIC_APP_ROLLBACK, applied_path, load_revisions, resolve_rollback_policy,
+)
+
 VERSION_RE = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+$")
 IMAGE_PACKAGES = ("backend", "web")
 COPIES = {
@@ -66,6 +70,7 @@ def build(
     commit: str,
     image_prefix: str,
     alembic_head: str,
+    previous_alembic_head: str | None = None,
 ) -> Path:
     if not VERSION_RE.fullmatch(version):
         raise ValueError("invalid release version")
@@ -82,6 +87,16 @@ def build(
         "worker": references["backend"],
         "web": references["web"],
     }
+    revisions = load_revisions(backend_root / "alembic" / "versions")
+    if applied_path(revisions, previous_alembic_head, alembic_head) is None:
+        raise ValueError("cannot establish the Alembic path from the previous release to head")
+    database_rollback = resolve_rollback_policy(
+        revisions,
+        manifest_policy=os.environ.get("RELEASE_DATABASE_ROLLBACK", AUTOMATIC_APP_ROLLBACK),
+        current=previous_alembic_head,
+        head=alembic_head,
+        previous_head=previous_alembic_head,
+    )
     staging = output / "release"
     if staging.exists():
         shutil.rmtree(staging)
@@ -109,15 +124,9 @@ def build(
         "images": images,
         "config_contract": 1,
         "alembic_head": alembic_head,
-        "database_rollback": os.environ.get(
-            "RELEASE_DATABASE_ROLLBACK", "automatic-app-rollback"
-        ),
+        "database_rollback": database_rollback,
         "database_backup_strategy": "full",
     }
-    if manifest["database_rollback"] not in {
-        "automatic-app-rollback", "restore-backup-required"
-    }:
-        raise ValueError("invalid database rollback policy")
     write_text_lf(staging / "release.json", json.dumps(manifest, indent=2) + "\n")
     write_text_lf(
         staging / "release-policy.json",
@@ -169,6 +178,7 @@ def main() -> int:
     parser.add_argument("--commit", required=True)
     parser.add_argument("--image-prefix", required=True)
     parser.add_argument("--alembic-head", required=True)
+    parser.add_argument("--previous-alembic-head")
     args = parser.parse_args()
     try:
         build(
@@ -180,6 +190,7 @@ def main() -> int:
             commit=args.commit,
             image_prefix=args.image_prefix,
             alembic_head=args.alembic_head,
+            previous_alembic_head=args.previous_alembic_head,
         )
     except (OSError, ValueError) as exc:
         print(f"release package failed: {exc}", file=sys.stderr)
