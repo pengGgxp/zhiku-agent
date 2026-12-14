@@ -30,6 +30,7 @@ import {
   type PreviewRequest,
 } from "../../model-pricing";
 import { usePricingPreview } from "./use-pricing-preview";
+import { ModelImportPanel } from "./model-import-panel";
 import "../../billing.css";
 import "./model-pricing.css";
 
@@ -128,6 +129,11 @@ export function ModelPricingBoard() {
           <button className="secondary" onClick={() => void resource.reload()}>重新加载</button></div>)}
     <AdminLoad loading={resource.loading} error={resource.error} retry={resource.reload}>
       {catalog && <div className="pricing-board pricing-editor">
+        <ModelImportPanel onApplied={(receipt) => {
+          // 回执由页面持有：面板重载期间会被卸载，面板内提示会丢失。
+          setNotice({ kind: "success", text: receipt });
+          void resource.reload();
+        }} />
         <ModelBaseSection
           catalog={catalog} model={model} select={setModelId}
           busy={busy} setBusy={setBusy} notice={setNotice} replace={replaceModel} refresh={refresh} />

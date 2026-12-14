@@ -224,6 +224,8 @@ class CatalogModel(Base):
     prices: Mapped[dict] = mapped_column(JSON, default=dict)
     template_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     version: Mapped[int] = mapped_column(Integer, default=1)
+    source_key: Mapped[str | None] = mapped_column(String(500), nullable=True, unique=True)
+    source_metadata: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
 
 
 class SiteModelProvider(Base):
