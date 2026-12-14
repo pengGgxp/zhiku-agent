@@ -13,7 +13,8 @@ from app.identity.site_admin import router as accounts_router
 from app.identity.site_auth import router as authentication_router
 from app.images.routes import admin_router as image_models_router
 from app.model_catalog.connections import router as connections_router
-from app.model_catalog.shared_providers import router as providers_router
+from app.model_catalog.shared_providers import mapping_router, router as providers_router
+from app.model_catalog.supplier_sync import router as supplier_sync_router
 from app.model_catalog.thinking_admin import router as thinking_router
 from app.payments.settings import router as payments_router
 from app.search.settings import admin_router as search_router
@@ -29,7 +30,7 @@ for domain_router in (
     authentication_router, accounts_router, audit_router, storage_router, model_pricing_import_router,
     skill_uploads_router, pricing_router, model_pricing_router, calculator_router, site_router,
     search_router, quotas_router, payments_router, skills_router,
-    suggestions_router, providers_router, connections_router, image_models_router,
+    suggestions_router, providers_router, connections_router, mapping_router, supplier_sync_router, image_models_router,
     cloud_router, thinking_router,
 ):
     router.include_router(domain_router)

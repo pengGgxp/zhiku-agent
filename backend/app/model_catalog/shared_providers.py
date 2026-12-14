@@ -1,4 +1,5 @@
 """Site connections and request-scoped accounting associations with shared prices."""
+from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -8,9 +9,10 @@ from sqlalchemy import func, select
 from app.identity.auth import Access, get_access
 from app.infra.db import get_db
 from app.model_catalog.providers import _encrypt_api_key, _decrypt_api_key, validate_base_url
-from app.model_catalog.connections import connection_for, lock_connection, router as connection_router
+from app.model_catalog.connections import CHAT_PROTOCOLS, connection_for, lock_connection, router as connection_router
+from app.billing.amounts import decimal_string, effective_multiplier
 from app.billing.model_usage import CAPABILITIES
-from app.billing.model_pricing import get_model
+from app.billing.model_pricing import ModelMultiplier, get_model
 from app.billing.pricing import ModelPrice, complete, settings_locked
 from app.models import (
     CatalogModel,
@@ -28,7 +30,10 @@ from app.model_catalog.thinking import ThinkingConfig, public_capability
 from app.model_catalog.capabilities import ChatProtocol, ImageConfig
 
 router = APIRouter(prefix="/site/admin/llm-providers", tags=["site-admin"])
+mapping_router = APIRouter(prefix="/site/admin/model-mappings", tags=["site-admin"])
 selection_router = APIRouter(tags=["models"])
+Capability = Literal["chat", "image_generation", "image_edit", "embedding", "rerank"]
+IMAGE_PROTOCOLS = {"openai_images": "openai_images", "openai_responses_images": "responses", "gemini_images": "gemini"}
 
 
 def provider_writer(request: Request, db=Depends(get_db), actor=Depends(site_admin)):
@@ -50,6 +55,12 @@ class SiteProviderInput(BaseModel):
     connection_version: int = Field(ge=1, strict=True)
     model_id: UUID | None = None
     enabled: bool = False
+    published: bool | None = None
+    capabilities: list[Capability] | None = Field(default=None, max_length=5)
+    priority: int | None = Field(default=None, strict=True, ge=-100000, le=100000)
+    multiplier_override: ModelMultiplier | None = None
+    embedding_revision: str | None = Field(default=None, min_length=1, max_length=120)
+    embedding_dimension: int | None = Field(default=None, strict=True, ge=1, le=65536)
     supports_images: bool = Field(default=False, strict=True)
     supports_chat: bool = True
     chat_protocol: ChatProtocol | None = None
@@ -88,10 +99,66 @@ def lock_provider(db, identifier, version=None):
     return row
 
 
+def mapping_capabilities(row):
+    catalog_caps = set(row.catalog_model.capabilities or [])
+    if not catalog_caps:
+        catalog_caps = legacy_capabilities(row.supports_chat, row.image_config or {})
+    return sorted(catalog_caps & set(row.capabilities or catalog_caps))
+
+
+def legacy_capabilities(supports_chat, image_config):
+    result = {"chat"} if supports_chat else set()
+    if image_config.get("generate"):
+        result.add("image_generation")
+    if image_config.get("edit"):
+        result.add("image_edit")
+    return result
+
+
+def configured_capabilities(row, connection):
+    """返回模型与映射都声明、且具有对应协议配置的能力。"""
+    values = set(mapping_capabilities(row))
+    image = row.image_config or {}
+    if not row.supports_chat or row.chat_protocol not in CHAT_PROTOCOLS:
+        values.discard("chat")
+    for operation, capability in (("generate", "image_generation"), ("edit", "image_edit")):
+        if not image.get(operation):
+            values.discard(capability)
+    if connection.api_protocol not in {"openai_embeddings", "gemini_embeddings", "chat_completions", "gemini", "custom"} or not (
+        row.embedding_revision and row.embedding_dimension
+    ):
+        values.discard("embedding")
+    if connection.api_protocol not in {"openai_rerank", "cohere_rerank", "chat_completions", "custom"}:
+        values.discard("rerank")
+    return values
+
+
+def mapping_availability(row, connection):
+    if not row.enabled:
+        return "model_disabled"
+    if connection is not None and not connection.enabled:
+        return "connection_disabled"
+    if not connection or not connection.encrypted_api_key or not row.model or not connection.base_url:
+        return "service_not_ready"
+    capabilities = configured_capabilities(row, connection)
+    if not capabilities:
+        return "capability_unconfigured"
+    prices = row.catalog_model.prices or {}
+    if any((complete(prices) if key == "chat" else (prices.get(key) or {}).get("enabled")) or (
+        key in {"image_generation", "image_edit"} and any(
+            spec.get("credits_per_image") is not None and spec.get("operation") == (
+                "generate" if key == "image_generation" else "edit") for spec in (row.image_config or {}).get("specs", [])
+        )
+    ) for key in capabilities):
+        return None
+    return "pricing_unconfigured"
+
+
 def read_provider(db, row):
     settings = db.get(ModelBillingSettings, 1)
-    reason = unavailable_reason(db, row, None, True)
     connection = connection_for(db, row)
+    reason = mapping_availability(row, connection)
+    override = row.multiplier_override
     return {"id": str(row.id), "key": row.key, "name": row.name, "model": row.model,
         "model_id": str(row.model_id), "model_name": row.catalog_model.name,
         "connection_id": str(row.connection_id), "connection_name": connection.name if connection else "",
@@ -100,6 +167,11 @@ def read_provider(db, row):
         "chat_protocol": row.chat_protocol, "supports_chat": row.supports_chat,
         "image_config": {**ImageConfig().model_dump(mode="json"), **(row.image_config or {})},
         "platform": connection.platform if connection else "custom", "enabled": row.enabled,
+        "capabilities": row.capabilities, "effective_capabilities": mapping_capabilities(row),
+        "priority": row.priority, "published": row.published,
+        "embedding_revision": row.embedding_revision, "embedding_dimension": row.embedding_dimension,
+        "multiplier_override": None if override is None else decimal_string(override),
+        "effective_multiplier": decimal_string(effective_multiplier(connection.default_multiplier, override)) if connection else None,
         "version": row.version,
         "supports_images": row.supports_images,
         "thinking": row.thinking_config or ThinkingConfig().model_dump(),
@@ -117,16 +189,14 @@ def apply_provider(db, row, payload):
     connection = lock_connection(db, payload.connection_id, payload.connection_version)
     from app.model_runtime.responses import validate_thinking
     from app.model_catalog.thinking import select_thinking
-    try:
-        validate_thinking(payload.chat_protocol or connection.api_protocol, select_thinking(payload.thinking.model_dump(), 0))
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from None
+    protocol = payload.chat_protocol or (row.chat_protocol if row.id else None) or (
+        connection.api_protocol if connection.api_protocol in CHAT_PROTOCOLS else "chat_completions")
     row.connection_id, row.name, row.model = connection.id, payload.name.strip(), payload.model.strip()
     if not row.name or not row.model:
         raise HTTPException(422, "名称和模型不能为空")
     row.context_capacity, row.max_output_tokens = payload.context_capacity, payload.max_output_tokens
     row.supports_images = payload.supports_images
-    row.chat_protocol = payload.chat_protocol or connection.api_protocol
+    row.chat_protocol = protocol
     row.supports_chat = payload.supports_chat
     row.image_config = payload.image_config.model_dump(mode="json")
     if db.scalar(select(SiteModelProvider.id).where(SiteModelProvider.connection_id == connection.id,
@@ -134,24 +204,61 @@ def apply_provider(db, row, payload):
         raise HTTPException(422, f"该连接已配置模型 {row.model}")
     if payload.model_id is not None:
         row.catalog_model = get_model(db, payload.model_id)
-    if payload.enabled and not payload.supports_chat and not (payload.image_config.generate or payload.image_config.edit):
-        raise HTTPException(422, "请至少配置一项模型能力")
-    if payload.enabled and payload.supports_chat and not complete(row.catalog_model.prices):
-        raise HTTPException(422, "启用前请补齐三项模型价格")
-    if payload.enabled and (not connection.enabled or not connection.encrypted_api_key):
-        raise HTTPException(422, "请先启用并完善供应商连接")
+    if "capabilities" in payload.model_fields_set:
+        row.capabilities = validate_mapping_capabilities(row.catalog_model, payload.capabilities)
+    elif row.capabilities:
+        validate_mapping_capabilities(row.catalog_model, row.capabilities)
+    if row.catalog_model.capabilities and ("capabilities" in payload.model_fields_set or "supports_chat" not in payload.model_fields_set):
+        row.supports_chat = "chat" in mapping_capabilities(row)
+    if row.supports_chat:
+        try:
+            validate_thinking(protocol, select_thinking(payload.thinking.model_dump(), 0))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+    for field in ("multiplier_override", "embedding_revision", "embedding_dimension"):
+        if field in payload.model_fields_set:
+            setattr(row, field, getattr(payload, field))
+    if payload.priority is not None:
+        row.priority = payload.priority
+    if payload.published is not None:
+        row.published = payload.published
     row.enabled = payload.enabled
+    check_mapping_enable(row, connection)
     thinking = payload.thinking.model_dump()
     if ThinkingConfig.model_validate(row.thinking_config or {}).model_dump() != thinking:
         row.thinking_config = thinking
         row.thinking_version = (row.thinking_version or 0) + 1
 
 
+def validate_mapping_capabilities(catalog, capabilities):
+    selected = set(capabilities or [])
+    if len(selected) != len(capabilities or []):
+        raise HTTPException(422, "能力列表包含重复项")
+    if not selected <= set(catalog.capabilities or []):
+        raise HTTPException(422, "映射能力必须是标准模型能力的子集")
+    return sorted(selected) or None
+
+
+def check_mapping_enable(row, connection):
+    if not row.enabled:
+        return
+    reason = mapping_availability(row, connection)
+    if reason:
+        raise HTTPException(422, {
+            "connection_disabled": "请先启用并完善供应商连接",
+            "service_not_ready": "请先启用并完善供应商连接",
+            "pricing_unconfigured": "启用前请配置至少一项可用能力的价格，免费须明确填写 0",
+            "capability_unconfigured": "请至少配置一项可用的模型能力",
+        }[reason])
+
+
+@mapping_router.get("")
 @router.get("")
 def list_global(db=Depends(get_db), actor=Depends(site_admin)):
     return [read_provider(db, row) for row in db.scalars(select(SiteModelProvider).order_by(SiteModelProvider.created_at))]
 
 
+@mapping_router.get("/{identifier}")
 @router.get("/{identifier}")
 def read_global(identifier: UUID, db=Depends(get_db), actor=Depends(site_admin)):
     row = db.get(SiteModelProvider, identifier)
@@ -160,6 +267,7 @@ def read_global(identifier: UUID, db=Depends(get_db), actor=Depends(site_admin))
     return read_provider(db, row)
 
 
+@mapping_router.post("", status_code=201)
 @router.post("", status_code=201)
 def create_global(payload: SiteProviderInput, db=Depends(get_db), actor=Depends(provider_writer)):
     settings = settings_locked(db)
@@ -175,7 +283,9 @@ def create_global(payload: SiteProviderInput, db=Depends(get_db), actor=Depends(
 def new_mapping(settings, payload):
     row = SiteModelProvider(key=f"model-{uuid4().hex}", enabled=False)
     if payload.model_id is None:
-        row.catalog_model = CatalogModel(name=payload.name.strip(), prices={key: dict(value)
+        row.catalog_model = CatalogModel(name=payload.name.strip(),
+            capabilities=sorted(set(payload.capabilities or legacy_capabilities(payload.supports_chat, payload.image_config.model_dump()))),
+            prices={key: dict(value)
             for key, value in settings.template.items() if key in CAPABILITIES}, template_version=settings.version)
     return row
 
@@ -204,6 +314,7 @@ def create_models(identifier: UUID, payload: BatchModels, db=Depends(get_db), ac
     return [read_provider(db, row) for row in rows]
 
 
+@mapping_router.put("/{identifier}")
 @router.put("/{identifier}")
 def update_global(identifier: UUID, payload: SiteProviderInput, db=Depends(get_db), actor=Depends(provider_writer)):
     settings_locked(db)
@@ -231,6 +342,7 @@ def set_default(identifier: UUID, payload: VersionInput, db=Depends(get_db), act
     return read_provider(db, row)
 
 
+@mapping_router.delete("/{identifier}", status_code=204)
 @router.delete("/{identifier}", status_code=204)
 def delete_global(identifier: UUID, payload: VersionInput, db=Depends(get_db), actor=Depends(provider_writer)):
     settings = settings_locked(db)
@@ -282,22 +394,19 @@ def choices(db, account_id):
     return providers
 
 
+@selection_router.get("/models")
+def model_directory(db=Depends(get_db), access: Access = Depends(get_access)):
+    from app.model_catalog.routing import public_models
+
+    data = public_models(db, access.user_id)
+    return {**data, "items": data["models"]}
+
+
 @selection_router.get("/models/available")
 def available_models(db=Depends(get_db), access: Access = Depends(get_access)):
-    policy = db.get(UserModelPolicy, access.user_id, populate_existing=True)
-    allowed = {str(item) for item in policy.available_models} if policy is not None else None
-    providers = [item for item in choices(db, access.user_id)
-                 if allowed is None or item["id"] in allowed
-                 if item["unavailable_reason"] not in ("model_disabled", "connection_disabled", "not_chat_model")]
-    settings = db.get(ModelBillingSettings, 1)
-    default = (
-        policy.default_model
-        if policy is not None
-        else str(settings.default_provider_id) if settings and settings.default_provider_id else None
-    )
-    if not any(item["id"] == default and item["available"] for item in providers):
-        default = None
-    return {"default_provider_id": default, "providers": providers}
+    data = model_directory(db, access)
+    return {**data, "default_provider_id": data["default_model_id"],
+        "providers": [item for item in data["models"] if "chat" in item["capabilities"]]}
 
 
 def request_binding(db, account_id, identifier):
