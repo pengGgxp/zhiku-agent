@@ -1,0 +1,481 @@
+/* 公开目录同步（#173 方案 A）：预览差异、选择、确认应用。 */
+
+.import-panel {
+  display: grid;
+  gap: var(--form-gap);
+  /* 显式单列 + 零最小宽：默认 min-width:auto 会让长内容撑出容器。 */
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+
+.import-panel > * {
+  min-width: 0;
+}
+
+.import-section,
+.pricing-board > .import-section {
+  min-width: 0;
+}
+
+.import-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.import-toolbar button {
+  min-height: var(--form-control-height);
+}
+
+.import-source-hint {
+  flex: 1 1 320px;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--form-label-size);
+  line-height: 1.7;
+}
+
+/* 来源与换算基准 */
+.import-source {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px var(--form-gap);
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--form-radius);
+  background: var(--surface-muted);
+  min-width: 0;
+}
+
+.import-source > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.import-source dt {
+  color: var(--muted);
+  font-size: var(--form-label-size);
+}
+
+.import-source dd {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--form-font-size);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.import-source dd a {
+  color: var(--brand);
+}
+
+.import-source-wide {
+  grid-column: 1 / -1;
+}
+
+.import-health[data-tone="error"] { color: var(--danger); font-weight: 600; }
+.import-health[data-tone="warning"] { color: var(--warning-foreground); font-weight: 600; }
+.import-health[data-tone="muted"] { color: var(--muted); }
+
+/* 获取失败 */
+.import-blocked {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--danger);
+  border-radius: var(--form-radius);
+  color: var(--ink);
+  font-size: var(--form-font-size);
+}
+
+.import-blocked svg { flex-shrink: 0; margin-top: 3px; color: var(--danger); }
+.import-blocked strong { display: block; margin-bottom: 4px; }
+.import-blocked p { margin: 0; color: var(--muted); line-height: 1.7; overflow-wrap: anywhere; }
+
+.import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.import-actions button { min-height: var(--form-control-height); }
+.import-actions span { color: var(--muted); font-size: var(--form-label-size); }
+
+/* 统计 */
+.import-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--form-font-size);
+  color: var(--muted);
+}
+
+.import-count strong {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.import-count[data-tone="new"] strong { color: var(--success); }
+.import-count[data-tone="updated"] strong { color: var(--brand); }
+.import-count[data-tone="skipped"] strong { color: var(--warning-foreground); }
+
+/* 选择控件 */
+.import-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px var(--form-gap);
+}
+
+.import-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--form-control-height);
+  color: var(--ink);
+  font-size: var(--form-font-size);
+}
+
+.import-check input { accent-color: var(--brand); }
+
+.import-search {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: var(--form-label-size);
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.import-search input {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  padding: 9px 12px;
+  border-radius: var(--form-radius);
+  min-height: var(--form-control-height);
+  font: inherit;
+  font-size: var(--form-font-size);
+  min-width: 0;
+}
+
+.import-search input:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* 差异列表 */
+.import-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+
+.import-row {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1.5fr) minmax(220px, 1fr);
+  gap: 12px var(--form-gap);
+  align-items: start;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.import-row[data-action="unchanged"],
+.import-row[data-action="skipped"] { background: transparent; }
+
+.import-row-check {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--form-control-height);
+  color: var(--muted);
+}
+
+.import-row-check input {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--brand);
+}
+
+.import-row-main {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.import-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.import-row-head strong {
+  font-size: var(--form-font-size);
+  overflow-wrap: anywhere;
+}
+
+.import-row-head small {
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.import-action {
+  flex-shrink: 0;
+  padding: 1px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.import-action[data-action="new"] { color: var(--success); border-color: currentColor; }
+.import-action[data-action="updated"] { color: var(--brand); border-color: currentColor; }
+.import-action[data-action="skipped"] { color: var(--warning-foreground); border-color: currentColor; }
+
+.import-row-id {
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.import-row-reason {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  color: var(--warning-foreground);
+  font-size: var(--form-label-size);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.import-row-reason svg { flex-shrink: 0; margin-top: 3px; }
+
+/* 能力与上下文，用于核对是同一个模型 */
+.import-row-facts {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+/* 某项在同步后没有价格时必须明确说明，不能显示成 0 */
+.import-price-missing {
+  color: var(--warning-foreground);
+  font-size: var(--form-label-size);
+}
+
+/* 前后单位不一致时分别标注，避免同一数字被误读成不同量级 */
+.import-unit-split {
+  color: var(--warning-foreground) !important;
+}
+
+/* 前后价格 */
+.import-row-prices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 10px var(--form-gap);
+  margin: 0;
+  min-width: 0;
+}
+
+.import-row-prices > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.import-row-prices dt {
+  color: var(--muted);
+  font-size: var(--form-label-size);
+}
+
+.import-row-prices dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.import-price {
+  color: var(--ink);
+  font-size: var(--form-font-size);
+}
+
+.import-price-before {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.import-price-after {
+  color: var(--brand);
+  font-weight: 600;
+}
+
+/* 新增项没有原价，新价用成功色区分“新增”而非“改价”。 */
+.import-row[data-action="new"] .import-price-after {
+  color: var(--success);
+}
+
+.import-row-prices dd small {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* 确认区 */
+.import-confirm {
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--brand);
+  border-radius: var(--form-radius);
+  background: var(--surface-muted);
+}
+
+.import-confirm p {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--form-label-size);
+  line-height: 1.8;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.import-confirm strong { color: var(--ink); }
+
+/* 手动定价覆盖的显式确认 */
+.import-manual-confirm {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--warning-foreground);
+  border-radius: var(--form-radius);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--form-label-size);
+  line-height: 1.7;
+  min-width: 0;
+}
+
+.import-manual-confirm input {
+  flex-shrink: 0;
+  width: 17px;
+  height: 17px;
+  margin-top: 2px;
+  accent-color: var(--warning-foreground);
+}
+
+.import-blocked-note {
+  margin: 0;
+  color: var(--warning-foreground);
+  font-size: var(--form-label-size);
+}
+
+.import-result {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  color: var(--muted);
+  font-size: var(--form-label-size);
+  overflow-wrap: anywhere;
+}
+
+.import-result strong { color: var(--success); }
+
+/* 目录版本是 sha256，允许在任意位置断行。 */
+.import-version {
+  color: var(--ink);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.import-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.import-confirm-actions button { min-height: var(--form-control-height); }
+
+@media (max-width: 900px) {
+  .import-row {
+    grid-template-columns: 32px minmax(0, 1fr);
+  }
+
+  .import-row-prices {
+    grid-column: 2;
+  }
+}
+
+@media (max-width: 700px) {
+  /* 来源信息在窄屏改为单列：150px 最小列宽 + 间距会超过 390 可用宽度。 */
+  .import-source {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .import-source > div {
+    min-width: 0;
+  }
+
+  .import-source dd {
+    overflow-wrap: anywhere;
+  }
+
+  .import-toolbar button,
+  .import-actions button,
+  .import-confirm-actions button,
+  .import-check,
+  .import-search input {
+    min-height: var(--form-touch-height);
+  }
+
+  .import-search {
+    flex-basis: 100%;
+    max-width: none;
+  }
+
+  .import-toolbar button,
+  .import-actions button,
+  .import-confirm-actions button {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  .import-summary {
+    gap: 6px 14px;
+  }
+
+  .import-row-prices {
+    /* 390 宽度下两列会让每个价格块小于最小内容宽而撑破容器，改为单列。 */
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .import-row-prices > div {
+    min-width: 0;
+  }
+
+  .import-row-prices dd {
+    overflow-wrap: anywhere;
+  }
+}
