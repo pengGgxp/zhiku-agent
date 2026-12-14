@@ -7,8 +7,10 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
+from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from alembic.script import ScriptDirectory
 from sqlalchemy import MetaData, Table, create_engine, inspect, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
@@ -46,10 +48,18 @@ def legacy_database():
 
             upgrade("0079_document_recovery")
             with Session(connection) as db:
-                def migrate():
+                def migrate(*, to_head=False):
                     upgrade("0079_personal_account_ownership", "0080_user_resources",
                             "0081_direct_account_ownership", "0082_knowledge_originals",
                             "0083_skill_preset_initializations")
+                    if to_head:
+                        # 保留旧库种子与账号迁移步骤；调用当前清理逻辑前补齐当前结构。
+                        config = Config()
+                        config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
+                        scripts = ScriptDirectory.from_config(config)
+                        with Operations.context(context):
+                            for script in reversed(list(scripts.iterate_revisions("head", "0083_skill_presets"))):
+                                script.module.upgrade()
                 try:
                     yield db, migrate
                 finally:
@@ -250,7 +260,7 @@ def test_suspended_cleanup_retries_objects_and_preserves_other_owner(legacy_data
                         action="file.read", resource_type="file", metadata={})
     insert(db, "audit_logs", workspace_id=kept, actor_user_id=suspended,
            action="file.read", resource_type="file", metadata={})
-    migrate()
+    migrate(to_head=True)
     prefix = f"workspaces/{discarded}/"
     retry_key = prefix + "unindexed.txt"
     assert db.get(LegacyAccountObjectPrefix, prefix).user_id == suspended
