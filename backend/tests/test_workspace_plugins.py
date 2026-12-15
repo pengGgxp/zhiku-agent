@@ -274,7 +274,7 @@ def test_model_loads_two_guides_and_persists_preview_marker(mounted_plugins, mon
             return ToolResponse("草稿已就绪，请确认。", [])
 
     monkeypatch.setattr(conversations, "OpenAICompatibleChatProvider", Model)
-    events, _ = send(owner, conversation, model["id"], query="帮我制作会议待办插件")
+    events, _ = send(owner, conversation, model["model_id"], query="帮我制作会议待办插件")
     assert events[-1].json()["status"] == "completed", events[-1].json()
     markers = [event.json()["plugin_install_preview_id"] for event in events if event.event == "tool_result"
                and "plugin_install_preview_id" in event.json()]

@@ -203,7 +203,7 @@ def test_agent_continuation_is_encrypted_private_and_model_scoped(accounts, monk
         yield post(url, **kwargs)
     monkeypatch.setattr(httpx.AsyncClient, "stream", streaming)
     conversation = client.post("/conversations", json={}).json()["id"]
-    events, _ = send(client, conversation, first["id"], thinking_option_id="strong", thinking_config_version=1)
+    events, _ = send(client, conversation, first["model_id"], thinking_option_id="strong", thinking_config_version=1)
     final = events[-1].json()
     assert final["status"] == "completed", final
     assert final["thinking"]["config_version"] == 1
@@ -226,11 +226,11 @@ def test_agent_continuation_is_encrypted_private_and_model_scoped(accounts, monk
     display = client.get(f"/conversations/{conversation}/messages/{saved.id}/thinking")
     assert display.status_code == 200 and display.json()["blocks"][0]["text"] == "private-first"
     assert "private" not in client.get(f"/conversations/{conversation}/export").text
-    send(client, conversation, first["id"], thinking_config_version=2)
+    send(client, conversation, first["model_id"], thinking_config_version=2)
     assert any(item.get("reasoning_content") == "private-first" for item in observed[-1]["messages"])
     assert all(item.get("tool_calls") != [] for item in observed[-1]["messages"])
     assert any(item.get("tool_calls") for item in observed[-1]["messages"])
-    send(client, conversation, second["id"])
+    send(client, conversation, second["model_id"])
     assert all("reasoning_content" not in item for item in observed[-1]["messages"])
     assert "reasoning_effort" not in observed[-1]
     assert client.delete(f"/conversations/{conversation}").status_code == 204
@@ -250,7 +250,7 @@ def test_invalid_request_choices_do_not_call_or_charge(accounts, monkeypatch):
     conversation = client.post("/conversations", json={}).json()["id"]
     for option, version, status in [("strong", 3, 409), ("missing", 4, 422)]:
         response = client.post(f"/conversations/{conversation}/messages", json={
-            "request_id": str(uuid4()), "provider_id": chosen["id"], "query": "question",
+            "request_id": str(uuid4()), "model_id": chosen["model_id"], "query": "question",
             "thinking_option_id": option, "thinking_config_version": version})
         assert response.status_code == status, response.text
     assert not db.scalar(select(func.count()).select_from(ChatMessage))
@@ -288,12 +288,12 @@ def test_single_answer_and_retry_use_current_thinking(accounts, monkeypatch):
     library = client.post("/knowledge-bases", json={"name": "Evidence"}).json()
     add_document(db, db.get(KnowledgeBase, UUID(library["id"])), "needle evidence")
     response = client.post(f"/knowledge-bases/{library['id']}/answer", json={
-        "query": "needle", "provider_id": chosen["id"], "thinking_option_id": "quick", "thinking_config_version": 1})
+        "query": "needle", "model_id": chosen["model_id"], "thinking_option_id": "quick", "thinking_config_version": 1})
     assert response.status_code == 200, response.text
     assert response.json()["thinking"]["label"] == "低"
     conversation = client.post("/conversations", json={}).json()["id"]
-    failed, _ = send(client, conversation, chosen["id"])
-    retried, _ = send(client, conversation, chosen["id"], query=None, retry_message_id=failed[-1].json()["id"],
+    failed, _ = send(client, conversation, chosen["model_id"])
+    retried, _ = send(client, conversation, chosen["model_id"], query=None, retry_message_id=failed[-1].json()["id"],
                      thinking_option_id="quick", thinking_config_version=1)
     assert retried[-1].json()["thinking"]["option_id"] == "quick"
     assert seen == ["quick", "strong", "quick"]
