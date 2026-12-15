@@ -4,6 +4,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -64,23 +65,40 @@ class ReleasePackageTests(unittest.TestCase):
                 (deploy / "bin" / name).write_text("# test\n", encoding="utf-8")
             (backend / "alembic.ini").write_text("# test\n", encoding="utf-8")
             (backend / "alembic" / "versions").mkdir(parents=True)
-            (backend / "alembic" / "versions" / "head.py").write_text(
-                "# test\n", encoding="utf-8"
-            )
+            versions = backend / "alembic" / "versions"
+            for name, parent, protected in (
+                ("baseline", None, False),
+                ("destructive_first", "baseline", True),
+                ("destructive_second", "baseline", True),
+                ("join", ("destructive_first", "destructive_second"), False),
+                ("head", "join", False),
+            ):
+                (versions / f"{name}.py").write_text(
+                    f"revision = {name!r}\ndown_revision = {parent!r}\n"
+                    f"RESTORE_BACKUP_REQUIRED = {protected!r}\n",
+                    encoding="utf-8",
+                )
             for package, digit in (("backend", "a"), ("web", "c")):
                 (digests / f"{package}.digest").write_text(
                     "sha256:" + digit * 64 + "\n", encoding="utf-8"
                 )
-            archive = release_package.build(
-                deploy,
-                backend,
-                digests,
-                output,
+            settings = dict(
                 version="v1.2.3",
                 commit="b" * 40,
                 image_prefix="ghcr.io/example/rag-",
-                alembic_head="0063_deployment_maintenance",
+                alembic_head="head",
             )
+            with patch.dict("os.environ", {"RELEASE_DATABASE_ROLLBACK": "automatic-app-rollback"}):
+                safe_output = root / "compatible"
+                release_package.build(deploy, backend, digests, safe_output,
+                                      previous_alembic_head="join", **settings)
+                safe_manifest = json.loads((safe_output / "release" / "release.json").read_bytes())
+                self.assertEqual(safe_manifest["database_rollback"], "automatic-app-rollback")
+                with self.assertRaisesRegex(ValueError, "cannot establish the Alembic path"):
+                    release_package.build(deploy, backend, digests, root / "unknown",
+                                          previous_alembic_head="unknown", **settings)
+                archive = release_package.build(deploy, backend, digests, output,
+                                                previous_alembic_head="destructive_first", **settings)
             self.assertEqual(archive.name, "zhiku-v1.2.3.tar.gz")
             self.assertTrue((output / "zhiku-v1.2.3.tar.gz.sha256").is_file())
             with tarfile.open(archive, "r:gz") as handle:
@@ -99,7 +117,12 @@ class ReleasePackageTests(unittest.TestCase):
             manifest = json.loads(
                 (output / "release" / "release.json").read_text(encoding="utf-8")
             )
-            self.assertEqual(manifest["alembic_head"], "0063_deployment_maintenance")
+            self.assertEqual(manifest["alembic_head"], "head")
+            self.assertEqual(manifest["database_backup_strategy"], "full")
+            self.assertEqual(manifest["database_rollback"], "restore-backup-required")
+            policy = json.loads((output / "release" / "release-policy.json").read_bytes())
+            self.assertEqual(policy["database_rollback"], manifest["database_rollback"])
+            self.assertIs(policy["allow_automatic_downgrade"], False)
             self.assertEqual(
                 manifest["images"],
                 {

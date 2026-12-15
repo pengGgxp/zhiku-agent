@@ -1,0 +1,566 @@
+/* 统一标准模型管理（#175）：三个入口共用一套列表与表单规格。 */
+
+.unified-description {
+  color: var(--muted);
+  font-size: var(--form-font-size);
+  line-height: 1.7;
+  margin-bottom: var(--form-section-gap);
+  max-width: 72ch;
+}
+
+/* —— 列表 —— */
+.unified-catalog {
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+
+.unified-catalog-head,
+.unified-catalog-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 1.4fr) minmax(140px, 1fr) minmax(200px, 1.5fr)
+    minmax(90px, .6fr) minmax(100px, .7fr) 150px;
+  gap: 12px var(--form-gap);
+  align-items: start;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+
+.unified-catalog-head {
+  color: var(--muted);
+  font-size: var(--form-label-size);
+  font-weight: 500;
+}
+
+.unified-identity {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.unified-identity a {
+  color: var(--brand);
+  font-size: var(--form-font-size);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.unified-identity small {
+  color: var(--muted);
+  font-size: var(--form-label-size);
+  overflow-wrap: anywhere;
+}
+
+.unified-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.unified-chip {
+  padding: 1px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--ink);
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.unified-sale {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.unified-sale-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  font-size: var(--form-label-size);
+  color: var(--muted);
+  min-width: 0;
+}
+
+.unified-sale-row strong {
+  color: var(--ink);
+  font-size: var(--form-font-size);
+  font-variant-numeric: tabular-nums;
+}
+
+.unified-sale-row small {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.unified-multiplier strong,
+.unified-status {
+  font-variant-numeric: tabular-nums;
+  font-size: var(--form-font-size);
+}
+
+.unified-readiness {
+  color: var(--success);
+  font-size: var(--form-label-size);
+}
+
+.unified-readiness[data-ready="false"] {
+  color: var(--warning-foreground);
+}
+
+.unified-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.unified-actions .secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding-inline: 12px;
+}
+
+.unified-cell-label {
+  display: none;
+  color: var(--muted);
+  font-size: 11px;
+  margin-bottom: 2px;
+}
+
+/* 用量账单 7 列比目录表多一列，压缩时间与结算列的宽度。 */
+.unified-usage-table .unified-catalog-head,
+.unified-usage-table .unified-catalog-row {
+  grid-template-columns: minmax(180px, 1.2fr) minmax(130px, .9fr) minmax(100px, .8fr)
+    minmax(100px, .8fr) minmax(110px, .9fr) minmax(100px, .8fr) minmax(96px, .7fr);
+}
+
+.unified-usage-time {
+  font-size: var(--form-font-size);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* —— 表单 —— */
+.unified-form {
+  display: grid;
+  gap: var(--form-section-gap);
+  max-width: 900px;
+}
+
+.unified-section {
+  display: grid;
+  gap: var(--form-gap);
+}
+
+.unified-section-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 16px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 10px;
+}
+
+.unified-section-heading h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.unified-section-heading p {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--form-label-size);
+  line-height: 1.7;
+}
+
+/* 能力选择 */
+.unified-capability-picker {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+}
+
+.unified-capability-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--form-radius);
+  cursor: pointer;
+  min-width: 0;
+}
+
+.unified-capability-option:has(input:checked) {
+  border-color: var(--brand);
+  background: var(--brand-soft, #eff6ff);
+}
+
+.unified-capability-option input {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  accent-color: var(--brand);
+}
+
+.unified-capability-option span {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.unified-capability-option strong {
+  font-size: var(--form-font-size);
+}
+
+.unified-capability-option small {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+/* 价格编辑行 */
+.unified-price-table {
+  display: grid;
+  gap: 0;
+  border-top: 1px solid var(--line);
+}
+
+.unified-price-row {
+  display: grid;
+  grid-template-columns: minmax(120px, .9fr) minmax(120px, 1fr) minmax(150px, 1.2fr) minmax(120px, 1fr) auto;
+  gap: 12px var(--form-gap);
+  align-items: end;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+
+.unified-price-name {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.unified-price-name strong {
+  font-size: var(--form-font-size);
+}
+
+.unified-price-name small {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.unified-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--form-label-size);
+}
+
+.unified-field input,
+.unified-field select {
+  border: 1px solid var(--line);
+  border-radius: var(--form-radius);
+  background: var(--surface);
+  color: var(--ink);
+  padding: 9px 12px;
+  min-height: var(--form-control-height);
+  font: inherit;
+  font-size: var(--form-font-size);
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+
+.unified-field input:focus-visible,
+.unified-field select:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.unified-field[data-invalid="true"] input {
+  border-color: var(--danger);
+}
+
+.unified-price-free {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: var(--form-label-size);
+  min-height: var(--form-control-height);
+}
+
+.unified-price-free input {
+  accent-color: var(--brand);
+}
+
+/* 规格价 */
+.unified-specs {
+  display: grid;
+  gap: 8px;
+  grid-column: 1 / -1;
+  padding-top: 4px;
+}
+
+.unified-spec-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.2fr) minmax(120px, 1fr) auto;
+  gap: 10px var(--form-gap);
+  align-items: end;
+  min-width: 0;
+}
+
+.unified-spec-row .unified-field {
+  min-width: 0;
+}
+
+.unified-spec-remove {
+  min-height: var(--form-control-height);
+  align-self: end;
+}
+
+.unified-spec-add {
+  justify-self: start;
+  min-height: 36px;
+}
+
+/* 毛利率展示 */
+.unified-margin {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  font-size: var(--form-label-size);
+  color: var(--muted);
+}
+
+.unified-margin strong {
+  color: var(--ink);
+  font-size: var(--form-font-size);
+  font-variant-numeric: tabular-nums;
+}
+
+.unified-margin[data-unhealthy="true"] strong {
+  color: var(--danger);
+}
+
+/* 页脚操作 */
+.unified-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
+  padding-top: var(--form-gap);
+  border-top: 1px solid var(--line);
+}
+
+.unified-footer > span {
+  color: var(--muted);
+  font-size: var(--form-label-size);
+}
+
+/* 旧售价冲突明细：逐条列出旧映射冻结价与拟生效售价。 */
+.unified-legacy-conflicts {
+  display: grid;
+  gap: var(--form-gap);
+}
+
+.unified-legacy-row {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--warning-foreground);
+  border-radius: var(--form-radius);
+  background: var(--surface);
+  min-width: 0;
+}
+
+.unified-legacy-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.unified-legacy-head strong {
+  font-size: var(--form-font-size);
+  overflow-wrap: anywhere;
+}
+
+.unified-legacy-prices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px var(--form-gap);
+  margin: 0;
+  min-width: 0;
+}
+
+.unified-legacy-prices > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.unified-legacy-prices dt {
+  color: var(--muted);
+  font-size: var(--form-label-size);
+  line-height: 1.6;
+}
+
+.unified-legacy-prices dd {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--form-font-size);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.unified-legacy-prices > [data-slot="legacy"] dd {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.unified-legacy-prices > [data-slot="proposed"] dd {
+  color: var(--brand);
+}
+
+.unified-footer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.unified-footer .primary,
+.unified-footer .secondary,
+.unified-footer-actions > * {
+  min-height: var(--form-control-height);
+}
+
+@media (max-width: 1100px) {
+  .unified-catalog-head,
+  .unified-catalog-row {
+    grid-template-columns: minmax(160px, 1.3fr) minmax(120px, 1fr) minmax(170px, 1.3fr)
+      minmax(80px, .6fr) 140px;
+  }
+
+  .unified-status {
+    display: none;
+  }
+
+  .unified-price-row {
+    grid-template-columns: minmax(110px, .9fr) minmax(110px, 1fr) minmax(130px, 1.2fr) auto;
+  }
+}
+
+@media (max-width: 860px) {
+  .unified-catalog-head {
+    display: none;
+  }
+
+  .unified-catalog-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px var(--form-gap);
+    padding: var(--form-gap) 0;
+  }
+
+  /* 用量表 7 列在窄屏保留 928px 溢出，重排为两列并让时间行跨满。 */
+  .unified-usage-table .unified-catalog-head {
+    display: none;
+  }
+
+  .unified-usage-table .unified-catalog-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .unified-usage-table .unified-identity,
+  .unified-usage-table .unified-chips {
+    grid-column: 1 / -1;
+  }
+
+  .unified-identity,
+  .unified-chips,
+  .unified-sale {
+    grid-column: 1 / -1;
+  }
+
+  .unified-status {
+    display: grid;
+  }
+
+  .unified-cell-label {
+    display: block;
+  }
+
+  .unified-actions {
+    grid-column: 2;
+    justify-content: flex-end;
+    align-self: end;
+  }
+
+  .unified-price-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px var(--form-gap);
+  }
+
+  .unified-price-name,
+  .unified-price-free {
+    grid-column: 1 / -1;
+  }
+
+  .unified-spec-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .unified-spec-remove {
+    grid-column: 1 / -1;
+    justify-self: end;
+  }
+}
+
+@media (max-width: 700px) {
+  .unified-catalog-row,
+  .unified-price-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .unified-actions {
+    grid-column: 1;
+    justify-content: flex-start;
+  }
+
+  .unified-field input,
+  .unified-field select,
+  .unified-price-free,
+  .unified-footer .primary,
+  .unified-footer .secondary,
+  .unified-footer-actions > *,
+  .unified-spec-add,
+  .unified-spec-remove {
+    min-height: var(--form-touch-height);
+  }
+
+  .unified-capability-picker {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .unified-spec-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .unified-spec-remove {
+    justify-self: start;
+  }
+}

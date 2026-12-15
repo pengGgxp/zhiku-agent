@@ -122,6 +122,7 @@ def publish(db, access, library_id, filename, content_type, size, digest, key, *
                     if job.state in (JobState.QUEUED, JobState.RUNNING):
                         stop_ingestion_job(db, document, job, "原件已替换")
                 document.chunks.clear()
+                document.embedding_space = document.embedding_space_key = document.pending_embedding_space = None
                 document.parsed_text = document.parsing_metadata = document.parser_name = None
             else:
                 document = Document(id=identifier, knowledge_base_id=library_id, version_group_id=identifier)

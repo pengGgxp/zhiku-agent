@@ -4,11 +4,14 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from threading import Barrier
 from uuid import uuid4
 
 import pytest
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from fastapi import HTTPException
 from sqlalchemy import create_engine, MetaData, Table, text
 from sqlalchemy.engine import make_url
@@ -121,6 +124,7 @@ def test_catalog_pricing_upgrade_preserves_alias_rates_and_historical_billing(au
     from fractions import Fraction
     from app.billing.amounts import exact_charge
     from app.billing.model_usage import CAPABILITIES, price_snapshot
+    from app.billing.catalog_prices import resolve_mapping_cost
     from app.models import LLMProviderConfig, SiteModelProvider
 
     url = make_url(os.environ["AUTH_TEST_DATABASE_URL"])
@@ -136,6 +140,16 @@ def test_catalog_pricing_upgrade_preserves_alias_rates_and_historical_billing(au
     def migrate(operation, target, *, check=True):
         return subprocess.run([sys.executable, "-m", "alembic", operation, target], env=env,
             cwd=Path(__file__).resolve().parents[1], capture_output=True, check=check, timeout=60)
+
+    # 只测试旧定价分支的回退，不降级故意不可逆的旧工作台分支。
+    pricing_path = Path(__file__).resolve().parents[1] / "alembic/versions/0084_catalog_model_pricing.py"
+    pricing_spec = spec_from_file_location("catalog_pricing_revision", pricing_path)
+    pricing_revision = module_from_spec(pricing_spec)
+    pricing_spec.loader.exec_module(pricing_revision)
+
+    def downgrade_pricing(db):
+        with Operations.context(MigrationContext.configure(db)):
+            pricing_revision.downgrade()
 
     uid, request, ledger_id = uuid4(), uuid4(), uuid4()
     aliases = ["upstream-a", "upstream-b"]
@@ -182,19 +196,30 @@ def test_catalog_pricing_upgrade_preserves_alias_rates_and_historical_billing(au
                 assert db.get(LLMProviderConfig, association).site_provider_id == mapping
                 resolved = price_snapshot(db, uid, association)
                 for key, price in resolved.items():
-                    assert price["model_multiplier"] == "1"
+                    assert price["sales_multiplier"] == "1"
                     assert exact_charge(117, price) == Fraction(117, prices[key]["unit_size"]) * Fraction(str(prices[key]["credits_per_unit"]))
+                    cost = resolve_mapping_cost(db, mapping, key)
+                    assert cost["cost_multiplier"] == "1"
+                    assert Decimal(cost["cost_credits_per_unit"]) == Decimal(str(prices[key]["credits_per_unit"]))
+            first = db.get(SiteModelProvider, mappings[0])
+            first.multiplier_override = Decimal(2)
+            db.flush()
+            key = CAPABILITIES[0]
+            assert price_snapshot(db, uid, associations[0])[key]["credits_per_unit"] == "100.1234"
+            assert resolve_mapping_cost(db, first.id, key)["cost_credits_per_unit"] == "200.2468"
             assert historical(db) == before
 
+        migrate("downgrade", "0088_pricing_plugins_merge")
         with engine.begin() as db:
+            revision_before_downgrade = db.scalar(text("SELECT version_num FROM alembic_version"))
             db.execute(text("UPDATE site_model_providers SET multiplier_override=0.1111 WHERE id=:id"), {"id": mappings[0]})
-        refused = migrate("downgrade", "0083_skill_presets", check=False)
-        assert refused.returncode != 0 and "ValueError" in refused.stderr.decode("utf-8", errors="replace")
+        with pytest.raises(ValueError, match="不能精确表示"), engine.begin() as db:
+            downgrade_pricing(db)
         with engine.begin() as db:
-            assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0084_catalog_model_pricing"
+            assert db.scalar(text("SELECT version_num FROM alembic_version")) == revision_before_downgrade
+            assert historical(db) == before
             db.execute(text("UPDATE site_model_providers SET multiplier_override=2 WHERE id=:id"), {"id": mappings[0]})
-        migrate("downgrade", "0083_skill_presets")
-        with engine.connect() as db:
+            downgrade_pricing(db)
             rolled_back = db.execute(text("SELECT key,prices FROM site_model_providers ORDER BY key")).all()
             assert rolled_back == [(aliases[0], {k: {**p, "credits_per_unit": float(Decimal(str(p["credits_per_unit"])) * 2)}
                                                    for k, p in records[0].items()}), (aliases[1], records[1])]

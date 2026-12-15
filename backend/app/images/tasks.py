@@ -5,40 +5,29 @@ import json
 import logging
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from fractions import Fraction
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from sqlalchemy import select
 
 from ..identity.auth import Access
-from app.billing.amounts import amount
+from app.billing.amounts import amount, exact_charge
 from app.billing.credits import authorization_hold, ensure_account, release_hold, _entry
 from app.infra.db import SessionLocal
-from app.model_catalog.capabilities import ImageConfig
-from ..models import ImageModelSettings, ImageTask, ModelConnection, SiteModelProvider, UsageEvent
-from .schemas import ImageInput
+from app.model_catalog.routing import execute_with_fallback
+from ..models import BillingSnapshot, ImageTask, UsageEvent
+from .selection import CAPABILITIES, current_connection, request_candidates, transport_snapshot
 
 TERMINAL = {"completed", "partial", "failed", "cancelled", "uncertain", "save_failed"}
 logger = logging.getLogger("app.image_tasks")
 
 
-def selected_model(db, operation):
-    settings = db.get(ImageModelSettings, 1)
-    identifier = getattr(settings, f"{operation}_model_id", None)
-    model = db.get(SiteModelProvider, identifier, populate_existing=True) if identifier else None
-    connection = db.get(ModelConnection, model.connection_id, populate_existing=True) if model else None
-    if not model or not model.enabled or not connection or not connection.enabled or not connection.encrypted_api_key:
-        raise HTTPException(503, "图片服务尚未配置，请联系管理员")
-    config = ImageConfig.model_validate(model.image_config)
-    if not getattr(config, operation):
-        raise HTTPException(503, "此图片能力尚未开放，请联系管理员")
-    return model, connection, config
-
-
 def read(row):
     labels = {"queued": "等待生成", "running": "正在生成图片", "saving": "正在保存图片", "completed": "图片已生成",
               "partial": "部分图片已生成", "failed": "图片未能生成", "cancelled": "已停止", "uncertain": "生成结果待确认", "save_failed": "图片已生成，保存未完成"}
-    return {"task_id": str(row.id), "status": row.status, "summary": row.error or labels[row.status],
+    return {"task_id": str(row.id), "model_id": row.snapshot.get("standard_model_id"),
+        "status": row.status, "summary": row.error or labels[row.status],
         "terminal": row.status in TERMINAL, "files": [o["resource"] for o in row.outputs if o.get("resource")],
         "credits": str(row.charged_credits), "cancel_requested": row.cancel_requested,
         "updated_at": row.updated_at.isoformat(), "view_url": "/resources"}
@@ -118,7 +107,8 @@ def create(db, access, payload, key, *, agent_tool_execution_id=None):
     validate_owner(db, agent_tool_execution_id, access)
     # 通过现有工作区账户串行化准入和幂等检查。
     ensure_account(db, access.user_id)
-    digest = hashlib.sha256(json.dumps(payload.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()
+    request = payload.model_dump(mode="json", exclude={"model_id"} if payload.model_id is None else set())
+    digest = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
     existing = db.scalar(select(ImageTask).where(ImageTask.account_id == access.user_id,
         ImageTask.actor_user_id == access.user_id, ImageTask.idempotency_key == key))
     if existing:
@@ -128,14 +118,8 @@ def create(db, access, payload, key, *, agent_tool_execution_id=None):
         if existing.status == "queued" and existing.agent_tool_execution_id is None:
             dispatch(existing.id)
         return read(existing)
-    model, connection, config = selected_model(db, payload.operation)
-    if payload.count > config.max_count or len(payload.references) > config.max_references:
-        raise HTTPException(422, "图片张数或参考图数量超出当前模型限制")
-    default_size, default_quality = config.default_for(payload.operation)
-    size, quality = payload.size or default_size, payload.quality or default_quality
-    spec = next((s for s in config.specs if (s.operation, s.size, s.quality) == (payload.operation, size, quality)), None)
-    if spec is None:
-        raise HTTPException(422, "当前图片规格不可用，请选择已配置的尺寸与质量")
+    size, quality, options = request_candidates(db, access.user_id, payload)
+    primary, _ = options[0]
     from app.files.quotas import check_capacity
     from app.files.workspace import resolve_input
     check_capacity(db, access.user_id, 1)
@@ -143,26 +127,25 @@ def create(db, access, payload, key, *, agent_tool_execution_id=None):
         resource, version = resolve_input(db, access, reference.model_dump(mode="json"))
         if version.content_type not in ("image/png", "image/jpeg", "image/webp"):
             raise HTTPException(422, "参考资源必须为 PNG、JPEG 或 WebP 图片")
-    from app.billing.workspace import context_for_workspace
-    context = context_for_workspace(db, access.user_id)
-    rate = spec.credits_per_image * Decimal(context["multiplier_percent"]) / 100
-    held = amount(rate * payload.count)
+    from app.billing.workspace import multiplier, operation_snapshot, resolve_mapping_cost
+    capability = CAPABILITIES[payload.operation]
+    spec_key = f"{size}:{quality}"
     identifier = uuid4()
+    billing = operation_snapshot(db, access.user_id, identifier, "image", capabilities=(capability,),
+                                 model_id=primary.model_id, mapping_id=primary.mapping_id, spec_key=spec_key)
+    price = billing.context["prices"][capability]
+    held = amount(exact_charge(payload.count, price) * multiplier(billing.context))
     authorization_hold(db, access.user_id, access.user_id, identifier, held)
-    snapshot = {"model": model.model, "model_version": model.version, "connection_id": str(connection.id),
-        "connection_version": connection.version, "base_url": connection.base_url, "timeout": connection.timeout_seconds,
-        "protocol": config.protocol, "image_model": config.image_model, "rate": str(rate), "cost_per_image": str(spec.cost_per_image) if spec.cost_per_image is not None else None,
-        "billing_context": context, "spec": spec.model_dump(mode="json")}
-    from .presets import find
-    preset = find(config.preset_id)
-    snapshot["omit_resolution"] = bool(preset and preset["omit_resolution"])
-    snapshot["preset_id"] = config.preset_id
-    snapshot["preset_revision"] = config.preset_revision
+    transports = [{**transport_snapshot(quote, config), "cost": resolve_mapping_cost(
+        db, quote.mapping_id, capability, spec_key=spec_key)} for quote, config in options]
+    snapshot = {"standard_model_id": str(primary.model_id), "model_version": primary.model_version,
+                "timeout": sum(item["timeout"] for item in transports), "candidates": transports,
+                "billing_context": billing.context}
     row = ImageTask(id=identifier, account_id=access.user_id, actor_user_id=access.user_id,
-        agent_tool_execution_id=agent_tool_execution_id,
-        model_id=model.id, session_hash=access.session_hash, idempotency_key=key, content_hash=digest,
-        status="queued", payload={**payload.model_dump(mode="json"), "size": size, "quality": quality},
-        snapshot=snapshot, encrypted_credentials=connection.encrypted_api_key, held_credits=held,
+         agent_tool_execution_id=agent_tool_execution_id,
+         model_id=primary.mapping_id, session_hash=access.session_hash, idempotency_key=key, content_hash=digest,
+         status="queued", payload={**request, "size": size, "quality": quality},
+         snapshot=snapshot, encrypted_credentials="", held_credits=held,
         charged_credits=0, settled=False, cancel_requested=False, usage={}, outputs=[])
     db.add(row)
     from app.operations.audit_log import record_audit
@@ -177,6 +160,24 @@ def create(db, access, payload, key, *, agent_tool_execution_id=None):
 def settle(db, row, count):
     if row.settled:
         return
+    if "candidates" in row.snapshot:
+        from app.billing.credits import settle_catalog_usage
+        capability = CAPABILITIES[row.payload["operation"]]
+        billing = db.scalar(select(BillingSnapshot).where(BillingSnapshot.account_id == row.account_id,
+            BillingSnapshot.request_id == row.id, BillingSnapshot.event_key == "image").with_for_update())
+        context = row.snapshot["billing_context"]
+        actual = row.snapshot.get("used_cost") or {}
+        context = {**context, "prices": {capability: {**context["prices"][capability],
+            **{key: actual.get(key) for key in ("cost_credits_per_unit", "cost_unit", "cost_unit_size",
+                "cost_multiplier", "mapping_id", "mapping_version", "connection_id", "connection_version")}}}}
+        if billing is not None:
+            billing.context = context
+        event = settle_catalog_usage(db, row.account_id, row.actor_user_id, row.id,
+            capability, count, billing if billing is not None else context, f"image:{row.id}:usage",
+            metadata={"task_id": str(row.id)}, hold=row.held_credits)
+        row.charged_credits, row.settled = event.credits, True
+        return
+    # 迁移前已排队的图片任务继续使用原冻结报价和既有账本约定。
     account = ensure_account(db, row.account_id)
     credits = amount(Decimal(row.snapshot["rate"]) * count)
     release_hold(db, row.account_id, row.actor_user_id, row.id, row.held_credits)
@@ -223,10 +224,6 @@ def run(identifier, factory=None, *, agent_tool_execution_id=None, check_active=
                 except Exception:
                     row.cancel_requested = True
             access = task_access(db, row)
-            model = db.get(SiteModelProvider, row.model_id, populate_existing=True)
-            connection = db.get(ModelConnection, UUID(row.snapshot["connection_id"]), populate_existing=True)
-            if not model or not model.enabled or not connection or not connection.enabled:
-                raise HTTPException(409, "图片模型已停用")
             if row.cancel_requested:
                 settle(db, row, 0)
                 row.status = "cancelled"
@@ -249,7 +246,13 @@ def run(identifier, factory=None, *, agent_tool_execution_id=None, check_active=
                 return
             # 在进入可能计费的提交阶段前先解密本地凭据。
             preparation_stage = "credentials"
-            secret = _decrypt_api_key(row.encrypted_credentials)
+            transports = row.snapshot.get("candidates")
+            if transports is None:
+                if not current_connection(db, row.snapshot, row.model_id, strict=False):
+                    raise HTTPException(409, "图片模型已停用")
+                secret = _decrypt_api_key(row.encrypted_credentials)
+            else:
+                secret = None
             preparation_stage = "authorization"
             access = task_access(db, row)
             if row.agent_tool_execution_id and not owner_active(db, row.agent_tool_execution_id):
@@ -284,7 +287,41 @@ def run(identifier, factory=None, *, agent_tool_execution_id=None, check_active=
                 db.commit()
             return
         try:
-            images, request_id, usage = generate(row.snapshot, secret, row.payload, references)
+            if transports is None:
+                images, request_id, usage = generate(row.snapshot, secret, row.payload, references)
+            else:
+                payload, model_id = row.payload, row.snapshot["standard_model_id"]
+
+                def invoke(transport):
+                    # 每次切线前重新检查线路版本、任务会话权限与取消状态。
+                    with factory() as guard:
+                        current = guard.get(ImageTask, identifier, with_for_update=True)
+                        if not current or current.status != "running" or current.cancel_requested:
+                            raise ImageRejected("已停止生成图片")
+                        if current.agent_tool_execution_id and not owner_active(guard, current.agent_tool_execution_id):
+                            raise ImageRejected("已停止生成图片")
+                        try:
+                            task_access(guard, current)
+                            if check_active:
+                                check_active()
+                        except Exception as exc:
+                            raise ImageRejected("图片请求已失效，请重新发起") from exc
+                        mapping_id = UUID(transport["mapping_id"])
+                        connection = current_connection(guard, transport, mapping_id, model_id=model_id)
+                        if not connection:
+                            raise ImageRejected("图片服务暂不可用，请稍后重试", retry_safe=True)
+                        try:
+                            token = _decrypt_api_key(connection.encrypted_api_key)
+                        except Exception as exc:
+                            raise ImageRejected("图片服务暂不可用，请稍后重试", retry_safe=True) from exc
+                        # 先持久化实际尝试的线路，以便未知结果也可核对；不记录密钥。
+                        current.model_id = mapping_id
+                        current.snapshot = {**current.snapshot, "used_mapping_id": str(mapping_id),
+                                            "used_cost": transport["cost"]}
+                        guard.commit()
+                    return generate(transport, token, payload, references)
+
+                images, request_id, usage = execute_with_fallback(transports, invoke)
             # 结算和取消都先锁定任务，再锁定账户。
             row = db.get(ImageTask, identifier, with_for_update=True, populate_existing=True)
             row.upstream_request_id, row.usage = request_id or None, usage
@@ -300,7 +337,7 @@ def run(identifier, factory=None, *, agent_tool_execution_id=None, check_active=
             db.rollback()
             row = db.get(ImageTask, identifier, with_for_update=True)
             settle(db, row, 0)
-            row.status, row.error = "failed", str(exc)
+            row.status, row.error = ("cancelled", None) if row.cancel_requested else ("failed", str(exc))
             db.commit()
             return
         except Exception as exc:

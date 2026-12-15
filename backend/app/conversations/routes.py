@@ -16,8 +16,8 @@ from ..agent.conversation_context import HISTORY_TOOL, build_messages
 from app.billing.credits import CreditError, authorization_hold, authorization_hold_amount
 from app.infra.db import get_db
 from app.integrations.runtime import ExtensionRuntime, defaults as extension_defaults, validate_selection
-from app.model_catalog.providers import request_provider_config
-from ..models import ChatMessage, ContextOperation, Conversation, Document, DocumentStatus, KnowledgeBase, KnowledgeBaseStatus, SiteModelProvider, ThinkingTest
+from app.model_catalog.providers import request_chat_config
+from ..models import ChatMessage, ContextOperation, Conversation, Document, DocumentStatus, KnowledgeBase, KnowledgeBaseStatus, ThinkingTest
 from app.model_catalog.thinking import decrypt_display_thinking
 from .attachments import select_attachments
 from .messages import conversation_read, live_conversation, message_read, resolve_input_mentions
@@ -348,24 +348,11 @@ def export(conversation_id: UUID, db: Session = Depends(get_db), access: Access 
     )
 
 @router.get("/{conversation_id}/context")
-def context(conversation_id: UUID, provider_id: UUID, thinking_option_id: str | None = None,
+def context(conversation_id: UUID, model_id: UUID, thinking_option_id: str | None = None,
             thinking_config_version: int | None = None, web_search: bool = True,
             db: Session = Depends(get_db), access: Access = Depends(get_access)):
     conversation = live_conversation(db, conversation_id, access)
-    from app.model_catalog.shared_providers import unavailable_reason
-    from ..model_runtime.client import ChatProviderConfig
-    from app.model_catalog.thinking import select_thinking
-    shared = db.get(SiteModelProvider, provider_id)
-    if shared is None or unavailable_reason(db, shared, None, True):
-        raise HTTPException(409, "当前模型不可用，请重新选择")
-    from app.model_catalog.connections import connection_for
-    connection = connection_for(db, shared)
-    config = ChatProviderConfig("", "", shared.model, site_provider_id=str(shared.id),
-        connection_id=str(connection.id), api_protocol=shared.chat_protocol,
-        supports_images=shared.supports_images,
-        context_capacity=shared.context_capacity, max_output_tokens=shared.max_output_tokens,
-        thinking=select_thinking(shared.thinking_config, shared.thinking_version,
-            thinking_option_id, thinking_config_version))
+    config = request_chat_config(db, access.user_id, model_id, thinking_option_id, thinking_config_version, bind=False)
     factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
     runtime = ExtensionRuntime(factory, access,
         conversation.skill_ids if conversation.extensions_initialized else [],
@@ -409,7 +396,7 @@ def compact(conversation_id: UUID, payload: ContextRequest,
         return StreamingResponse(repeat(), media_type="text/event-stream")
     if conversation.active_request_id:
         raise HTTPException(409, "请先停止或等待当前操作完成")
-    config = request_provider_config(db, access.user_id, payload.provider_id,
+    config = request_chat_config(db, access.user_id, payload.model_id,
         payload.thinking_option_id, payload.thinking_config_version)
     if not config.context_capacity or not config.max_output_tokens:
         raise HTTPException(409, "上下文保护未就绪，请联系管理员配置模型容量")
@@ -432,12 +419,12 @@ def compact(conversation_id: UUID, payload: ContextRequest,
     hold = authorization_hold_amount()
     if model_billing.enabled(db):
         model_billing.start_request(db, access.user_id, access.user_id, payload.request_id,
-            UUID(config.provider_id), hold)
+            UUID(config.provider_id), hold, model_id=payload.model_id)
     else:
         from app.billing.workspace import operation_snapshot
         model_billing.settle_pending(db, access.user_id, hold)
         operation_snapshot(db, access.user_id, payload.request_id, "model",
-            capabilities=model_billing.CAPABILITIES, provider_id=UUID(config.provider_id))
+            capabilities=model_billing.CAPABILITIES, provider_id=UUID(config.provider_id), model_id=payload.model_id)
         authorization_hold(db, access.user_id, access.user_id, payload.request_id, hold)
     conversation.active_request_id = payload.request_id
     db.add(ContextOperation(request_id=payload.request_id, conversation_id=conversation_id))
@@ -513,7 +500,7 @@ def send(conversation_id: UUID, payload: TurnRequest, db: Session = Depends(get_
         hold_amount = authorization_hold_amount()
         metered = model_billing.enabled(db)
         search_config = None
-        provider_config = request_provider_config(db, access.user_id, payload.provider_id,
+        provider_config = request_chat_config(db, access.user_id, payload.model_id,
             payload.thinking_option_id, payload.thinking_config_version)
         if not provider_config.thinking.supports_tools and any(current_mentions.values()):
             raise HTTPException(422, "当前模型无法使用资料引用，请选择支持工具的模型")
@@ -529,12 +516,14 @@ def send(conversation_id: UUID, payload: TurnRequest, db: Session = Depends(get_
                 from app.search.settings import runtime_config
                 search_config = runtime_config(db)
             model_billing.start_request(db, access.user_id, access.user_id,
-                payload.request_id, UUID(provider_config.provider_id), hold_amount, search_config=search_config)
+                payload.request_id, UUID(provider_config.provider_id), hold_amount, search_config=search_config,
+                model_id=payload.model_id)
         else:
             from app.billing.workspace import operation_snapshot
             model_billing.settle_pending(db, access.user_id, hold_amount)
             operation_snapshot(db, access.user_id, payload.request_id, "model",
-                capabilities=model_billing.CAPABILITIES, provider_id=UUID(provider_config.provider_id))
+                capabilities=model_billing.CAPABILITIES, provider_id=UUID(provider_config.provider_id),
+                model_id=payload.model_id)
             authorization_hold(db, access.user_id, access.user_id, payload.request_id, hold_amount)
     except CreditError:
         db.rollback()
@@ -573,6 +562,7 @@ def send(conversation_id: UUID, payload: TurnRequest, db: Session = Depends(get_
         conversation.title = temporary_title(query or attachments[0].filename)
         conversation.revision += 1
     message.provider_id = UUID(provider_config.provider_id)
+    message.catalog_model_id = payload.model_id
     message.provider_name = provider_config.provider_name
     message.model = provider_config.model
     message.thinking_snapshot = provider_config.thinking.snapshot()

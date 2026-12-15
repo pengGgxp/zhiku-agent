@@ -11,7 +11,6 @@ import { availabilityLabel, type ThinkingCapability } from "./model-types";
 export type RequestModelChoice = {
   id: string;
   name: string;
-  model: string;
   available: boolean;
   supports_images?: boolean;
   unavailable_reason?: string | null;
@@ -37,7 +36,7 @@ export function RequestModelPicker({ models, modelId, thinkingId, disabled, load
   const capability = model?.thinking;
   const option = capability?.options.find(item => item.id === thinkingId);
   useEffect(() => { if (disabled) setView(null); }, [disabled]);
-  const filtered = models.filter(item => `${item.name} ${item.model}`.toLowerCase().includes(search.trim().toLowerCase()));
+  const filtered = models.filter(item => item.name.toLowerCase().includes(search.trim().toLowerCase()));
   const tabModelId = filtered.some(item => item.id === modelId && item.available) ? modelId : filtered.find(item => item.available)?.id;
   function open(next: "models" | "thinking") {
     setSearch("");
@@ -46,7 +45,7 @@ export function RequestModelPicker({ models, modelId, thinkingId, disabled, load
     setView(current => current === next ? null : next);
   }
   return <div className="composer-model-controls">
-    <Tooltip content={model ? `${model.name} · ${model.model}` : "选择本次请求模型"}>
+    <Tooltip content={model ? model.name : "选择本次请求模型"}>
       <Motion.button ref={modelRef} type="button" className="request-picker-trigger request-model-trigger"
         aria-label="本次请求模型" aria-haspopup="dialog" aria-expanded={view === "models"} data-value={modelId}
         disabled={disabled} onClick={() => open("models")} {...springPress}>
@@ -81,7 +80,7 @@ export function RequestModelPicker({ models, modelId, thinkingId, disabled, load
             <button type="button" role="option" data-value={item.id} aria-selected={item.id === modelId} disabled={!item.available}
               tabIndex={item.id === tabModelId ? 0 : -1} onFocus={() => setFocused(item.id)}
               onClick={() => { onModelChange(item.id); setView(null); }}>
-              <span className="request-choice-copy"><strong>{item.name}</strong><small>{item.model}{item.supports_images ? " · 支持图片" : ""}</small>
+              <span className="request-choice-copy"><strong>{item.name}</strong><small>{item.name}{item.supports_images ? " · 支持图片" : ""}</small>
                 {!item.available && <span className="request-choice-unavailable">{availabilityLabel(item.unavailable_reason ?? null)}</span>}</span>
               {item.id === modelId && <Check size={16} aria-hidden="true" />}
             </button>

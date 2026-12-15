@@ -42,7 +42,7 @@ type Notice = { kind: "success" | "error"; text: string };
 const errorText = (error: unknown, fallback: string) =>
   error instanceof Error ? error.message : fallback;
 
-/** 保存前预览：分别展示输入、输出的生效价及其倍率来源。 */
+/** 保存前预览：分别展示输入、输出的成本价及其倍率来源。 */
 function PricingPreviewPanel({ request: body, enabled, title, impact }: {
   request: PreviewRequest | null;
   enabled: boolean;
@@ -62,11 +62,11 @@ function PricingPreviewPanel({ request: body, enabled, title, impact }: {
       <strong>{title}</strong>
       {preview.quote
         ? <small>实际倍率 {formatMultiplier(preview.quote.effective_multiplier)}</small>
-        : preview.calculating ? <small>正在计算生效价</small> : null}
+        : preview.calculating ? <small>正在计算成本价</small> : null}
     </div>
     <dl className="pricing-preview-prices">
-      <div><dt>输入生效价</dt><dd>{formatEffective(input?.credits_per_unit ?? null)}<small>积分 / 千 Token</small></dd></div>
-      <div><dt>输出生效价</dt><dd>{formatEffective(output?.credits_per_unit ?? null)}<small>积分 / 千 Token</small></dd></div>
+      <div><dt>输入成本价</dt><dd>{formatEffective(input?.credits_per_unit ?? null)}<small>积分 / 千 Token</small></dd></div>
+      <div><dt>输出成本价</dt><dd>{formatEffective(output?.credits_per_unit ?? null)}<small>积分 / 千 Token</small></dd></div>
     </dl>
     {impact && impact.length > 0 && <div className="pricing-preview-impact">保存后影响：
       <ul>{impact.map((item) => <li key={item}>{item}</li>)}</ul></div>}
@@ -113,8 +113,8 @@ export function ModelPricingBoard() {
   const connection = catalog?.connections.find((item) => item.id === connectionId) ?? null;
 
   /**
-   * 改基准价或默认倍率后，其他映射的生效价也会变。
-   * 保存后重新拉取整份目录，避免界面继续显示过期的生效价。
+   * 改基准价或默认倍率后，其他映射的成本价也会变。
+   * 保存后重新拉取整份目录，避免界面继续显示过期的成本价。
    */
   const refresh = useCallback(() => { void resource.reload(); }, [resource]);
 
@@ -207,7 +207,7 @@ function ModelBaseSection({ catalog, model, select, busy, setBusy, notice, repla
         json({ version: model.version, policies: pricingPayload(draft) }, "PUT"));
       replace(updated);
       notice({ kind: "success", text: `「${updated.name}」基准价已保存，${sharing.length} 个供应商映射同步使用新价格` });
-      // 各供应商映射的生效价随基准价变化，重新拉取以保持展示一致。
+      // 各供应商映射的成本价随基准价变化，重新拉取以保持展示一致。
       refresh();
     } catch (error) {
       notice({ kind: "error", text: errorText(error, "保存失败，请重试") });
@@ -218,12 +218,13 @@ function ModelBaseSection({ catalog, model, select, busy, setBusy, notice, repla
   return <section className="pricing-section" aria-labelledby="pricing-base-heading">
     <div className="pricing-section-heading">
       <div>
-        <h2 id="pricing-base-heading">模型基准价</h2>
-        <p>输入、输出各维护一份基准积分，新增供应商时直接共用，无需重新录入。保存后作用于该模型的全部供应商映射。</p>
+        <h2 id="pricing-base-heading">供应商映射成本倍率</h2>
+        <p>用户售价与基准价在标准模型入口维护；这里只核算各供应商映射的内部成本倍率，供毛利账单使用。</p>
       </div>
+      <Link className="secondary" href="/admin/unified-models">前往标准模型定价</Link>
     </div>
     {catalog.models.length === 0
-      ? <p className="pricing-empty">暂无模型。请先在<Link href="/admin/models">模型管理</Link>添加供应商与模型。</p>
+      ? <p className="pricing-empty">暂无模型。请先在<Link href="/admin/unified-models">标准模型</Link>创建模型。</p>
       : <div className="pricing-model-layout">
         <div className="pricing-model-list" role="listbox" aria-label="选择模型">
           {catalog.models.map((item) => <button key={item.id} type="button" role="option"
@@ -283,14 +284,14 @@ function ConnectionRateSection({ catalog, connection, select, busy, setBusy, not
   useAdminChanges(dirty, Boolean(busy));
 
   const affected = connection ? affectedByDefault(mappingsOfConnection(catalog.mappings, connection.id)) : [];
-  // 用一个继承默认倍率的映射做预览，直观看到默认倍率改动后的生效价。
+  // 用一个继承默认倍率的映射做预览，直观看到默认成本倍率改动后的成本价。
   const sample = affected[0] ?? mappingsOfConnection(catalog.mappings, connection?.id ?? "")[0] ?? null;
   const previewBody: PreviewRequest | null = connection && sample && valid && dirty
     ? { model_id: sample.model_id, connection_id: connection.id, mapping_id: sample.id,
         default_multiplier: compactMultiplier(value) }
     : null;
   const impact = affected.map((mapping) =>
-    `${mapping.name} 继承默认倍率，生效价随之变化`);
+    `${mapping.name} 继承默认成本倍率，成本价随之变化`);
 
   async function save() {
     if (!connection) return;
@@ -299,8 +300,8 @@ function ConnectionRateSection({ catalog, connection, select, busy, setBusy, not
       const updated = await request<PricingConnection>(`${root}/connections/${connection.id}`,
         json({ version: connection.version, default_multiplier: compactMultiplier(value) }, "PUT"));
       replace(updated);
-      notice({ kind: "success", text: `${updated.name} 的默认倍率已更新，${affected.length} 个继承默认倍率的模型生效价随之变化` });
-      // 继承默认倍率的映射生效价已变，重新拉取目录让表格显示真实值。
+      notice({ kind: "success", text: `${updated.name} 的默认倍率已更新，${affected.length} 个继承默认成本倍率的映射成本价随之变化` });
+      // 继承默认成本倍率的映射成本价已变，重新拉取目录让表格显示真实值。
       refresh();
     } catch (error) {
       notice({ kind: "error", text: errorText(error, "保存失败，请重试") });
@@ -311,8 +312,8 @@ function ConnectionRateSection({ catalog, connection, select, busy, setBusy, not
   return <section className="pricing-section" aria-labelledby="pricing-connection-heading">
     <div className="pricing-section-heading">
       <div>
-        <h2 id="pricing-connection-heading">供应商默认倍率</h2>
-        <p>生效价 = 模型基准积分 × 实际倍率。修改默认倍率只影响该供应商下继承默认倍率的模型，已设置覆盖倍率的模型和其他供应商不变。</p>
+        <h2 id="pricing-connection-heading">供应商默认成本倍率</h2>
+        <p>内部成本 = 模型基准积分 × 成本倍率，用于毛利核算；不改变用户售价。修改默认倍率只影响该供应商下继承默认倍率的映射，已设置覆盖倍率的映射和其他供应商不变。</p>
       </div>
     </div>
     {catalog.connections.length === 0
@@ -325,7 +326,7 @@ function ConnectionRateSection({ catalog, connection, select, busy, setBusy, not
           </button>)}
         </div>
         {connection && <div className="pricing-multiplier-form">
-          <label htmlFor="pricing-connection-multiplier">默认倍率
+          <label htmlFor="pricing-connection-multiplier">默认成本倍率
             <span className="pricing-multiplier-input" data-invalid={!valid}>
               <input id="pricing-connection-multiplier" inputMode="decimal" value={value}
                 disabled={Boolean(busy)} onChange={(event) => setValue(event.target.value)} />
@@ -341,7 +342,7 @@ function ConnectionRateSection({ catalog, connection, select, busy, setBusy, not
           <PricingPreviewPanel request={previewBody} enabled={Boolean(previewBody)}
             title={sample ? `保存前预览 · ${sample.name}` : "保存前预览"} impact={impact} />
           <p className="pricing-inline-preview">
-            <span>当前影响 {affected.length} 个继承默认倍率的模型</span>
+            <span>当前影响 {affected.length} 个继承默认成本倍率的映射</span>
             {affected.slice(0, 6).map((mapping) => <span key={mapping.id}>{mapping.name}</span>)}
             {affected.length > 6 && <span>等 {affected.length} 个</span>}
           </p>
@@ -364,8 +365,8 @@ function OverrideSection({ connection, mappings, models, busy, setBusy, notice, 
   return <section className="pricing-section" aria-labelledby="pricing-override-heading">
     <div className="pricing-section-heading">
       <div>
-        <h2 id="pricing-override-heading">模型覆盖倍率</h2>
-        <p>留空即继承「{connection.name}」的默认倍率 {formatMultiplier(connection.default_multiplier)}；填写后直接使用覆盖值，不与默认倍率相乘。0 表示免费，与留空恢复继承是两种状态。</p>
+        <h2 id="pricing-override-heading">模型成本倍率覆盖</h2>
+        <p>留空即继承「{connection.name}」的默认成本倍率 {formatMultiplier(connection.default_multiplier)}；填写后直接使用覆盖值，不与默认倍率相乘。0 表示该映射内部成本为零，与留空恢复继承是两种状态。</p>
       </div>
     </div>
     {rows.length === 0
@@ -373,10 +374,10 @@ function OverrideSection({ connection, mappings, models, busy, setBusy, notice, 
       : <div className="pricing-mapping-table" role="table" aria-label={`${connection.name}模型覆盖倍率`}>
         <div className="pricing-mapping-head" role="row">
           <span role="columnheader">模型 / 上游别名</span>
-          <span role="columnheader">实际倍率</span>
-          <span role="columnheader">输入生效价</span>
-          <span role="columnheader">输出生效价</span>
-          <span role="columnheader">倍率来源</span>
+          <span role="columnheader">实际成本倍率</span>
+          <span role="columnheader">输入成本价</span>
+          <span role="columnheader">输出成本价</span>
+        <span role="columnheader">成本倍率来源</span>
           <span role="columnheader" className="sr-only">操作</span>
         </div>
         {rows.map((mapping) => <MappingRow key={mapping.id} mapping={mapping} connection={connection}
@@ -423,7 +424,7 @@ function MappingRow({ mapping, connection, model, busy, setBusy, notice, replace
       const updated = await request<PricingMapping>(`${root}/mappings/${mapping.id}`,
         json({ version: mapping.version, multiplier_override: override }, "PUT"));
       replace(updated);
-      notice({ kind: "success", text: `${mapping.name} 的倍率已${override === null ? "清空并恢复继承默认倍率" : `设为 ${formatMultiplier(override)}`}` });
+      notice({ kind: "success", text: `${mapping.name} 的成本倍率已${override === null ? "清空并恢复继承默认倍率" : `设为 ${formatMultiplier(override)}`}` });
     } catch (error) {
       notice({ kind: "error", text: errorText(error, "保存失败，请重试") });
       setConflict(error instanceof ApiError && error.status === 409);
@@ -447,12 +448,12 @@ function MappingRow({ mapping, connection, model, busy, setBusy, notice, replace
         <small>{formatMultiplier(multiplier)} 生效</small>
       </div>
       <div className="pricing-mapping-cell" role="cell">
-        <span className="pricing-cell-label">输入生效价</span>
+        <span className="pricing-cell-label">输入成本价</span>
         <strong>{formatEffective(inputPrice?.credits_per_unit ?? null)}</strong>
         <small>基准 {formatEffective(priceOf(model?.prices ?? [], "llm_input_tokens")?.credits_per_unit ?? null)}</small>
       </div>
       <div className="pricing-mapping-cell" role="cell">
-        <span className="pricing-cell-label">输出生效价</span>
+        <span className="pricing-cell-label">输出成本价</span>
         <strong>{formatEffective(outputPrice?.credits_per_unit ?? null)}</strong>
         <small>基准 {formatEffective(priceOf(model?.prices ?? [], "llm_output_tokens")?.credits_per_unit ?? null)}</small>
       </div>

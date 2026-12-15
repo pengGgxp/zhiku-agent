@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from app.images import tasks as image_tasks, adapters as image_adapters
 from app.images.adapters import validate_image, ImageUncertain
-from app.models import UserCreditAccount, CreditLedgerEntry, ImageTask, SiteModelProvider
+from app.models import CatalogModel, UserCreditAccount, CreditLedgerEntry, ImageTask, SiteModelProvider
 from test_shared_providers import setup_site
 from test_model_connections import connection, model
 
@@ -24,6 +24,7 @@ def test_image_api_and_worker_contract_is_stable():
         "/image-tasks/{identifier}/cancel": {"post"},
         "/image-tasks/{identifier}/retry-save": {"post"},
         "/site/admin/image-models": {"get", "put"},
+        "/site/admin/image-models/test-quote": {"post"},
         "/site/admin/image-models/tasks": {"get"},
         "/site/admin/image-models/tasks/{identifier}/resolve": {"post"},
     }
@@ -38,15 +39,32 @@ def test_image_api_and_worker_contract_is_stable():
     assert recover_image_tasks.name == "app.tasks.recover_image_tasks"
 
 
-def configure(accounts, monkeypatch):
+def configure(accounts, monkeypatch, *, config=None, rate="3.25"):
     client, db, identity = setup_site(accounts, monkeypatch)
     c = connection(client)
-    config = {"generate": True, "edit": True, "specs": [{"operation": op, "size": "1024x1024", "quality": "standard", "credits_per_image": 3.25} for op in ("generate", "edit")]}
+    config = config or {"generate": True, "edit": True}
+    from app.model_catalog.capabilities import ImageConfig
+    capability = ImageConfig.model_validate(config)
+    prices = {}
+    settings = {"version": 0}
+    standard = CatalogModel(name="Test images", capabilities=[], prices={})
+    for operation, key in (("generate", "image_generation"), ("edit", "image_edit")):
+        if getattr(capability, operation):
+            size, quality = capability.default_for(operation)
+            standard.capabilities.append(key)
+            prices[key] = {"unit": "spec", "unit_size": 1, "enabled": True, "specs": [{"key": f"{size}:{quality}",
+                "label": "Default", "unit_size": 1, "credits_per_unit": rate}]}
+    standard.prices = prices
+    db.add(standard)
+    db.commit()
     result = client.post(f"/site/admin/model-connections/{c['id']}/models", json={"connection_version": 1,
-        "models": [{**model(c), "supports_chat": False, "policies": [], "image_config": config}]})
+        "models": [{**model(c, enabled=True), "model_id": str(standard.id), "supports_chat": False, "image_config": config}]})
     assert result.status_code == 201, result.text
-    identifier = result.json()[0]["id"]
-    saved = client.put("/site/admin/image-models", json={"version": 0, "generate_model_id": identifier, "edit_model_id": identifier})
+    identifier = result.json()[0]["model_id"]
+    for operation in ("generate", "edit"):
+        if getattr(capability, operation):
+            settings[f"{operation}_model_id"] = identifier
+    saved = client.put("/site/admin/image-models", json=settings)
     assert saved.status_code == 200, saved.text
     monkeypatch.setattr(image_tasks, "dispatch", lambda identifier: None)
     from app.model_catalog import providers as llm_providers
@@ -73,7 +91,7 @@ def test_idempotency_frozen_prices_and_cancel_refunds(accounts, monkeypatch):
     assert client.post("/image-tasks", json={**payload, "prompt": "other"}).status_code == 409
     db.expire_all()
     row = db.get(ImageTask, UUID(identifier))
-    assert Decimal(row.snapshot["rate"]) == Decimal("3.25")
+    assert Decimal(row.snapshot["billing_context"]["prices"]["image_generation"]["credits_per_unit"]) == Decimal("3.25")
     assert db.get(UserCreditAccount, workspace).balance == before - Decimal("3.25")
     client.post(f"/image-tasks/{identifier}/cancel")
     client.post(f"/image-tasks/{identifier}/cancel")
@@ -241,7 +259,7 @@ def test_preparation_credentials_failure_is_actionable_and_redacted(accounts, mo
     db.expire_all()
     result = client.get(f"/image-tasks/{identifier}").json()
     assert result["status"] == "failed"
-    assert result["summary"] == "图片服务凭据无法读取，请联系管理员检查服务加密配置"
+    assert result["summary"] == "图片服务暂不可用，请稍后重试"
     assert "private-key-material" not in str(result)
     assert db.get(UserCreditAccount, UUID(identity["user"]["id"])).balance == before
     assert calls == []

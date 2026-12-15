@@ -137,6 +137,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.verify.outputs.sha }}
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           pattern: digest-*
@@ -145,6 +146,20 @@ jobs:
       - name: Build the server release package
         run: |
           set -euo pipefail
+          tag_matches=()
+          while IFS= read -r tag; do
+            [[ "$tag" == "$VERSION" ]] && break
+            if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              tag_matches+=(--match "$tag")
+            fi
+          done < <(git tag --list 'v*.*.*' --sort=version:refname)
+          test "${#tag_matches[@]}" -gt 0
+          previous_tag=$(git describe --tags --first-parent --abbrev=0 "${tag_matches[@]}" "$COMMIT_SHA^1")
+          previous=$(mktemp -d)
+          trap 'rm -rf -- "$previous"' EXIT
+          git archive "$previous_tag" backend/alembic backend/alembic.ini | tar -x -C "$previous"
+          previous_head=$(python deploy/alembic_head.py "$previous/backend")
+          echo "Previous release: $previous_tag ($previous_head)"
           python deploy/release_package.py \
             --backend-root backend \
             --digests digests \
@@ -152,7 +167,8 @@ jobs:
             --version "$VERSION" \
             --commit "$COMMIT_SHA" \
             --image-prefix "$IMAGE_PREFIX" \
-            --alembic-head "$(python deploy/alembic_head.py backend)"
+            --alembic-head "$(python deploy/alembic_head.py backend)" \
+            --previous-alembic-head "$previous_head"
           sha256sum -c "zhiku-$VERSION.tar.gz.sha256"
       - uses: actions/upload-artifact@v4
         with:

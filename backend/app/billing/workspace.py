@@ -20,7 +20,8 @@ from app.models import (
     User,
 )
 from app.model_runtime.client import measured_usage
-from app.billing.amounts import allocate, decimal_string, effective_multiplier
+from app.billing.amounts import allocate, decimal_string
+from app.billing.catalog_prices import price_for, resolve_model_quote, resolve_mapping_cost
 
 MODEL_CAPABILITIES = ("llm_input_tokens", "llm_cached_input_tokens", "llm_output_tokens")
 DOCUMENT_CAPABILITIES = ("ocr_pages", "embedding_tokens")
@@ -61,21 +62,20 @@ def resolve_prices(db, account_id, capabilities, provider_id=None, *, context=No
     allowed_models = context.get("policy_available_models")
     if provider_id is not None and allowed_models is not None:
         binding = db.get(LLMProviderConfig, provider_id)
-        site_provider_id = str(binding.site_provider_id) if binding and binding.site_provider_id else None
-        if site_provider_id not in {str(item) for item in allowed_models}:
+        mapping = db.get(SiteModelProvider, binding.site_provider_id) if binding and binding.site_provider_id else None
+        if not mapping or not {str(mapping.id), str(mapping.model_id)}.intersection(map(str, allowed_models)):
             raise HTTPException(403, "当前账号未开通此模型")
-    if (context.get("model_provider_id") == str(provider_id) and context.get("model_prices")
+    if ((context.get("model_provider_id") == str(provider_id) or context.get("catalog_model_id")) and context.get("model_prices")
             and all(key in context["model_prices"] for key in capabilities)):
         if required and provider_id is not None:
             binding = db.get(LLMProviderConfig, provider_id)
             provider = db.get(SiteModelProvider, binding.site_provider_id, populate_existing=True) if binding else None
-            connection_id = next((price.get("connection_id") for price in context["model_prices"].values()
-                                  if price.get("connection_id")), None)
-            connection = (db.get(ModelConnection, UUID(connection_id), populate_existing=True) if connection_id
-                          else connection_for(db, provider, refresh=True) if provider else None)
+            connection = connection_for(db, provider, refresh=True) if provider else None
             if (binding is None or binding.account_id != account_id or provider is None
                     or not provider.enabled or not connection or not connection.enabled):
                 raise HTTPException(503, "当前模型已停用，请选择其他模型")
+        if context.get("catalog_model_id") and provider_id is not None:
+            return chat_attempt_prices(db, account_id, provider_id, context, capabilities)
         return {key: deepcopy(context["model_prices"][key]) for key in capabilities}
     shared = context["source_mode"] == "shared"
     source, version, identifier, values = "legacy_workspace", 0, str(account_id), {}
@@ -92,9 +92,11 @@ def resolve_prices(db, account_id, capabilities, provider_id=None, *, context=No
             raise HTTPException(503, "模型服务已停用，请选择其他模型")
         source_enabled = provider.enabled and bool(connection and connection.enabled)
         model = db.get(CatalogModel, provider.model_id, populate_existing=True)
-        source, version, identifier, values = "model_provider", model.version, str(provider.id), model.prices
-        model_multiplier = decimal_string(effective_multiplier(
-            connection.default_multiplier if connection else Decimal(1), provider.multiplier_override))
+        source, version, identifier = "model_provider", model.version, str(provider.id)
+        values = {key: price_for(provider.legacy_prices, key) or price_for(model.prices, key) for key in capabilities}
+        if required and all(key in MODEL_CAPABILITIES for key in capabilities):
+            quotes = chat_admission_prices(db, account_id, provider_id, context, model_id=model.id, capabilities=capabilities)
+            return quotes
     elif shared:
         if any(key in MODEL_CAPABILITIES for key in capabilities):
             raise HTTPException(503, "请在问答输入区选择可用模型")
@@ -132,20 +134,86 @@ def resolve_prices(db, account_id, capabilities, provider_id=None, *, context=No
                                 connection_version=connection.version if connection else 0,
                                 api_protocol=provider.chat_protocol,
                                 model_id=str(model.id), model_mapping_version=provider.version,
-                                model_multiplier=model_multiplier)
+                                 model_multiplier="1" if price_for(provider.legacy_prices, key)
+                                 else decimal_string(model.sales_multiplier))
         if valid:
             result[key]["credits_per_unit"] = normalized.model_dump()["credits_per_unit"]
     return result
 
 
-def operation_snapshot(db, account_id, request_id, event_key, *, capabilities=(), provider_id=None, context=None):
+def chat_admission_prices(db, account_id, provider_id, context, *, model_id=None, capabilities=MODEL_CAPABILITIES):
+    """冻结标准模型的 Chat 售价；历史冲突时冻结主路实际旧价。"""
+    binding = db.get(LLMProviderConfig, provider_id, populate_existing=True) if provider_id else None
+    mapping = db.get(SiteModelProvider, binding.site_provider_id, populate_existing=True) if binding and binding.site_provider_id else None
+    if mapping is None and model_id is None:
+        return resolve_prices(db, account_id, capabilities, provider_id, context=context)
+    if not binding or binding.account_id != account_id or not mapping:
+        raise HTTPException(503, "模型服务暂不可用")
+    connection = db.get(ModelConnection, mapping.connection_id, populate_existing=True)
+    allowed = context.get("policy_available_models")
+    if allowed is not None and not {str(mapping.id), str(mapping.model_id)}.intersection(map(str, allowed)):
+        raise HTTPException(403, "当前账号未开通此模型")
+    if not mapping.enabled or not connection or not connection.enabled or (model_id is not None and model_id != mapping.model_id):
+        raise HTTPException(503, "模型服务已停用或已更新")
+    prices = {key: resolve_model_quote(db, account_id, mapping.model_id, key, context=context, mapping_id=mapping.id)
+              for key in capabilities}
+    context["catalog_model_id"] = str(mapping.model_id)
+    context["catalog_primary_mapping_id"] = str(mapping.id)
+    return prices
+
+
+def chat_attempt_prices(db, account_id, provider_id, context, capabilities=MODEL_CAPABILITIES):
+    """按实用供应商冻结成本，不重新计算已接纳的用户售价。"""
+    binding = db.get(LLMProviderConfig, provider_id, populate_existing=True)
+    mapping = db.get(SiteModelProvider, binding.site_provider_id, populate_existing=True) if binding and binding.site_provider_id else None
+    if not binding or binding.account_id != account_id or not mapping or str(mapping.model_id) != context["catalog_model_id"]:
+        raise HTTPException(503, "供应商与已接纳的模型不匹配")
+    if any(context["model_prices"][key]["source"] == "legacy_mapping_sale" for key in capabilities):
+        if str(mapping.id) != context["catalog_primary_mapping_id"]:
+            from app.billing.catalog_prices import rate
+            for key in capabilities:
+                frozen = context["model_prices"][key]
+                if frozen["source"] != "legacy_mapping_sale":
+                    continue
+                live = rate(price_for(mapping.legacy_prices, key))
+                if not live or any(live[field] != frozen[field] for field in ("unit", "unit_size", "credits_per_unit")):
+                    raise HTTPException(503, "备用线路仍保留不同的旧售价")
+    prices = {}
+    for key in capabilities:
+        cost = resolve_mapping_cost(db, mapping.id, key)
+        prices[key] = {**context["model_prices"][key], **{field: cost[field] for field in (
+            "cost_credits_per_unit", "cost_unit", "cost_unit_size", "cost_multiplier", "mapping_id",
+            "mapping_version", "connection_id", "connection_version")}}
+    return prices
+
+
+def operation_snapshot(db, account_id, request_id, event_key, *, capabilities=(), provider_id=None, context=None,
+                       model_id=None, mapping_id=None, spec_key=None):
     # All callers serialize through the workspace account/request lock or ingestion job.
     existing = db.scalar(select(BillingSnapshot).where(BillingSnapshot.account_id == account_id,
         BillingSnapshot.request_id == request_id, BillingSnapshot.event_key == event_key))
     if existing:
         return existing
     context = deepcopy(context or context_for_workspace(db, account_id))
-    prices = resolve_prices(db, account_id, capabilities, provider_id, context=context) if capabilities else {}
+    if event_key == "model" and provider_id is not None and (model_id is not None or context["source_mode"] == "shared"):
+        prices = chat_admission_prices(db, account_id, provider_id, context, model_id=model_id, capabilities=capabilities)
+    elif model_id is not None:
+        context["model_id"] = str(model_id)
+        prices = {}
+        for key in capabilities:
+            quote = resolve_model_quote(db, account_id, model_id, key, context=context, spec_key=spec_key,
+                                        mapping_id=mapping_id)
+            if quote["credits_per_unit"] is None:
+                raise HTTPException(422, "请先选择图片计费规格")
+            if mapping_id is not None:
+                cost = resolve_mapping_cost(db, mapping_id, key, spec_key=spec_key)
+                quote.update({name: cost[name] for name in ("cost_credits_per_unit", "cost_unit_size", "cost_unit",
+                             "cost_multiplier", "mapping_id", "mapping_version", "connection_id", "connection_version")})
+            prices[key] = quote
+        if prices:
+            context.update(model_version=quote["model_version"], sales_multiplier=quote["sales_multiplier"])
+    else:
+        prices = resolve_prices(db, account_id, capabilities, provider_id, context=context) if capabilities else {}
     if event_key == "model" and prices:
         context.update(model_provider_id=str(provider_id), model_prices=deepcopy(prices))
     row = BillingSnapshot(account_id=account_id, request_id=request_id, event_key=event_key,
@@ -196,7 +264,7 @@ class LegacyPriceMeter:
             if provider_id is None and root.context.get("model_provider_id"):
                 provider_id = UUID(root.context["model_provider_id"])
                 status = SimpleNamespace(provider_id=str(provider_id), provider_key=None)
-            capabilities = MODEL_CAPABILITIES if root.context["source_mode"] == "shared" else (
+            capabilities = MODEL_CAPABILITIES if root.context["source_mode"] == "shared" or root.context.get("catalog_model_id") else (
                 "llm_input_tokens", "llm_output_tokens")
             snapshot = operation_snapshot(db, self.account_id, self.request_id, f"model:{self.round}",
                 capabilities=capabilities, provider_id=provider_id, context=root.context)

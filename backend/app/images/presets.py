@@ -68,6 +68,11 @@ def validate(config):
     if config.max_count > p["max_count"] or config.max_references > p["max_references"]:
         raise ValueError("图片张数或参考图数量超过预设限制")
     sizes, qualities = {s["value"] for s in p["sizes"]}, {q["value"] for q in p["qualities"]}
+    for operation in ("generate", "edit"):
+        if getattr(config, operation):
+            size, quality = config.default_for(operation)
+            if operation not in p["operations"] or size not in sizes or quality not in qualities:
+                raise ValueError("图片默认规格不属于所选能力预设")
     for spec in config.specs:
         if spec.operation not in p["operations"] or spec.size not in sizes or spec.quality not in qualities:
             raise ValueError("图片规格不属于所选能力预设")

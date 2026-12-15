@@ -1,6 +1,6 @@
 """持久化回答任务、状态流转与恢复。"""
 import asyncio
-from dataclasses import asdict
+from dataclasses import asdict, fields
 from datetime import datetime, timedelta, timezone
 import json
 import logging
@@ -28,8 +28,16 @@ def temporary_title(text):
 
 
 def enqueue(db, conversation_id, message_id, request_id, access, hold, config, search=None):
+    def pack(value):
+        payload = {field.name: getattr(value, field.name) for field in fields(value)
+                   if field.name not in {"thinking", "fallback_configs"}
+                   and not (field.name == "api_key" and value.catalog_model_id)}
+        payload["thinking"] = asdict(value.thinking)
+        payload["fallback_configs"] = [pack(item) for item in value.fallback_configs]
+        return payload
+
     payload = {"access": {"user_id": str(access.user_id), "session_hash": access.session_hash},
-        "hold": str(hold), "config": asdict(config), "search": asdict(search) if search else None}
+        "hold": str(hold), "config": pack(config), "search": asdict(search) if search else None}
     row = ConversationExecution(request_id=request_id, conversation_id=conversation_id, message_id=message_id,
         encrypted_payload=encrypt_headers({"payload": json.dumps(payload)}))
     db.add(row)
@@ -154,9 +162,12 @@ def unpack(row):
     payload = json.loads(decrypt_headers(row.encrypted_payload)["payload"])
     actor = payload["access"]
     access = Access(UUID(actor["user_id"]), actor["session_hash"])
-    config = payload["config"]
-    config["thinking"] = ThinkingSelection(**config["thinking"])
-    return access, payload["hold"], ChatProviderConfig(**config), SearchConfig(**payload["search"]) if payload["search"] else None
+    def restore(config):
+        return ChatProviderConfig(**{**config, "api_key": config.get("api_key", ""),
+            "thinking": ThinkingSelection(**config["thinking"]),
+            "fallback_configs": tuple(restore(item) for item in config.get("fallback_configs", ()))})
+
+    return access, payload["hold"], restore(payload["config"]), SearchConfig(**payload["search"]) if payload["search"] else None
 
 
 def run(identifier, factory=SessionLocal, retrieve=None):
@@ -235,6 +246,13 @@ def title_run(identifier, factory=SessionLocal):
         try:
             access, _, config, _ = unpack(execution)
             access.revalidate(db).conversation(db, conversation)
+            if config.catalog_model_id:
+                from app.model_catalog.providers import load_chat_key
+                from dataclasses import replace
+                message = db.get(ChatMessage, execution.message_id)
+                config = next((item for item in (config, *config.fallback_configs)
+                               if item.provider_id == str(message.provider_id)), config)
+                config = load_chat_key(db, replace(config, fallback_configs=()))
         except Exception:
             task.status, task.finished_at = "skipped", datetime.now(timezone.utc)
             db.commit()

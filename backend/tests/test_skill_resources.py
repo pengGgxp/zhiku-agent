@@ -297,7 +297,12 @@ def test_existing_file_tools_read_run_modify_delete_same_files_in_container(acco
     runtime = ExtensionRuntime(lambda: nullcontext(db), access, request_id=uuid4())
     assert runtime.skills == [{"name": "sample", "description": "total",
         "manifest_path": f"{result['directory']}/SKILL.md", "directory": result["directory"]}]
-    assert not any(item["function"]["name"] in {"load_skill", "read_skill_resource"} for item in runtime.tools)
+    tools = {tool["function"]["name"]: tool["function"] for tool in runtime.tools}
+    assert "read_skill_resource" not in tools
+    assert set(tools["load_skill"]["parameters"]["properties"]["skill_id"]["enum"]) == {
+        "builtin:skill-authoring", "builtin:plugin-authoring",
+    }
+    assert runtime.execute("load_skill", {"skill_id": "sample"}, call_id=str(uuid4()))["error_code"] == "skill_not_found"
     computer_id = "00000000-0000-4000-a000-000000000112"
     def run(name, arguments):
         arguments = {**arguments, "computer_id": computer_id}

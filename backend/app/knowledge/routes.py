@@ -16,12 +16,13 @@ from .ingestion.admission import (
     MAX_DOCUMENT_BYTES, dispatch_ingestion, stage_upload,
 )
 from ..model_runtime.client import LLMConfigurationError, LLMProviderError, OpenAICompatibleChatProvider, estimate_tokens
-from app.model_catalog.providers import request_provider_config
-from ..models import Chunk, Document, DocumentStatus, EmbeddingStatus, IngestionJob, JobState, KnowledgeBaseStatus, QueryTrace
+from app.model_catalog.providers import request_chat_config
+from ..models import Chunk, Document, DocumentStatus, IngestionJob, JobState, QueryTrace
 from ..tasks import embed_document, process_document
 from . import libraries
 from .ingestion import failures as document_failures
 from .ingestion import jobs
+from .ingestion.embedding_space import clear_staging
 from .originals import change_original_availability
 from .retrieval import retrieve_knowledge_base
 from .schemas import (
@@ -244,21 +245,23 @@ def reindex_document(document_id: UUID, request: Request, db: Session = Depends(
     access.library(db, document.knowledge_base_id, write=True)
     if document.status in (DocumentStatus.DELETED, DocumentStatus.QUEUED, DocumentStatus.PROCESSING):
         raise HTTPException(status_code=409, detail="请在文档处理结束后重新索引，已删除的文档需先恢复")
+    if db.scalar(select(IngestionJob.id).where(IngestionJob.document_id == document_id,
+            IngestionJob.state.in_((JobState.QUEUED, JobState.RUNNING))).limit(1)):
+        raise HTTPException(409, "文档正在处理，请等待现有任务结束")
+    if not document.chunks:
+        raise HTTPException(409, "文档没有可索引内容，请先重试文档处理")
     jobs.require_indexing_stopped(document)
-    recent_job = jobs.latest_document_job(db, document)
+    recent_job = db.scalar(select(IngestionJob).where(
+        IngestionJob.document_id == document.id, IngestionJob.original_revision == document.original_revision,
+    ).order_by(IngestionJob.created_at.desc(), IngestionJob.id.desc()).limit(1))
     if recent_job:
         detail = document_failures.safe_job_failure(recent_job, document)
         if detail and detail["code"] == "needs_reconciliation":
             raise document_failures.rejection(409, detail["stage"], detail["code"], detail["message"])
-    for chunk in document.chunks:
-        chunk.embedding = None
-        chunk.embedding_status = EmbeddingStatus.PENDING
-        chunk.embedding_error = None
-    document.status = DocumentStatus.PROCESSING
-    document.error_detail = None
-    document.knowledge_base.status = KnowledgeBaseStatus.PROCESSING
+    clear_staging(document)
     job = IngestionJob(document_id=document.id, original_hash=document.content_hash,
-                       original_revision=document.original_revision, phase="indexing", submission_pending=True)
+                        original_revision=document.original_revision, phase="indexing", submission_pending=True,
+                        embedding_rebuild=True)
     db.add(job)
     record_audit(
         db, owner_user_id=access.user_id, actor_user_id=access.user_id,
@@ -307,18 +310,15 @@ def answer_knowledge_base(
     trace_id = retrieval.trace.id
     trace = db.get(QueryTrace, trace_id)
     if retrieved:
-        has_evidence = bool(
-            trace
-            and any(
-                result.get("lexical_rank") is not None
-                or (
-                    result.get("vector_distance") is not None
-                    and result["vector_distance"] <= 0.6
-                )
-                for result in trace.results
+        evidence_ids = {
+            UUID(result["chunk_id"])
+            for result in trace.results
+            if result.get("lexical_rank") is not None or (
+                result.get("vector_distance") is not None and result["vector_distance"] <= 0.6
             )
-        )
-        if not has_evidence:
+        } if trace is not None else set()
+        # 重排分数不是证据；只在已选入上下文的候选确有证据时生成回答。
+        if not any(result.chunk.id in evidence_ids for result in retrieved):
             if trace is not None:
                 trace.retrieval_mode = "no_evidence"
                 db.commit()
@@ -329,15 +329,6 @@ def answer_knowledge_base(
                 refusal_reason="evidence_below_threshold",
                 citations=[],
             )
-        evidence_ids = {
-            UUID(result["chunk_id"])
-            for result in trace.results
-            if result.get("lexical_rank") is not None
-            or (
-                result.get("vector_distance") is not None
-                and result["vector_distance"] <= 0.6
-            )
-        }
         citations = [
             CitationRead(
                 chunk_id=result.chunk.id,
@@ -390,20 +381,28 @@ def answer_knowledge_base(
             "content": f"Question:\n{payload.query}\n\nSources:\n{context}",
         },
     ]
-    provider_config = request_provider_config(db, access.user_id, payload.provider_id,
+    provider_config = request_chat_config(db, access.user_id, payload.model_id,
         payload.thinking_option_id, payload.thinking_config_version)
     provider = OpenAICompatibleChatProvider(config=provider_config)
+    from app.model_catalog.providers import load_chat_key
+
+    def load_route(config):
+        access.revalidate(db).library(db, knowledge_base_id)
+        return load_chat_key(db, config)
+
+    provider.load_route = load_route
     reservation_id = uuid4()
     metered = model_billing.enabled(db)
     hold = authorization_hold_amount()
     if metered:
         model_billing.start_request(db, access.user_id, access.user_id, reservation_id,
-            UUID(provider_config.provider_id), hold)
+            UUID(provider_config.provider_id), hold, model_id=payload.model_id)
     else:
         from app.billing.workspace import operation_snapshot
         model_billing.settle_pending(db, access.user_id, hold)
         operation_snapshot(db, access.user_id, reservation_id, "model",
-            capabilities=model_billing.CAPABILITIES, provider_id=UUID(provider_config.provider_id))
+            capabilities=model_billing.CAPABILITIES, provider_id=UUID(provider_config.provider_id),
+            model_id=payload.model_id)
         authorization_hold(db, access.user_id, access.user_id, reservation_id, hold)
     db.commit()
     def finalize_model(outcome):
@@ -419,12 +418,13 @@ def answer_knowledge_base(
         if metered:
             from sqlalchemy.orm import sessionmaker
             meter = model_billing.ModelMeter(sessionmaker(bind=db.get_bind()), reservation_id)
-            answer = meter.invoke(provider, lambda: provider.complete(messages), messages)
+            invoke = lambda: meter.invoke(provider, lambda: provider.complete(messages), messages)
         else:
             from app.billing.workspace import LegacyPriceMeter
             from sqlalchemy.orm import sessionmaker
             legacy_meter = LegacyPriceMeter(sessionmaker(bind=db.get_bind()), access.user_id, reservation_id)
-            answer = legacy_meter.invoke(provider, lambda: provider.complete(messages), messages)
+            invoke = lambda: legacy_meter.invoke(provider, lambda: provider.complete(messages), messages)
+        answer = provider.invoke_routed(invoke, messages) if hasattr(provider, "invoke_routed") else invoke()
     except LLMConfigurationError as exc:
         finalize_model("failed")
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -466,10 +466,9 @@ def answer_knowledge_base(
     return AnswerRead(
         trace_id=trace_id,
         answer=answer,
-        provider_id=UUID(provider_config.provider_id),
-        provider_name=provider_config.provider_name,
-        model=provider_config.model,
-        thinking=provider_config.thinking.snapshot(),
+        model_id=payload.model_id,
+        model_name=provider_config.catalog_model_name,
+        thinking=provider.config.thinking.snapshot() if hasattr(provider, "config") else provider_config.thinking.snapshot(),
         refused=False,
         refusal_reason=None,
         citations=citations,

@@ -211,7 +211,7 @@ def test_historical_conversation_continuation_does_not_inject_retired_tools(clie
     class Provider:
         last_usage = None
         def complete_with_tools(self, messages, tools, tool_choice):
-            seen.append([tool["function"]["name"] for tool in tools])
+            seen.append({tool["function"]["name"]: tool["function"] for tool in tools})
             self.last_usage = LLMUsage(prompt_tokens=10, completion_tokens=5)
             return ToolResponse("历史会话继续", [], self.last_usage)
 
@@ -219,4 +219,6 @@ def test_historical_conversation_continuation_does_not_inject_retired_tools(clie
     events, _ = turn(http, created.json()["id"], "继续历史会话")
     assert events[-1][1]["status"] == "completed", events[-1][1].get("error_detail")
     assert not set(seen[-1]) & RETIRED_TOOLS
-    assert "load_skill" not in seen[-1]
+    assert set(seen[-1]["load_skill"]["parameters"]["properties"]["skill_id"]["enum"]) == {
+        "builtin:skill-authoring", "builtin:plugin-authoring",
+    }

@@ -122,6 +122,14 @@ def retry_job(
                                           failure_detail["message"])
     if old_job.state not in (JobState.FAILED, JobState.CANCELLED):
         raise HTTPException(status_code=409, detail="Only failed or cancelled jobs can be retried")
+    if old_job.embedding_rebuild and db.scalar(select(IngestionJob.id).where(
+        IngestionJob.document_id == document.id,
+        IngestionJob.original_revision == document.original_revision,
+        IngestionJob.embedding_rebuild.is_(True),
+        IngestionJob.metering_id.is_distinct_from(old_job.metering_id or old_job.id),
+        IngestionJob.created_at > old_job.created_at,
+    ).limit(1)):
+        raise HTTPException(409, "此索引任务已由较新的重建替代，请查看最新任务")
     active = db.scalar(select(IngestionJob).where(
         IngestionJob.document_id == document.id, IngestionJob.original_revision == document.original_revision,
         IngestionJob.state.in_((JobState.QUEUED, JobState.RUNNING)),
@@ -129,13 +137,16 @@ def retry_job(
     if active is not None:
         raise HTTPException(status_code=409, detail="This document already has an active job")
     reset_abandoned_indexing(db, document, old_job)
-    document.status = DocumentStatus.QUEUED
-    document.error_detail = None
-    document.knowledge_base.status = KnowledgeBaseStatus.PROCESSING
-    phase = "indexing" if document.parsed_text and document.chunks else "parsing"
+    if not (old_job.embedding_rebuild and document.status == DocumentStatus.READY):
+        document.status = DocumentStatus.QUEUED
+        document.error_detail = None
+        document.knowledge_base.status = KnowledgeBaseStatus.PROCESSING
+    phase = "indexing" if document.chunks and (old_job.embedding_rebuild or document.parsed_text) else "parsing"
     new_job = IngestionJob(document_id=document.id, retry_of=old_job.id, original_hash=document.content_hash,
                            original_revision=document.original_revision,
-                           phase=phase,
+                            phase=phase,
+                            embedding_target=old_job.embedding_target,
+                            embedding_rebuild=old_job.embedding_rebuild,
                            metering_id=old_job.metering_id or old_job.id,
                            submission_pending=True)
     db.add(new_job)
@@ -158,7 +169,7 @@ def dispatch_retried_job(db: Session, job: IngestionJob):
     from ...tasks import embed_document, process_document
 
     document = db.get(Document, job.document_id)
-    if job.phase == "indexing" and document.parsed_text and document.chunks:
+    if job.phase == "indexing" and document.chunks and (job.embedding_rebuild or document.parsed_text):
         embed_document.delay(str(document.id), str(job.id))
     else:
         process_document.delay(str(job.id))

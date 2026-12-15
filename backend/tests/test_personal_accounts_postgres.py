@@ -7,14 +7,16 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
+from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from alembic.script import ScriptDirectory
 from sqlalchemy import MetaData, Table, create_engine, inspect, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 from app.models import (
-    AuditLog, BillingSnapshot, CreditLedgerEntry, DocumentUpload, IngestionJob,
+    AuditLog, BillingSnapshot, CreditLedgerEntry, DocumentUpload,
     KnowledgeBase, LegacyAccountObjectPrefix, LoginSession, User, UserCreditAccount,
     UserModelPolicy, WorkspaceFile, WorkspaceFileVersion,
 )
@@ -46,13 +48,18 @@ def legacy_database():
 
             upgrade("0079_document_recovery")
             with Session(connection) as db:
-                def migrate():
-                    # 迁移旧数据后，补齐当前应用和账号清理逻辑所需的表。
+                def migrate(*, to_head=False):
                     upgrade("0079_personal_account_ownership", "0080_user_resources",
                             "0081_direct_account_ownership", "0082_knowledge_originals",
-                            "0083_skill_preset_initializations", "0084_remove_question_workbench",
-                            "0085_skill_market", "0086_mcp_connection_proposals",
-                            "0087_workspace_plugins")
+                            "0083_skill_preset_initializations")
+                    # 保留测试分支原有的插件迁移覆盖；账号清理使用当前完整结构。
+                    target = "head" if to_head else "0087_workspace_plugins"
+                    config = Config()
+                    config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
+                    scripts = ScriptDirectory.from_config(config)
+                    with Operations.context(context):
+                        for script in reversed(list(scripts.iterate_revisions(target, "0083_skill_presets"))):
+                            script.module.upgrade()
                 try:
                     yield db, migrate
                 finally:
@@ -232,8 +239,10 @@ def test_document_recovery_state_survives_account_transfer(legacy_database):
     upload = db.get(DocumentUpload, upload_id)
     assert (upload.user_id, upload.account_id) == (admin, admin)
     assert (upload.object_key, upload.request_key, upload.verify_attempts) == (object_key, key, 2)
-    job = db.get(IngestionJob, job_id)
-    assert (job.document_id, job.phase, job.metering_id, job.submission_pending) == (
+    jobs = Table("ingestion_jobs", MetaData(), autoload_with=db.connection(), resolve_fks=False)
+    job = db.execute(select(jobs.c.document_id, jobs.c.phase, jobs.c.metering_id, jobs.c.submission_pending)
+                     .where(jobs.c.id == job_id)).one()
+    assert job == (
         document, "parsing", metering_id, True)
     constraints = inspect(db.connection()).get_unique_constraints("document_uploads")
     assert next(item["column_names"] for item in constraints if item["name"] == "uq_document_upload_request") == [
@@ -253,7 +262,7 @@ def test_suspended_cleanup_retries_objects_and_preserves_other_owner(legacy_data
                         action="file.read", resource_type="file", metadata={})
     insert(db, "audit_logs", workspace_id=kept, actor_user_id=suspended,
            action="file.read", resource_type="file", metadata={})
-    migrate()
+    migrate(to_head=True)
     prefix = f"workspaces/{discarded}/"
     retry_key = prefix + "unindexed.txt"
     assert db.get(LegacyAccountObjectPrefix, prefix).user_id == suspended

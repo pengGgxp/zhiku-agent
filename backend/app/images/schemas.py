@@ -12,10 +12,11 @@ class Reference(BaseModel):
 
 class ImageInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    model_id: UUID | None = None
     operation: str = Field(pattern="^(generate|edit)$", default="generate")
     prompt: str = Field(min_length=1, max_length=12000)
-    size: str | None = Field(default=None, max_length=40)
-    quality: str | None = Field(default=None, max_length=40)
+    size: str | None = Field(default=None, min_length=1, max_length=40)
+    quality: str | None = Field(default=None, min_length=1, max_length=40)
     count: int = Field(default=1, ge=1, le=4, strict=True)
     references: list[Reference] = Field(default_factory=list, max_length=8)
 

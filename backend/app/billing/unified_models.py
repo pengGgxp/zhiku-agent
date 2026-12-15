@@ -1,0 +1,395 @@
+"""管理标准目录、统一售价确认及计费明细。"""
+from decimal import Decimal
+from hashlib import sha256
+import json
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from sqlalchemy import func, select, text
+
+from app.billing.amounts import decimal_string, parse_decimal
+from app.billing.catalog_prices import CHAT, price_for
+from app.billing.model_pricing import ModelMultiplier, get_model
+from app.billing.pricing import settings_locked
+from app.identity.site_auth import site_admin
+from app.infra.db import get_db
+from app.models import CatalogModel, ModelConnection, ModelUsageRequest, SearchModelSettings, SiteModelProvider, UsageEvent
+from app.operations.site_audit import record
+
+router = APIRouter(prefix="/site/admin/unified-models", tags=["site-admin"])
+Capability = Literal["chat", "image_generation", "image_edit", "embedding", "rerank"]
+Rate = Annotated[Decimal, BeforeValidator(parse_decimal), Field(ge=0, le=2_147_483_647, decimal_places=4)]
+UnitSize = Annotated[int, Field(ge=1, le=2_147_483_647, strict=True)]
+
+
+class Input(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class SearchDefaults(Input):
+    embedding_model_id: UUID | None
+    rerank_model_id: UUID | None
+    version: int = Field(ge=1, strict=True)
+
+
+class Spec(Input):
+    key: str = Field(pattern=r"^[^:]+:[^:]+$", max_length=120)
+    label: str = Field(default="", max_length=120)
+    unit_size: UnitSize = 1
+    credits_per_unit: Rate
+
+
+class Price(Input):
+    unit: Literal["tokens", "requests", "free", "images", "spec"]
+    unit_size: UnitSize = 1
+    credits_per_unit: Rate | None = None
+    enabled: bool = True
+    specs: list[Spec] = Field(default_factory=list, max_length=100)
+
+    @model_validator(mode="after")
+    def check_shape(self):
+        if self.unit == "spec":
+            if self.credits_per_unit is not None or not self.specs or len({s.key for s in self.specs}) != len(self.specs):
+                raise ValueError("请填写唯一规格的价格，不要同时填写统一单价")
+        elif self.specs:
+            raise ValueError("仅按规格定价时可填写规格价格")
+        elif self.unit == "free":
+            if self.credits_per_unit not in (None, Decimal(0)) or self.unit_size != 1:
+                raise ValueError("免费计价的单位量须为 1，售价须为 0")
+            self.credits_per_unit = Decimal(0)
+        elif self.enabled and self.credits_per_unit is None:
+            raise ValueError("请填写单价；免费请明确填写 0")
+        return self
+
+
+class ChatPrices(Input):
+    input_tokens: Price
+    cached_input_tokens: Price
+    output_tokens: Price
+
+    @model_validator(mode="after")
+    def check_units(self):
+        if any(p.unit != "tokens" or p.credits_per_unit is None for p in (
+            self.input_tokens, self.cached_input_tokens, self.output_tokens
+        )):
+            raise ValueError("Chat 的三项价格必须按 tokens 计价")
+        return self
+
+
+class Prices(Input):
+    chat: ChatPrices | None = None
+    image_generation: Price | None = None
+    image_edit: Price | None = None
+    embedding: Price | None = None
+    rerank: Price | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def default_units(cls, data):
+        if not isinstance(data, dict):
+            return data
+        return {key: ({"unit": unit, "unit_size": size, **price}
+                      if unit and isinstance(price, dict) and "unit" not in price else price)
+                for key, price in data.items()
+                for unit, size in [({"embedding": ("tokens", 1000), "rerank": ("requests", 1),
+                                     "image_generation": ("images", 1), "image_edit": ("images", 1)}.get(key, (None, 1)))]}
+
+    @model_validator(mode="after")
+    def check_units(self):
+        for key in ("image_generation", "image_edit", "embedding", "rerank"):
+            value = getattr(self, key)
+            allowed = {"images", "spec"} if key.startswith("image_") else {"tokens", "requests", "free"}
+            if value and value.unit not in allowed:
+                raise ValueError(f"{key} 的计价单位不受支持")
+        return self
+
+    def stored(self):
+        # 旧 Chat 计费和导入入口仍读取三项低层费率，统一 API 负责转换形状。
+        prices = self.model_dump(mode="json", exclude_none=False, exclude_unset=False)
+        chat = prices.pop("chat") or {}
+        for key, field in CHAT.items():
+            if field in chat:
+                item = chat[field].copy()
+                item.pop("specs", None)
+                prices[key] = {"capability": key, **item}
+        return {key: value for key, value in prices.items() if value is not None}
+
+
+class ModelInput(Input):
+    name: str = Field(min_length=1, max_length=120)
+    capabilities: list[Capability] = Field(min_length=1, max_length=5)
+    prices: Prices | None = None
+    cost_prices: Prices | None = None
+    sales_multiplier: ModelMultiplier | None = None
+    version: int | None = Field(default=None, ge=1, strict=True)
+
+
+class PriceDraft(Input):
+    version: int = Field(ge=1, strict=True)
+    prices: Prices
+    sales_multiplier: ModelMultiplier
+    confirm_price_conflicts: bool = False
+    preview_token: str | None = Field(default=None, max_length=64)
+
+
+def wire_prices(prices, multiplier=Decimal(1)):
+    """仅输出规范价格字段，包含尚未配置或已停用的历史项。"""
+    def scalar(item):
+        value = item.get("credits_per_unit")
+        return {"unit": item["unit"], "unit_size": item["unit_size"], "enabled": item.get("enabled", True),
+                "credits_per_unit": decimal_string(Decimal(str(value)) * multiplier) if value is not None else None}
+
+    result = {}
+    for key in ("image_generation", "image_edit", "embedding", "rerank"):
+        value = prices.get(key)
+        if value:
+            result[key] = {**scalar(value), "specs": [{"key": item["key"], "label": item.get("label", ""),
+                "unit_size": item["unit_size"], "credits_per_unit": decimal_string(
+                    Decimal(str(item["credits_per_unit"])) * multiplier)} for item in value.get("specs", [])]}
+    chat = {field: scalar(price) for key, field in CHAT.items() if (price := price_for(prices, key))}
+    if chat:
+        result["chat"] = chat
+    return result
+
+
+def read_model(row):
+    return {"id": str(row.id), "name": row.name, "version": row.version,
+            "source_key": row.source_key, "source_metadata": row.source_metadata,
+            "capabilities": row.capabilities, "prices": wire_prices(row.prices),
+            "cost_prices": wire_prices(row.cost_prices), "sales_multiplier": decimal_string(row.sales_multiplier)}
+
+
+def matching_mappings(db, row, *, lock=False):
+    query = select(SiteModelProvider).where(SiteModelProvider.model_id == row.id).order_by(SiteModelProvider.id)
+    return db.scalars(query.with_for_update().execution_options(populate_existing=True) if lock else query).all()
+
+
+def check_capabilities(capabilities, *price_tables):
+    if len(set(capabilities)) != len(capabilities):
+        raise HTTPException(422, "能力列表不能重复")
+    if any(not set(wire_prices(prices)) <= set(capabilities) for prices in price_tables):
+        raise HTTPException(422, "价格只能配置给标准模型已声明的能力")
+
+
+@router.get("")
+def list_models(q: str = Query("", max_length=120), capability: Capability | None = None,
+                limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+                db=Depends(get_db), actor=Depends(site_admin)):
+    stmt = select(CatalogModel).order_by(CatalogModel.name, CatalogModel.id)
+    if q.strip():
+        stmt = stmt.where(func.lower(CatalogModel.name).contains(q.strip().lower(), autoescape=True))
+    if capability:
+        if db.bind.dialect.name == "postgresql":
+            from sqlalchemy import cast
+            from sqlalchemy.dialects.postgresql import JSONB
+            stmt = stmt.where(cast(CatalogModel.capabilities, JSONB).contains([capability]))
+        else:
+            entries = func.json_each(CatalogModel.capabilities).table_valued("value", joins_implicitly=True)
+            stmt = stmt.where(select(entries.c.value).where(entries.c.value == capability).exists())
+    total = db.scalar(select(func.count()).select_from(stmt.order_by(None).subquery()))
+    return {"items": [read_model(row) for row in db.scalars(stmt.limit(limit).offset(offset))],
+            "total": total, "limit": limit, "offset": offset}
+
+
+@router.post("", status_code=201)
+def create_model(payload: ModelInput, db=Depends(get_db), actor=Depends(site_admin)):
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(422, "请填写标准模型名称")
+    prices = payload.prices.stored() if payload.prices else {}
+    costs = payload.cost_prices.stored() if payload.cost_prices else {}
+    check_capabilities(payload.capabilities, prices, costs)
+    row = CatalogModel(name=name, capabilities=payload.capabilities, prices=prices, cost_prices=costs,
+                       sales_multiplier=payload.sales_multiplier if payload.sales_multiplier is not None else Decimal(1))
+    db.add(row)
+    db.flush()
+    record(db, actor, "models.unified_model_created", "catalog_model", row.id, details={"fields": row.capabilities})
+    db.commit()
+    return read_model(row)
+
+
+def _read_search_defaults(row) -> SearchDefaults:
+    return SearchDefaults(embedding_model_id=row.embedding_model_id if row else None,
+                          rerank_model_id=row.rerank_model_id if row else None,
+                          version=row.version if row else 1)
+
+
+def _validate_search_default(db, identifier: UUID, capability: Literal["embedding", "rerank"]):
+    from app.model_catalog.providers import _decrypt_api_key, mcp_client, validate_base_url
+    from app.model_catalog.shared_providers import configured_capabilities, mapping_price_configured
+
+    label = "Embedding" if capability == "embedding" else "Rerank"
+    model = db.get(CatalogModel, identifier, populate_existing=True)
+    if model is None or capability not in (model.capabilities or []):
+        raise HTTPException(422, f"请选择支持 {label} 的标准模型")
+    mappings = db.execute(select(SiteModelProvider, ModelConnection).join(ModelConnection)
+                          .where(SiteModelProvider.model_id == identifier, SiteModelProvider.enabled.is_(True),
+                                 ModelConnection.enabled.is_(True)).execution_options(populate_existing=True))
+    for mapping, connection in mappings:
+        if (not mapping.model.strip() or not connection.base_url or not connection.encrypted_api_key
+                or capability not in configured_capabilities(mapping, connection)):
+            continue
+        try:
+            validate_base_url(connection.base_url)
+            if mapping_price_configured(mapping, capability) and _decrypt_api_key(connection.encrypted_api_key):
+                return
+        except (HTTPException, mcp_client.MCPError, TypeError, ValueError):
+            continue
+    raise HTTPException(422, f"{label} 模型没有可用的供应商线路和有效价格")
+
+
+@router.get("/search-defaults", response_model=SearchDefaults)
+def read_search_defaults(db=Depends(get_db), actor=Depends(site_admin)):
+    return _read_search_defaults(db.get(SearchModelSettings, 1, populate_existing=True))
+
+
+@router.put("/search-defaults", response_model=SearchDefaults)
+def update_search_defaults(payload: SearchDefaults, db=Depends(get_db), actor=Depends(site_admin)):
+    # 与目录、定价及供应商写入采用相同锁顺序；测试或初始库无单例时也安全初始化。
+    settings_locked(db)
+    db.execute(text("INSERT INTO search_model_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING"))
+    row = db.get(SearchModelSettings, 1, with_for_update=True, populate_existing=True)
+    if payload.version != row.version:
+        raise HTTPException(409, "检索模型设置已更新，请重新加载后保存")
+    changes = []
+    for capability in ("embedding", "rerank"):
+        field = f"{capability}_model_id"
+        previous, identifier = getattr(row, field), getattr(payload, field)
+        if previous == identifier:
+            continue
+        if identifier is not None:
+            _validate_search_default(db, identifier, capability)
+        changes.append((field, previous, identifier))
+    if changes:
+        row.version += 1
+        for field, previous, identifier in changes:
+            setattr(row, field, identifier)
+            record(db, actor, "models.search_default_updated", "search_model_settings", 1,
+                   details={"fields": [field], "previous_model_id": str(previous) if previous else None,
+                            "model_id": str(identifier) if identifier else None, "version": row.version})
+    result = _read_search_defaults(row)
+    db.commit()
+    return result
+
+
+@router.get("/{identifier}")
+def load_model(identifier: UUID, db=Depends(get_db), actor=Depends(site_admin)):
+    return read_model(get_model(db, identifier))
+
+
+@router.put("/{identifier}")
+def update_model(identifier: UUID, payload: ModelInput, db=Depends(get_db), actor=Depends(site_admin)):
+    settings_locked(db)
+    if payload.version is None:
+        raise HTTPException(422, "请提供当前模型版本")
+    row = get_model(db, identifier, version=payload.version)
+    if not payload.name.strip():
+        raise HTTPException(422, "请填写标准模型名称")
+    if (payload.prices is not None and wire_prices(payload.prices.stored()) != wire_prices(row.prices)
+            or payload.sales_multiplier is not None and payload.sales_multiplier != row.sales_multiplier):
+        raise HTTPException(409, "请先预览并确认统一售价")
+    costs = payload.cost_prices.stored() if payload.cost_prices is not None else row.cost_prices
+    check_capabilities(payload.capabilities, row.prices, costs)
+    dropped = set(row.capabilities) - set(payload.capabilities)
+    for mapping in matching_mappings(db, row, lock=True):
+        if ((mapping.enabled and dropped.intersection(mapping.capabilities or row.capabilities))
+                or not set(mapping.capabilities or []) <= set(payload.capabilities)
+                or dropped.intersection(wire_prices(mapping.legacy_prices))):
+            raise HTTPException(409, "请先停用或调整仍依赖此能力的供应商映射")
+    row.name, row.capabilities, row.cost_prices = payload.name.strip(), payload.capabilities, costs
+    row.version += 1
+    record(db, actor, "models.unified_model_updated", "catalog_model", row.id)
+    db.commit()
+    return read_model(row)
+
+
+def preview_state(row, mappings, payload, connection_versions):
+    proposed = payload.prices.stored()
+    check_capabilities(row.capabilities, proposed)
+    before = wire_prices(row.prices, row.sales_multiplier)
+    after = wire_prices(proposed, payload.sales_multiplier)
+    items = [{"capability": cap, "old_price": before.get(cap), "new_price": after.get(cap),
+              "affected_mappings": [str(m.id) for m in mappings if cap in (m.capabilities or row.capabilities)]}
+             for cap in row.capabilities if cap in before or cap in after]
+    conflicts = [{"mapping_id": str(mapping.id), "legacy_price": value, "proposed_price": after.get(cap), "kind": cap}
+                 for mapping in mappings for cap, value in wire_prices(mapping.legacy_prices).items()]
+    data = {"model_id": str(row.id), "version": row.version, "prices": proposed,
+            "multiplier": decimal_string(payload.sales_multiplier), "items": items, "legacy_conflicts": conflicts,
+            "mappings": [[str(mapping.id), mapping.version, str(mapping.connection_id),
+                          connection_versions.get(mapping.connection_id)] for mapping in mappings]}
+    token = sha256(json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return {"items": items, "legacy_conflicts": conflicts, "requires_confirmation": bool(conflicts),
+            "preview_token": token}
+
+
+def preview_connections(db, mappings):
+    identifiers = {mapping.connection_id for mapping in mappings}
+    return dict(db.execute(select(ModelConnection.id, ModelConnection.version).where(
+        ModelConnection.id.in_(identifiers))).tuples().all()) if identifiers else {}
+
+
+@router.post("/{identifier}/price-preview")
+def preview(identifier: UUID, payload: PriceDraft, db=Depends(get_db), actor=Depends(site_admin)):
+    row = get_model(db, identifier)
+    if row.version != payload.version:
+        raise HTTPException(409, "模型价格已更新，请重新加载")
+    mappings = matching_mappings(db, row)
+    return preview_state(row, mappings, payload, preview_connections(db, mappings))
+
+
+@router.post("/{identifier}/price-apply")
+def apply_prices(identifier: UUID, payload: PriceDraft, db=Depends(get_db), actor=Depends(site_admin)):
+    settings_locked(db)
+    row = get_model(db, identifier, version=payload.version)
+    mappings = matching_mappings(db, row, lock=True)
+    result = preview_state(row, mappings, payload, preview_connections(db, mappings))
+    if result["requires_confirmation"] and (not payload.confirm_price_conflicts or payload.preview_token != result["preview_token"]):
+        raise HTTPException(409, "存在旧售价，请重新预览并明确确认后再应用")
+    proposed = payload.prices.stored()
+    after = wire_prices(proposed)
+    for mapping in mappings:
+        before = {**wire_prices(row.prices), **wire_prices(mapping.legacy_prices)}
+        if mapping.enabled:
+            supported = mapping.capabilities or row.capabilities
+            for key in set(before).intersection(supported):
+                current, target = before[key], after.get(key)
+                if key == "chat":
+                    active = all(p["enabled"] and p["credits_per_unit"] is not None for p in current.values()) and len(current) == 3
+                    usable = bool(target) and all(p["enabled"] and p["credits_per_unit"] is not None for p in target.values())
+                else:
+                    active = current["enabled"]
+                    usable = bool(target and target["enabled"])
+                    if usable and current.get("unit") == target.get("unit") == "spec":
+                        usable = {spec["key"] for spec in current["specs"]} <= {spec["key"] for spec in target["specs"]}
+                if active and not usable:
+                    raise HTTPException(409, "当前价格将使启用映射失去可用报价；请补齐价格或先停用相应映射")
+        if mapping.legacy_prices:
+            mapping.legacy_prices = {}
+    row.prices, row.sales_multiplier = proposed, payload.sales_multiplier
+    row.version += 1
+    record(db, actor, "models.unified_prices_updated", "catalog_model", row.id,
+           details={"fingerprint": result["preview_token"], "count": len(result["legacy_conflicts"]), "version": row.version})
+    db.commit()
+    return read_model(row)
+
+
+@router.get("/{identifier}/usage")
+def read_usage(identifier: UUID, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+               db=Depends(get_db), actor=Depends(site_admin)):
+    get_model(db, identifier)
+    stmt = select(UsageEvent).where(UsageEvent.policy_snapshot["model_id"].as_string() == str(identifier))
+    total = db.scalar(select(func.count()).select_from(stmt.subquery()))
+    items = []
+    for event in db.scalars(stmt.order_by(UsageEvent.created_at.desc(), UsageEvent.id.desc()).limit(limit).offset(offset)):
+        frozen = event.policy_snapshot
+        debt_id = event.metadata_json.get("settlement_id")
+        debt = db.get(ModelUsageRequest, UUID(debt_id) if debt_id else event.request_id) if event.request_id else None
+        items.append({"id": str(event.id), "request_id": str(event.request_id) if event.request_id else None,
+                      "capability": event.capability, "units": event.units, "unit": frozen.get("unit"),
+                      "credits": decimal_string(event.credits), "cost_credits": frozen.get("cost_credits"),
+                      "gross_margin_credits": frozen.get("gross_margin_credits"), "mapping_id": frozen.get("mapping_id"),
+                      "settlement_status": "pending" if debt and debt.status == "pending" else "settled",
+                      "created_at": event.created_at.isoformat()})
+    return {"items": items, "total": total, "limit": limit, "offset": offset}

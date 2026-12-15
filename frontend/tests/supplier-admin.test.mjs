@@ -1,0 +1,340 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import test from "node:test";
+
+// 源文件按 Next 约定省略扩展名；这里只为原生 Node 测试补齐解析。
+const hooks = registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.startsWith(".") && !/\.(?:ts|tsx|mjs|js|json)$/.test(specifier)) {
+      return next(`${specifier}.ts`, context);
+    }
+    return next(specifier, context);
+  },
+});
+
+// 解析钩子必须在模块链接前生效，因此这里用动态导入。
+const {
+  actionOptions,
+  buildSyncPlan,
+  enableValue,
+  initialRows,
+  multiplierField,
+  planSummary,
+  previewCounts,
+  priorityField,
+} = await import("../features/suppliers/supplier-sync-plan.ts");
+const {
+  capacityValue,
+  draftError,
+  draftOf,
+  mappingPayload,
+  probeBlockedReason,
+  readbackOf,
+  imageConfigError,
+} = await import("../features/suppliers/supplier-mapping.ts");
+const {
+  candidateActionLabel,
+  conflictLabel,
+  costMultiplierText,
+  mappingAvailabilityLabel,
+  matchSourceLabel,
+  platformLabel,
+  protocolLabel,
+  trimDecimal,
+} = await import("../features/suppliers/supplier-types.ts");
+
+test.after(() => hooks.deregister());
+
+const preview = {
+  connection_version: 3,
+  preview_token: "c".repeat(64),
+  candidates: [
+    { upstream_model: "exact-alias", action: "add", model_id: "model-a",
+      matches: [{ model_id: "model-a", name: "标准 A", match: "exact_name" }], confirmed_model_id: null },
+    { upstream_model: "ambiguous-alias", action: "ambiguous", model_id: null,
+      matches: [{ model_id: "model-a", name: "标准 A", match: "cross_connection_alias", mapping_id: "map-x" },
+        { model_id: "model-b", name: "标准 B", match: "cross_connection_alias", mapping_id: "map-y" }],
+      confirmed_model_id: null },
+    { upstream_model: "known-alias", action: "existing", model_id: "model-b", mapping_id: "map-z",
+      matches: [{ model_id: "model-b", name: "标准 B", match: "confirmed_alias", mapping_id: "map-z" }],
+      confirmed_model_id: "model-b" },
+    { upstream_model: "new-alias", action: "unmatched", model_id: null, matches: [], confirmed_model_id: null },
+  ],
+  removals: [{ mapping_id: "map-missing", upstream_model: "gone-alias", enabled: true }],
+};
+
+test("初始行只默认选中精确匹配，其余一律不处理", () => {
+  const rows = initialRows(preview);
+  assert.deepEqual(rows.map((row) => row.action), ["bind", "skip", "skip", "skip", "skip"]);
+  assert.equal(rows[0].model_id, "model-a");
+  assert.equal(rows[4].upstream_model, "gone-alias");
+  assert.equal(rows[4].removal, true);
+  assert.deepEqual(planSummary(rows), { bind: 1, create: 0, disable: 0, total: 1 });
+  // 已绑定行默认 multiplierMode 为 keep，避免同步静默清空管理员设置的覆盖。
+  assert.equal(rows[2].multiplierMode, "keep");
+});
+
+test("歧义候选只能绑定，不允许直接新建标准模型", () => {
+  const rows = initialRows(preview);
+  assert.deepEqual(actionOptions(preview.candidates[1], false).map((item) => item.value),
+    ["skip", "bind"]);
+  assert.deepEqual(actionOptions(preview.candidates[3], false).map((item) => item.value),
+    ["skip", "bind", "create"]);
+  assert.deepEqual(actionOptions(undefined, true).map((item) => item.value), ["skip", "disable"]);
+  assert.equal(rows[1].action, "skip");
+});
+
+test("上游已移除的映射只能停用，且不携带改写身份的字段", () => {
+  const rows = initialRows(preview);
+  rows[4] = { ...rows[4], action: "disable" };
+  const plan = buildSyncPlan(rows);
+  assert.deepEqual(plan.errors, []);
+  const removal = plan.selections.find((item) => item.upstream_model === "gone-alias");
+  assert.deepEqual(removal, { upstream_model: "gone-alias", action: "map", enabled: false });
+});
+
+test("空选择与缺字段给出逐行可执行错误", () => {
+  assert.deepEqual(buildSyncPlan([]).errors,
+    [{ upstream_model: "", message: "请至少选择一项要应用的处理" }]);
+
+  const rows = initialRows(preview);
+  rows[3] = { ...rows[3], action: "create" };
+  const noName = buildSyncPlan(rows);
+  assert.ok(noName.errors.some((item) => item.upstream_model === "new-alias" && /名称/.test(item.message)));
+
+  rows[3] = { ...rows[3], name: "新模型" };
+  const noCapability = buildSyncPlan(rows);
+  assert.ok(noCapability.errors.some((item) => /能力/.test(item.message)));
+
+  rows[3] = { ...rows[3], capabilities: ["chat"] };
+  const ok = buildSyncPlan(rows);
+  assert.deepEqual(ok.errors, []);
+  const created = ok.selections.find((item) => item.upstream_model === "new-alias");
+  assert.equal(created?.action, "add");
+  assert.equal(created?.name, "新模型");
+  assert.deepEqual(created?.capabilities, ["chat"]);
+  // 新建映射默认不启用：省略 enabled 让后端保持停用。
+  assert.equal(created?.enabled, undefined);
+});
+
+test("绑定歧义候选时必须显式选择标准模型", () => {
+  const rows = initialRows(preview);
+  rows[1] = { ...rows[1], action: "bind" };
+  const missing = buildSyncPlan(rows);
+  assert.ok(missing.errors.some((item) => item.upstream_model === "ambiguous-alias"));
+
+  rows[1] = { ...rows[1], model_id: "model-b" };
+  const plan = buildSyncPlan(rows);
+  assert.deepEqual(plan.errors, []);
+  const selection = plan.selections.find((item) => item.upstream_model === "ambiguous-alias");
+  assert.equal(selection?.model_id, "model-b");
+  assert.equal(selection?.action, "map");
+});
+
+test("成本倍率区分保持、继承与自定义，并拒绝越界值", () => {
+  const base = initialRows(preview)[0];
+
+  assert.deepEqual(multiplierField({ ...base, multiplierMode: "keep" }), {});
+  assert.deepEqual(multiplierField({ ...base, multiplierMode: "inherit" }), { value: null });
+  assert.deepEqual(multiplierField({ ...base, multiplierMode: "custom", multiplier: "0" }), { value: "0" });
+  assert.deepEqual(multiplierField({ ...base, multiplierMode: "custom", multiplier: "1.2500" }),
+    { value: "1.2500" });
+  assert.ok(multiplierField({ ...base, multiplierMode: "custom", multiplier: "" }).error);
+  assert.ok(multiplierField({ ...base, multiplierMode: "custom", multiplier: "1000.1" }).error);
+  assert.ok(multiplierField({ ...base, multiplierMode: "custom", multiplier: "1.23456" }).error);
+
+  // 显式 0 与省略是两种语义，提交后必须保持字符串而不是数字。
+  const zero = buildSyncPlan([{ ...base, multiplierMode: "custom", multiplier: "0" }]);
+  assert.equal(zero.selections[0].multiplier_override, "0");
+  const keep = buildSyncPlan([base]);
+  assert.equal("multiplier_override" in keep.selections[0], false);
+});
+
+test("优先级空表示保持，非整数与越界被拒绝", () => {
+  assert.deepEqual(priorityField(""), {});
+  assert.deepEqual(priorityField("125"), { value: 125 });
+  assert.deepEqual(priorityField("-100000"), { value: -100000 });
+  assert.ok(priorityField("1.5").error);
+  assert.ok(priorityField("100001").error);
+  assert.ok(priorityField("abc").error);
+});
+
+test("启用状态只有明确选择才进入请求", () => {
+  const base = initialRows(preview)[2];
+  assert.equal(enableValue({ ...base, enableMode: "keep" }), undefined);
+  assert.equal(enableValue({ ...base, enableMode: "on" }), true);
+  assert.equal(enableValue({ ...base, enableMode: "off" }), false);
+  const created = { ...initialRows(preview)[3], action: "create", name: "n", capabilities: ["chat"] };
+  assert.equal(enableValue({ ...created, enableMode: "keep" }), undefined);
+  assert.equal(enableValue({ ...created, enableMode: "on" }), true);
+  // 新建映射后端默认就是停用，因此“停用”无需额外发送字段。
+  assert.equal(enableValue({ ...created, enableMode: "off" }), undefined);
+});
+
+test("预览计数按候选事实统计", () => {
+  assert.deepEqual(previewCounts(preview), { existing: 1, add: 1, ambiguous: 1, unmatched: 1, removals: 1 });
+});
+
+const mapping = {
+  id: "map-1", connection_id: "conn-1", connection_version: 4, connection_name: "主线路",
+  model_id: "model-a", model_name: "标准 A", name: "线路 A", model: "upstream-a",
+  enabled: false, published: true, priority: 100, multiplier_override: null,
+  effective_multiplier: "1", capabilities: null, effective_capabilities: ["chat"],
+  embedding_revision: null, embedding_dimension: null, available: false,
+  unavailable_reason: "model_disabled", version: 2,
+};
+
+test("映射草稿保留读回字段，整体覆盖语义不被削弱", () => {
+  const draft = draftOf(mapping);
+  assert.deepEqual(draft, {
+    name: "线路 A", model: "upstream-a", enabled: false, published: true, priority: "100",
+    multiplier: "", capabilities: [], context_capacity: "", max_output_tokens: "",
+    image_config: {
+      protocol: "openai_images", generate: false, edit: false, max_count: 1, max_references: 1,
+      default_size: "1024x1024", default_quality: "standard", specs: [],
+    },
+    embedding_revision: "", embedding_dimension: "",
+  });
+
+  const readback = readbackOf(mapping);
+  assert.equal(readback.connection_version, 4);
+  assert.equal(readback.chat_protocol, "chat_completions");
+  assert.equal(readback.supports_chat, true);
+  assert.equal(readback.supports_images, false);
+  assert.equal(readback.thinking.kind, "unconfigured");
+
+  const payload = mappingPayload(draft, readback, 2);
+  assert.equal(payload.version, 2);
+  assert.equal(payload.multiplier_override, null);
+  assert.equal(payload.capabilities, null);
+  assert.equal(payload.context_capacity, null);
+  assert.equal(payload.max_output_tokens, null);
+  assert.ok(payload.image_config);
+  assert.ok(payload.thinking);
+});
+
+test("映射提交把显式能力与自定义倍率原样发送", () => {
+  const readback = readbackOf({ ...mapping, multiplier_override: "0.8" });
+  const payload = mappingPayload({
+    ...draftOf(mapping), multiplier: "0", capabilities: ["embedding", "chat"],
+    context_capacity: "128000", max_output_tokens: "32000",
+  }, readback, 5);
+  assert.equal(payload.multiplier_override, "0");
+  assert.deepEqual(payload.capabilities, ["chat", "embedding"]);
+  assert.equal(payload.context_capacity, 128000);
+  assert.equal(payload.max_output_tokens, 32000);
+});
+
+test("映射校验覆盖名称、优先级、倍率、能力收窄与容量余量", () => {
+  const draft = draftOf(mapping);
+  assert.equal(draftError(draft, ["chat"]), "");
+  assert.match(draftError({ ...draft, name: " " }, ["chat"]), /显示名称/);
+  assert.match(draftError({ ...draft, model: "" }, ["chat"]), /上游模型名/);
+  assert.match(draftError({ ...draft, priority: "x" }, ["chat"]), /整数/);
+  assert.match(draftError({ ...draft, multiplier: "1.23456" }, ["chat"]), /成本倍率/);
+  assert.match(draftError({ ...draft, capabilities: ["rerank"] }, ["chat"]), /能力范围/);
+  assert.match(draftError({ ...draft, context_capacity: "1000" }, ["chat"]), /同时填写/);
+  assert.match(draftError({ ...draft, context_capacity: "1000", max_output_tokens: "999" }, ["chat"]),
+    /安全余量/);
+});
+
+test("容量字段空串表示未设置，非数字被拒绝", () => {
+  assert.deepEqual(capacityValue(""), { value: null });
+  assert.deepEqual(capacityValue("1024"), { value: 1024 });
+  assert.ok(capacityValue("-1").error);
+  assert.ok(capacityValue("1e3").error);
+});
+
+test("没有可用能力时不提供付费诊断", () => {
+  assert.equal(probeBlockedReason(undefined), "映射尚未加载");
+  assert.match(probeBlockedReason({ ...mapping, effective_capabilities: [] }), /至少一项能力/);
+  assert.equal(probeBlockedReason({ ...mapping, effective_capabilities: ["chat"] }), "");
+});
+
+test("图片能力必须先配好协议与默认规格，才允许启用映射", () => {
+  const draft = draftOf(mapping);
+  // 标准模型声明了图片生成，但映射没有启用任何图片操作。
+  assert.match(draftError(draft, ["chat", "image_generation"]), /至少启用图片生成或图片编辑/);
+
+  const generating = {
+    ...draft,
+    image_config: { ...draft.image_config, generate: true, specs: [
+      { operation: "generate", size: "1024x1024", quality: "high", credits_per_image: null, cost_per_image: null },
+    ] },
+  };
+  // 缺少默认规格指向时后端会拒绝，界面必须提前拦住。
+  assert.match(draftError(generating, ["chat", "image_generation"]), /默认规格/);
+
+  const ready = {
+    ...generating,
+    image_config: { ...generating.image_config,
+      defaults: { generate: { size: "1024x1024", quality: "high" } } },
+  };
+  assert.equal(draftError(ready, ["chat", "image_generation"]), "");
+  const payload = mappingPayload(ready, readbackOf(mapping), 3);
+  assert.equal(payload.image_config.generate, true);
+  assert.deepEqual(payload.image_config.defaults, { generate: { size: "1024x1024", quality: "high" } });
+  // 传输规格不得携带价格，避免与标准模型售价重复。
+  assert.deepEqual(payload.image_config.specs.map((spec) => spec.credits_per_image), [null]);
+
+  const editing = {
+    ...draft,
+    capabilities: ["image_edit"],
+    image_config: { ...draft.image_config, generate: true, specs: [] },
+  };
+  assert.match(draftError(editing, ["image_generation", "image_edit"]), /图片编辑/);
+});
+
+test("图片协议细节与重复规格被拒绝", () => {
+  const base = { ...draftOf(mapping).image_config, generate: true };
+  assert.match(imageConfigError({ ...base, protocol: "responses" }), /图片工具模型/);
+  assert.match(imageConfigError({ ...base, protocol: "gemini", max_count: 2 }), /只能生成一张/);
+  assert.match(imageConfigError({ ...base, specs: [
+    { operation: "generate", size: "1024x1024", quality: "high", credits_per_image: null, cost_per_image: null },
+    { operation: "generate", size: "1024x1024", quality: "high", credits_per_image: null, cost_per_image: null },
+  ] }), /重复/);
+  assert.match(imageConfigError({ ...base, specs: [
+    { operation: "generate", size: "bad size!", quality: "high", credits_per_image: null, cost_per_image: null },
+  ] }), /格式/);
+  // 未启用任何图片操作时不需要协议配置。
+  assert.equal(imageConfigError(draftOf(mapping).image_config), "");
+});
+
+test("向量空间两项成对出现，留空表示暂不提供向量化", () => {
+  const draft = draftOf(mapping);
+  // 两项同时留空允许保存，便于只为调整倍率/优先级而打开映射。
+  assert.equal(draftError(draft, ["embedding"]), "");
+  assert.match(draftError({ ...draft, embedding_revision: "space-v1" }, ["embedding"]), /同时填写/);
+  assert.match(draftError({ ...draft, embedding_revision: "space-v1", embedding_dimension: "0" }, ["embedding"]),
+    /1 到 65536/);
+  assert.match(draftError({ ...draft, embedding_revision: "space-v1", embedding_dimension: "abc" }, ["embedding"]),
+    /正整数/);
+  assert.match(draftError({ ...draft, embedding_revision: "space-v1", embedding_dimension: "65537" }, ["embedding"]),
+    /1 到 65536/);
+  const ready = { ...draft, embedding_revision: "space-v1", embedding_dimension: "1024" };
+  assert.equal(draftError(ready, ["embedding"]), "");
+  const payload = mappingPayload(ready, readbackOf(mapping), 4);
+  assert.equal(payload.embedding_revision, "space-v1");
+  assert.equal(payload.embedding_dimension, 1024);
+
+  // 不涉及向量能力时不携带这两项，避免改写其它配置。
+  const chatOnly = mappingPayload(draft, readbackOf(mapping), 4);
+  assert.equal("embedding_revision" in chatOnly, false);
+  assert.equal("embedding_dimension" in chatOnly, false);
+});
+
+test("供应商侧文案把内部状态翻译成管理员可执行的说明", () => {
+  assert.equal(protocolLabel("openai_embeddings"), "OpenAI Embeddings");
+  assert.equal(protocolLabel("custom"), "自定义兼容接口");
+  assert.equal(protocolLabel(null), "未设置");
+  assert.equal(platformLabel("bailian"), "阿里云百炼");
+  assert.equal(mappingAvailabilityLabel(null), "可用");
+  assert.equal(mappingAvailabilityLabel("pricing_unconfigured"), "价格待配置");
+  assert.equal(candidateActionLabel("ambiguous"), "需要人工确认");
+  assert.equal(matchSourceLabel("cross_connection_alias"), "其他连接的同名别名（只是线索）");
+  assert.equal(conflictLabel("mapping_identity_conflict"), "该上游别名已绑定其他标准模型，请先取消绑定");
+  assert.equal(trimDecimal("0.8000"), "0.8");
+  assert.equal(trimDecimal("1000"), "1000");
+  assert.equal(costMultiplierText(null, "1"), "继承默认（1×）");
+  assert.equal(costMultiplierText("0", "0"), "自定义 0×");
+});

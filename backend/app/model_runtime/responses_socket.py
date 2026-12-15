@@ -11,6 +11,10 @@ from . import sampling as chat_sampling
 ROUTE_HEADER = "x-codex-turn-state"
 
 
+class SocketHandshakeFallback(chat_sampling.SamplingError):
+    """握手阶段协议未启用，尚未发送模型请求。"""
+
+
 class ResponsesSocket:
     def __init__(self):
         self.runner = None
@@ -46,7 +50,7 @@ class ResponsesSocket:
         self.last = ({key: value for key, value in request.items() if key not in ("input", "stream")},
                      [*request["input"], *output], response_id) if response_id else None
 
-    def events(self, url, api_key, body):
+    def events(self, url, api_key, body, *, routed=False):
         from app.infra.upstream_retries import retry_after
         check = chat_sampling.active_check()
         if self.runner is None:
@@ -83,7 +87,10 @@ class ResponsesSocket:
             except (ValueError, TypeError, AttributeError):
                 body_error = {}
             if status in (404, 405, 426, 501):
-                raise chat_sampling.SamplingError("模型连接需要切换传输方式", "http_fallback", after) from None
+                raise SocketHandshakeFallback("模型连接需要切换传输方式", "http_fallback", after) from None
+            if routed and status in (401, 429):
+                from .client import LLMNotExecutedError
+                raise LLMNotExecutedError("模型连接暂不可用，请稍后重试") from None
             raise chat_sampling.upstream_error(body_error, status=status, after=after) from None
         except ConnectionClosed as error:
             if error.rcvd and error.rcvd.code == 1009:

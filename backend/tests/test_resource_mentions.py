@@ -36,7 +36,7 @@ def provider(monkeypatch, calls, *, fail=False, read=False):
 
 def submit(http, conversation, identifiers):
     return http.post(f"/conversations/{conversation['id']}/messages", json={
-        "provider_id": model_id(http), "request_id": str(uuid4()), "query": "处理所选文件",
+        "model_id": model_id(http), "request_id": str(uuid4()), "query": "处理所选文件",
         "resource_ids": identifiers})
 
 
@@ -210,7 +210,7 @@ def test_combined_mention_limit(client, resource_store):
     library = add_library(db)
     documents = [add_document(db, library, "needle") for _ in range(8)]
     response = http.post(f"/conversations/{create(http)['id']}/messages", json={
-        "provider_id": model_id(http), "request_id": str(uuid4()), "query": "总结",
+        "model_id": model_id(http), "request_id": str(uuid4()), "query": "总结",
         "document_ids": [str(row.id) for row in documents], "resource_ids": [item["id"]]})
     assert response.status_code == 422
     assert not db.scalars(select(ChatMessage)).all()

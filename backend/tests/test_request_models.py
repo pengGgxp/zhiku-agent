@@ -1,4 +1,5 @@
 from uuid import UUID, uuid4
+from decimal import Decimal
 
 import pytest
 from httpx_sse import EventSource
@@ -18,7 +19,7 @@ from auth_helpers import StreamingTestProvider, generation_response
 
 
 def send(client, conversation, identifier, **changes):
-    body = {"request_id": str(uuid4()), "provider_id": identifier, "query": "hello", **changes}
+    body = {"request_id": str(uuid4()), "model_id": identifier, "query": "hello", **changes}
     result = client.post(f"/conversations/{conversation}/messages", json=body)
     assert result.status_code == 200, result.text
     return list(EventSource(generation_response(result)).iter_sse()), body
@@ -51,23 +52,25 @@ def test_each_request_selects_actual_model_and_pins_prices(accounts, monkeypatch
     monkeypatch.setattr(conversations, "OpenAICompatibleChatProvider", Model)
     conversation = client.post("/conversations", json={}).json()["id"]
     for chosen, rate in ((first, 2), (second, 7)):
-        events, body = send(client, conversation, chosen["id"])
+        events, body = send(client, conversation, chosen["model_id"])
         answer = events[-1].json()
         assert answer["status"] == "completed"
-        assert answer["provider_name"] == chosen["name"] and answer["model"] == "model-one"
+        assert answer["model_id"] == chosen["model_id"] and answer["model_name"] == chosen["name"]
+        assert all(key not in answer for key in ("provider_id", "provider_name", "site_provider_id", "model"))
         entries = db.scalars(select(UsageEvent).where(UsageEvent.request_id == UUID(body["request_id"]))).all()
         assert sum(item.credits for item in entries) == rate * 2
-        binding = db.get(LLMProviderConfig, UUID(answer["provider_id"]))
+        binding = db.scalar(select(LLMProviderConfig).where(LLMProviderConfig.account_id == workspace,
+            LLMProviderConfig.site_provider_id == UUID(chosen["id"])))
         assert binding.site_provider_id == UUID(chosen["id"]) and not binding.active
         assert all(item.provider_id == binding.id for item in entries)
-        assert all(item.policy_snapshot["credits_per_unit"] == rate for item in entries)
-        assert client.post(f"/conversations/{conversation}/messages", json={**body, "provider_id": str(uuid4())}).status_code == 200
+        assert all(Decimal(str(item.policy_snapshot["credits_per_unit"])) == rate for item in entries)
+        assert client.post(f"/conversations/{conversation}/messages", json={**body, "model_id": str(uuid4())}).status_code == 200
     assert len(observed) == 2
     assert db.scalar(select(func.count()).select_from(UsagePolicy)) == 0
     assert db.get(UserCreditAccount, workspace).balance == 982
     detail = client.get(f"/conversations/{conversation}").json()
-    assert [item["provider_name"] for item in detail["messages"] if item["role"] == "assistant"] == ["first", "second"]
-    assert [item["site_provider_id"] for item in detail["messages"] if item["role"] == "assistant"] == [first["id"], second["id"]]
+    assert [item["model_name"] for item in detail["messages"] if item["role"] == "assistant"] == ["first", "second"]
+    assert [item["model_id"] for item in detail["messages"] if item["role"] == "assistant"] == [first["model_id"], second["model_id"]]
     assert "provider_id" not in detail  # No conversation-level selected model.
 
 
@@ -80,8 +83,8 @@ def test_user_can_choose_a_model_allowed_by_site_policy(accounts, monkeypatch):
     registered = register(member, "member@example.com")
     assert anonymous.get("/models/available").status_code == 401
     data = member.get("/models/available")
-    assert public["id"] in data.text and private["id"] in data.text
-    assert all(key not in data.text for key in ("secret", "base_url", "prices", "api_key"))
+    assert public["model_id"] in data.text and private["model_id"] not in data.text
+    assert all(key not in data.text for key in ("secret", "base_url", "cost", "api_key"))
     from app.model_catalog import shared_providers
     binding, _ = shared_providers.request_binding(db, UUID(identity["user"]["id"]), UUID(private["id"]))
     assert binding.site_provider_id == UUID(private["id"])
@@ -90,7 +93,7 @@ def test_user_can_choose_a_model_allowed_by_site_policy(accounts, monkeypatch):
         json={"available_models": [public["id"]], "default_model": public["id"],
               "billing_multiplier_percent": 100, "version": 0})
     assert saved.status_code == 200
-    assert [row["id"] for row in member.get("/models/available").json()["providers"]] == [public["id"]]
+    assert [row["id"] for row in member.get("/models/available").json()["models"]] == [public["model_id"]]
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as exc:
         shared_providers.request_binding(db, UUID(registered["user"]["id"]), UUID(private["id"]))
@@ -103,10 +106,10 @@ def test_missing_id_invalid_model_and_disabled_never_charge(accounts, monkeypatc
     conversation = client.post("/conversations", json={}).json()["id"]
     path = f"/conversations/{conversation}/messages"
     assert client.post(path, json={"query": "hello", "request_id": str(uuid4())}).status_code == 422
-    for identifier, expected in ((str(uuid4()), 404), (chosen["id"], 409)):
+    for identifier, expected in ((str(uuid4()), 404), (chosen["model_id"], 503)):
         db.get(SiteModelProvider, UUID(chosen["id"])).enabled = False
         db.commit()
-        response = client.post(path, json={"provider_id": identifier, "query": "hello", "request_id": str(uuid4())})
+        response = client.post(path, json={"model_id": identifier, "query": "hello", "request_id": str(uuid4())})
         assert response.status_code == expected
     assert db.scalar(select(func.count()).select_from(ChatMessage)) == 0
     assert db.scalar(select(func.count()).select_from(CreditLedgerEntry).where(CreditLedgerEntry.amount < 0)) == 0
@@ -127,18 +130,18 @@ def test_real_retry_uses_current_choice_and_old_messages_remain_unknown(accounts
 
     monkeypatch.setattr(conversations, "OpenAICompatibleChatProvider", Model)
     conversation = client.post("/conversations", json={}).json()["id"]
-    events, _ = send(client, conversation, first["id"])
+    events, _ = send(client, conversation, first["model_id"])
     failed = events[-1].json()
     assert failed["status"] == "failed"
-    retried, _ = send(client, conversation, second["id"], query=None, retry_message_id=failed["id"])
-    assert retried[-1].json()["provider_name"] == "second"
-    assert retried[-1].json()["site_provider_id"] == second["id"]
+    retried, _ = send(client, conversation, second["model_id"], query=None, retry_message_id=failed["id"])
+    assert retried[-1].json()["model_name"] == "second"
+    assert retried[-1].json()["model_id"] == second["model_id"]
     assert calls == [first["id"], second["id"]]
     db.add(ChatMessage(conversation_id=UUID(conversation), sequence=20, role="assistant", content="old"))
     db.commit()
     old = client.get(f"/conversations/{conversation}").json()["messages"][-1]
-    assert old["provider_id"] is old["provider_name"] is old["model"] is None
-    assert old["site_provider_id"] is None
+    assert old["model_id"] is old["model_name"] is None
+    assert all(key not in old for key in ("provider_id", "provider_name", "model", "site_provider_id"))
 
 
 def test_model_history_identity_remains_readable_after_disabling(accounts, monkeypatch):
@@ -151,12 +154,12 @@ def test_model_history_identity_remains_readable_after_disabling(accounts, monke
             return ToolResponse("done", [], self.last_usage)
     monkeypatch.setattr(conversations, "OpenAICompatibleChatProvider", Model)
     conversation = client.post("/conversations", json={}).json()["id"]
-    send(client, conversation, chosen["id"])
+    send(client, conversation, chosen["model_id"])
     db.get(SiteModelProvider, UUID(chosen["id"])).enabled = False
     db.commit()
-    assert client.get("/models/available").json()["providers"] == []
+    assert client.get("/models/available").json()["models"] == []
     detail = client.get(f"/conversations/{conversation}").json()
-    assert detail["messages"][-1]["site_provider_id"] == chosen["id"]
+    assert detail["messages"][-1]["model_id"] == chosen["model_id"]
     assert all(key not in detail["messages"][-1] for key in ("base_url", "api_key", "prices", "encrypted_api_key"))
     (_, outsider, _), _ = accounts
     register(outsider, "other-model-history@example.com")
@@ -179,9 +182,10 @@ def test_single_answer_uses_explicit_model(accounts, monkeypatch):
 
     monkeypatch.setattr(knowledge_routes, "OpenAICompatibleChatProvider", Model)
     response = client.post(f"/knowledge-bases/{library['id']}/answer",
-        json={"query": "needle", "provider_id": chosen["id"]})
+        json={"query": "needle", "model_id": chosen["model_id"]})
     assert response.status_code == 200, response.text
-    assert response.json()["model"] == "model-one" and seen == [chosen["id"]]
+    assert response.json()["model_id"] == chosen["model_id"] and seen == [chosen["id"]]
+    assert all(key not in response.json() for key in ("provider_id", "provider_name", "model"))
 
 
 @pytest.mark.parametrize("settlement", [False, True])
@@ -210,16 +214,16 @@ def test_agent_rounds_keep_request_model_and_price_snapshot(accounts, monkeypatc
 
     monkeypatch.setattr(conversations, "OpenAICompatibleChatProvider", Model)
     conversation = client.post("/conversations", json={}).json()["id"]
-    events, body = send(client, conversation, chosen["id"])
+    events, body = send(client, conversation, chosen["model_id"])
     answer = events[-1].json()
-    assert answer["model"] == "model-one"
+    assert answer["model_id"] == chosen["model_id"]
     assert len(seen) == (1 if disable else 2)
     assert all(item == (chosen["id"], "model-one") for item in seen)
     entries = db.scalars(select(UsageEvent).where(UsageEvent.request_id == UUID(body["request_id"]))).all()
     if not disable:
         assert answer["status"] == "completed"
         assert sum(row.credits for row in entries) == 8
-        assert all(row.policy_snapshot["credits_per_unit"] == 2 for row in entries)
+        assert all(Decimal(str(row.policy_snapshot["credits_per_unit"])) == 2 for row in entries)
     else:
         assert answer["status"] != "completed"
-        assert all(row.policy_snapshot["credits_per_unit"] == 2 for row in entries)
+        assert all(Decimal(str(row.policy_snapshot["credits_per_unit"])) == 2 for row in entries)

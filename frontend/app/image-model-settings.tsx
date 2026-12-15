@@ -5,34 +5,67 @@ import { RefreshCw, Save } from "lucide-react";
 import { ApiError, request } from "./api";
 import { useAuth } from "./auth";
 import { AdminLoad, json, useAdminResource } from "./admin/admin-ui";
-import type { ModelProvider } from "./model-types";
+import type { ModelMapping } from "../lib/unified-models";
+import type { ImageConfig } from "./model-types";
 import { ImageTaskActivity, type ImageTaskResult } from "./image-task-result";
 
 type Settings = { version: number; generate_model_id: string | null; edit_model_id: string | null };
+type Operation = "generate" | "edit";
+type ImageMapping = ModelMapping & { image_config: ImageConfig };
+type TestQuote = { model_id: string; model_name: string; size: string; quality: string; credits_per_image: string };
+const operations = ["generate", "edit"] as const;
+const capability = { generate: "image_generation", edit: "image_edit" } as const;
+
+function defaultOptions(mappings: ImageMapping[], operation: Operation, current: string | null) {
+  const options = new Map<string, string>();
+  for (const mapping of mappings) {
+    if (!mapping.available || !mapping.effective_capabilities.includes(capability[operation]) || !mapping.image_config[operation]) continue;
+    options.set(mapping.model_id, mapping.model_name);
+  }
+  // 仍展示已保存但当前不可用的模型，不能把它误显示为「不开放」。
+  if (current && !options.has(current)) options.set(current, mappings.find(mapping => mapping.model_id === current)?.model_name ?? current);
+  return Array.from(options, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+}
+
+function settingsChanges(saved: Settings, form: Settings) {
+  const changes: { version: number } & Partial<Omit<Settings, "version">> = { version: saved.version };
+  for (const operation of operations) {
+    const key = `${operation}_model_id` as const;
+    if (saved[key] !== form[key]) changes[key] = form[key];
+  }
+  return changes;
+}
+
+function testInput(operation: Operation, prompt: string, reference: string, version: number) {
+  if (!prompt.trim()) return null;
+  const id = reference.trim();
+  if (operation === "edit" && (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id) || !Number.isSafeInteger(version) || version < 1)) return null;
+  return { operation, prompt, ...(operation === "edit" ? { references: [{ id, version }] } : {}) };
+}
 
 export function ImageModelSettings({ state }: { state: (dirty: boolean, busy: boolean) => void }) {
   const { session } = useAuth();
   const attemptKey = `rag-image-test:${session.user.id}`;
   const resource = useAdminResource<Settings>("/site/admin/image-models");
-  const models = useAdminResource<ModelProvider[]>("/site/admin/llm-providers");
+  const models = useAdminResource<ImageMapping[]>("/site/admin/model-mappings");
   const [form, setForm] = useState<Settings | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [conflict, setConflict] = useState(false);
   const [discard, setDiscard] = useState(false);
-  const [operation, setOperation] = useState<"generate" | "edit">("generate");
+  const [operation, setOperation] = useState<Operation>("generate");
   const [prompt, setPrompt] = useState("");
   const [reference, setReference] = useState("");
   const [referenceVersion, setReferenceVersion] = useState(1);
-  const [confirmTest, setConfirmTest] = useState(false);
+  const [confirmation, setConfirmation] = useState<{ quote: TestQuote; payload: string } | null>(null);
   const [task, setTask] = useState<ImageTaskResult | null>(null);
   const [attempt, setAttempt] = useState<{ key: string; payload: string } | null>(null);
   const [restoring, setRestoring] = useState(true);
   const [reviewOpen, setReviewOpen] = useState(false);
   useEffect(() => {
     let disposed = false;
-    setRestoring(true); setTask(null); setAttempt(null);
+    setRestoring(true); setTask(null); setAttempt(null); setConfirmation(null);
     async function restore() {
       try {
         const saved = sessionStorage.getItem(attemptKey);
@@ -51,27 +84,46 @@ export function ImageModelSettings({ state }: { state: (dirty: boolean, busy: bo
     void restore();
     return () => { disposed = true; };
   }, [attemptKey]);
-  const dirty = !!form && JSON.stringify(form) !== JSON.stringify(resource.data);
+  const changes = form && resource.data ? settingsChanges(resource.data, form) : null;
+  const dirty = !!changes && Object.keys(changes).length > 1;
   useEffect(() => { if (resource.data) setForm(resource.data); }, [resource.data]);
   useEffect(() => state(dirty, busy), [dirty, busy, state]);
   async function save() {
-    if (!form) return;
-    setBusy(true); setError(""); setNotice("");
-    try { await request<Settings>("/site/admin/image-models", json(form, "PUT")); await resource.reload(); setNotice("默认图片模型已保存"); }
+    if (!changes || !dirty || busy || conflict) return;
+    setBusy(true); setError(""); setNotice(""); setConfirmation(null);
+    try { await request<Settings>("/site/admin/image-models", json(changes, "PUT")); await resource.reload(); setNotice("默认图片模型已保存"); }
     catch (cause) { setError(cause instanceof Error ? cause.message : "保存失败，请重试"); setConflict(cause instanceof ApiError && cause.status === 409); }
     finally { setBusy(false); }
   }
-  const selected = models.data?.find(model => model.id === resource.data?.[`${operation}_model_id`]);
-  const defaultSpec = selected?.image_config.defaults?.[operation] ?? { size: selected?.image_config.default_size, quality: selected?.image_config.default_quality };
-  const spec = selected?.image_config.specs.find(spec => spec.operation === operation && spec.size === defaultSpec.size && spec.quality === defaultSpec.quality);
+  const currentModel = resource.data?.[`${operation}_model_id`];
+  const input = testInput(operation, prompt, reference, referenceVersion);
+  const payload = input ? JSON.stringify(input) : null;
+  const retrying = !!payload && attempt?.payload === payload && !task;
+  const blocked = busy || restoring || dirty || conflict || !input || !!task && (!task.terminal || ["uncertain", "save_failed"].includes(task.status));
+  const confirmed = !blocked && confirmation?.payload === payload && confirmation.quote.model_id === currentModel ? confirmation : null;
+  async function quoteTest() {
+    if (blocked || !input || !payload) return;
+    setBusy(true); setError(""); setConfirmation(null);
+    try {
+      if (retrying) {
+        try { setTask(await request<ImageTaskResult>(`/image-tasks/by-request/${attempt.key}`)); return; }
+        catch (cause) { if (!(cause instanceof ApiError && cause.status === 404)) throw cause; }
+      }
+      if (!currentModel) return;
+      const quote = await request<TestQuote>("/site/admin/image-models/test-quote", json(input));
+      if (quote.model_id !== currentModel) { await resource.reload(); return; }
+      setConfirmation({ quote, payload });
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "测试未完成，可重试查询原请求"); }
+    finally { setBusy(false); }
+  }
   async function test() {
-    setBusy(true); setError(""); setConfirmTest(false);
-    const payload = JSON.stringify({ operation, prompt, ...(operation === "edit" ? { references: [{ id: reference, version: referenceVersion }] } : {}) });
-    const current = attempt?.payload === payload && !task ? attempt : { key: crypto.randomUUID(), payload };
+    if (!confirmed || !input || !payload) return;
+    setBusy(true); setError(""); setConfirmation(null);
+    const current = retrying ? attempt : { key: crypto.randomUUID(), payload };
     try {
       sessionStorage.setItem(attemptKey, JSON.stringify(current));
-      setAttempt(current);
-      setTask(await request<ImageTaskResult>("/image-tasks", json({ ...JSON.parse(payload), idempotency_key: current.key })));
+      setAttempt(current); setTask(null);
+      setTask(await request<ImageTaskResult>("/image-tasks", json({ ...input, idempotency_key: current.key })));
     }
     catch (cause) { setError(cause instanceof Error ? cause.message : "测试未完成，可重试查询原请求"); }
     finally { setBusy(false); }
@@ -80,10 +132,10 @@ export function ImageModelSettings({ state }: { state: (dirty: boolean, busy: bo
     <AdminLoad loading={resource.loading || models.loading} error={resource.error || models.error} retry={() => { void resource.reload(); void models.reload(); }}>
       {form && <form onSubmit={event => { event.preventDefault(); void save(); }}>
         <fieldset disabled={busy} className="provider-form-fields"><div className="provider-form-grid">
-          {(["generate", "edit"] as const).map(operation => <label key={operation}>{operation === "generate" ? "图片生成" : "图片编辑"}
-            <select value={form[`${operation}_model_id`] ?? ""} onChange={event => setForm({ ...form, [`${operation}_model_id`]: event.target.value || null })}>
+          {operations.map(operation => <label key={operation}>{operation === "generate" ? "图片生成" : "图片编辑"}
+            <select value={form[`${operation}_model_id`] ?? ""} onChange={event => { setConfirmation(null); setForm({ ...form, [`${operation}_model_id`]: event.target.value || null }); }}>
               <option value="">不开放</option>
-              {models.data?.filter(model => model.enabled && model.image_config?.[operation]).map(model => <option key={model.id} value={model.id}>{model.connection_name} / {model.name}</option>)}
+              {defaultOptions(models.data ?? [], operation, resource.data?.[`${operation}_model_id`] ?? null).map(model => <option key={model.id} value={model.id}>{model.name}</option>)}
             </select></label>)}
         </div></fieldset>
         {error && <p className="form-error" role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
@@ -92,13 +144,13 @@ export function ImageModelSettings({ state }: { state: (dirty: boolean, busy: bo
         <div className="pricing-footer"><span>{dirty ? "有未保存的修改" : ""}</span><button className="primary" disabled={busy || !dirty || conflict}><Save size={16} />保存默认模型</button></div>
       </form>}
       <details className="model-advanced"><summary>图片付费测试</summary>
-        <div className="provider-form-grid"><label>操作<select value={operation} disabled={busy} onChange={event => { setOperation(event.target.value as "generate" | "edit"); setConfirmTest(false); }}><option value="generate">生成</option><option value="edit">编辑</option></select></label>
-          <label>提示词<input value={prompt} maxLength={12000} disabled={busy} onChange={event => { setPrompt(event.target.value); setConfirmTest(false); }} /></label>
-          {operation === "edit" && <><label>参考资源 ID<input value={reference} disabled={busy} onChange={event => { setReference(event.target.value); setConfirmTest(false); }} /></label><label>资源版本<input type="number" min={1} value={referenceVersion} onChange={event => { setReferenceVersion(Number(event.target.value)); setConfirmTest(false); }} /></label></>}
+        <div className="provider-form-grid"><label>操作<select value={operation} disabled={busy} onChange={event => { setOperation(event.target.value as Operation); setConfirmation(null); }}><option value="generate">生成</option><option value="edit">编辑</option></select></label>
+          <label>提示词<input value={prompt} maxLength={12000} disabled={busy} onChange={event => { setPrompt(event.target.value); setConfirmation(null); }} /></label>
+          {operation === "edit" && <><label>参考资源 ID<input value={reference} disabled={busy} onChange={event => { setReference(event.target.value); setConfirmation(null); }} /></label><label>资源版本<input type="number" min={1} value={referenceVersion} disabled={busy} onChange={event => { setReferenceVersion(Number(event.target.value)); setConfirmation(null); }} /></label></>}
         </div>
-        <button type="button" className="secondary" disabled={busy || restoring || dirty || !spec || !prompt.trim() || !!task && (!task.terminal || ["uncertain", "save_failed"].includes(task.status))} onClick={() => setConfirmTest(true)}>测试当前默认模型</button>
-        {confirmTest && spec && <div className="admin-inline-confirm" role="alert"><span>将调用 {selected?.name}，按 {spec.credits_per_image} 积分/张计费，生成 1 张，并使用存储与下载额度。</span>
-          <button type="button" className="secondary" onClick={() => setConfirmTest(false)}>取消</button><button type="button" className="primary" disabled={busy} onClick={() => void test()}>确认付费测试</button></div>}
+        <button type="button" className="secondary" disabled={blocked || (!currentModel && !retrying)} onClick={() => void quoteTest()}>测试当前默认模型</button>
+        {confirmed && <div className="admin-inline-confirm" role="alert"><span>将调用 {confirmed.quote.model_name}，按 {confirmed.quote.credits_per_image} 积分/张计费，生成 1 张，并使用存储与下载额度。</span>
+          <button type="button" className="secondary" onClick={() => setConfirmation(null)}>取消</button><button type="button" className="primary" disabled={busy} onClick={() => void test()}>确认付费测试</button></div>}
         {task && <ImageTaskActivity key={task.task_id} initial={task} onUpdate={setTask} />}
       </details>
       <details className="model-advanced" onToggle={event => setReviewOpen(event.currentTarget.open)}><summary>待核对图片任务</summary>

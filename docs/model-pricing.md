@@ -1,32 +1,34 @@
-# 模型管理与定价管理（#173）
+# 模型管理与定价管理（#173、#175）
 
-模型管理中的每条配置仍是一条供应商映射：供应商连接、上游模型 ID、协议与能力保持原有含义。映射关联一个共享模型（`model_id`），不同供应商的不同上游 ID 可以关联同一个共享模型。创建映射未指定 `model_id` 时，系统按名称建立共享模型，使用已有平台价格模板中的模型项作为初始值；修改映射未提供 `model_id` 时保留原绑定。没有完整价格模板时，可先建立停用的映射，再补齐定价并启用。
+标准模型与供应商映射分别管理。每条映射以 `model_id` 关联一个标准模型；不同供应商的不同上游 ID 可以关联同一个标准模型。创建映射未指定 `model_id` 时，系统以提交的名称新建标准模型，使用已有平台价格模板中的 Chat 价作为初始值；更新时省略 `model_id` 则保留原绑定。没有可用价格时，可先建立停用的映射，再补齐定价并启用。
 
 ## 价格与结算
 
-- 每个共享模型只维护一组基准价：输入、缓存输入、输出。三个计费项分别保留其计费单位大小。已有图片规格价、OCR、Embedding、搜索和账户倍率规则不变。
-- 每个供应商连接的默认倍率初始为 `1`。覆盖倍率是单条映射的配置；非空直接代替默认倍率，清空（`null`）立即恢复继承。显式 `0` 表示零价，不等同于清空，仍须提供完整的基准价。
-- 生效单价为该项基准价 × 映射实际倍率；预览展示原计费单位下的准确十进制结果，不按账本精度提前舍入。在已有共享计费模式中，新请求冻结基准价、计费单位、实际倍率及版本。结算按用量计算精确分数，并保留原来的账户倍率及按请求总额一次舍入（四位小数）；历史请求和账单不重新定价。
+- 用户价由标准模型销售基准价 × 标准模型销售倍率 × 账户倍率计算。Chat 分输入、缓存输入和输出；生成、编辑、Embedding 和 Rerank 分别定价。待确认的旧映射售价已是生效价，只应用账户倍率。
+- 供应商连接的默认**成本倍率**初始为 `1`。映射倍率非空时覆盖默认值，`null` 清空并继承，省略更新字段保留原值；显式 `0` 是零成本，不是用户免费。正常成本使用模型独立基础成本（缺项回退销售基准价）乘该倍率；迁移保留的独立图片成本不再乘倍率。
+- 预先冻结用户报价，按实际成功用量结算；切换供应商不改变冻结售价。成本供内部核算和路由排序，历史请求、快照和账单不重新定价。详细计量单位见[统一模型契约](unified-models.md)。
 
 ## 管理 API
 
-既有 `/site/admin/llm-providers` 及批量新增接口可传 `model_id` 绑定共享模型，返回 `model_id`、`model_name`。原来写单条映射价的 `PUT /site/admin/llm-providers/{id}/pricing` 和映射写入中的 `policies` 移除，统一从定价管理修改：
+`/site/admin/model-mappings`（兼容 `/site/admin/llm-providers`）及批量新增接口可传 `model_id`，返回 `model_id`、`model_name`。映射不接受用户售价。统一售价使用 `/site/admin/unified-models/{id}/price-preview` 和 `/site/admin/unified-models/{id}/price-apply`；如有旧价冲突，必须传当前预览 token 和 `confirm_price_conflicts: true`。
+
+以下为原 Chat 定价兼容接口，不覆盖完整的统一模型价目：
 
 | 方法及路径（`/site/admin/model-pricing` 下） | 数据 |
 | --- | --- |
-| `GET /` | `models`（基准价）、`connections`（默认倍率）、`mappings`（关联、覆盖、生效价） |
-| `PUT /models/{id}` | `version`、`policies`（完整三个项目，每项保留 `capability`、`unit`、`unit_size`、`credits_per_unit`、`enabled`） |
+| `GET` 根路径 | `models`（Chat 基准价）、`connections`（默认成本倍率）、`mappings`（关联、覆盖、Chat 成本预览） |
+| `PUT /models/{id}` | `version`、`policies`（完整的三个 Chat 计价项）；未确认的旧 Chat 售价冲突返回 `409` |
 | `PUT /connections/{id}` | `version`、`default_multiplier` |
 | `PUT /mappings/{id}` | `version`、`multiplier_override`（显式 `null` 清空） |
-| `POST /preview` | `model_id`、`connection_id`，可选 `mapping_id`、`policies`、`default_multiplier`、`multiplier_override`；返回 `effective_multiplier`、`effective_prices`，不修改配置 |
+| `POST /preview` | `model_id`、`connection_id`，可选 `mapping_id`、`policies`、`default_multiplier`、`multiplier_override`；`effective_prices` 为 Chat 基准价乘供应商倍率的兼容成本预览，不是用户售价，也不含独立成本覆盖 |
 
-存在 `mapping_id` 且省略覆盖字段时，预览使用映射现有的覆盖倍率；显式传 `null` 则预览继承。`model_id` 和 `connection_id` 可指向拟更换的模型和供应商，用于保存前核对生效价。倍率接受 `0–1000`、最多四位小数，推荐提交十进制字符串；生效价和倍率在响应中返回精确十进制字符串。写接口按各配置的 `version` 拒绝过期修改。
+存在 `mapping_id` 且省略覆盖字段时，预览使用现有的覆盖倍率；显式传 `null` 则预览继承。`model_id` 和 `connection_id` 可指向拟更换的模型和供应商。倍率接受 `0–1000`、最多四位小数；使用十进制字符串提交和读取金额。写接口按各配置的 `version` 拒绝过期修改。
 
 ## 迁移与回退
 
-`0084_catalog_model_pricing` 为每条旧映射独立创建共享模型，原样复制旧价格、单位、启用状态及来源版本，保留原映射和所有关联 ID；已有供应商默认 `1×`、映射无覆盖。迁移不通过名称或别名猜测同一模型，也不动账单、价格快照或既有计费开关。只有管理员显式调整绑定或定价时才改变相应的未来价格；请在重绑旧映射前核对其价格。重绑不会删除旧共享模型，可以重新选择旧绑定。
+`0084_catalog_model_pricing` 建立共享模型关联。`0089_unified_model_contract` 保留已有模型与映射 ID，将可无损合并的旧售价迁到标准模型，异价保留在 `legacy_prices`，原图片成本保留在 `legacy_cost_prices`。待确认的映射允许停用，但不能改绑或删除；成功确认统一售价只清除旧售价覆盖，不清除旧成本。
 
-回退到 `0083_skill_presets` 会将映射的**生效价**展开到旧结构，失去共享关联和倍率配置，但不重写账务。若当前生效价无法用旧结构最多四位小数、原有价格上限精确表示，回退会中止而不是四舍五入。部署或回退时应按既有流程备份并排空旧版 API/Worker；不要在版本混用时结算新的价格快照。仍保留旧工作区定价模式及其既有切换流程，本次数据迁移不替站点激活另一种计费模式。
+升级或回退前先备份并排空旧版 API/Worker，不在版本混用时结算新快照。降级按[统一模型契约](unified-models.md#既有售价迁移)的无损条件执行，不能通过删除新报价、历史账务或向量来强行回退。迁移不替站点激活另一种计费模式。
 
 ## models.dev 公开价格导入
 
@@ -38,4 +40,4 @@
 
 价格换算固定 USD=CNY 1:1，无汇率、利润或手续费。每元积分沿用充值套餐目录中 `reference_package` 的最大 `credits_per_yuan`。原始价格是每百万 Token：后端统一先尝试每 1000 Token 的积分值；若四位小数无法精确表示，再使用每 1,000,000 Token 的单位；两者都无法在既有四位小数/上限内精确表示时返回 `precision_overflow`。预览和应用共用同一换算函数，`after` 直接返回管理页使用的 `policies`，前端不重复计算。
 
-不可同步项会保留原模型并标记原因：`missing_cost`、`missing_capability_price`、`tiered_cost`、`unsupported_unit`、`invalid_price`、`precision_overflow`、`alias_conflict`、`version_conflict` 或 `source_unavailable`。手动定价不会自动覆盖；只有管理员在预览后明确选择的模型才会应用。
+不可同步项会保留原模型并标记原因，包括缺价、精度溢出、别名或版本冲突、`legacy_price_conflict` 等。导入不能替代旧售价确认；覆盖手动定价须明确授权。更新只影响所选模型的 Chat 基准价和来源信息，不覆盖其他能力的价目。

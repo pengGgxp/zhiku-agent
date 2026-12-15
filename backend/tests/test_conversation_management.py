@@ -63,7 +63,7 @@ def test_literal_search_snippet_and_deleted_visibility(client):
 def test_submission_is_durable_and_worker_is_idempotent(client):
     http, db, captured = client
     item = create(http, [add_library(db)])
-    body = {"request_id": str(uuid4()), "provider_id": model_id(http), "query": "hello"}
+    body = {"request_id": str(uuid4()), "model_id": model_id(http), "query": "hello"}
     first = http.post(f"/conversations/{item['id']}/messages", json=body)
     assert first.json()["status"] == "queued" and not captured
     assert http.post(f"/conversations/{item['id']}/messages", json=body).json() == first.json()
@@ -90,7 +90,7 @@ def test_worker_executes_conversation_without_http_routes(client):
     item = create(http)
     identifier = uuid4()
     response = http.post(f"/conversations/{item['id']}/messages", json={
-        "request_id": str(identifier), "provider_id": model_id(http), "query": "你好",
+        "request_id": str(identifier), "model_id": model_id(http), "query": "你好",
     })
     assert response.status_code == 200
     settings = get_settings()
@@ -101,6 +101,7 @@ import sys
 
 from app.model_runtime import client as llm
 from app.conversations import execution
+from app.model_catalog import providers
 from app.tasks import execute_conversation, name_conversation
 
 class Provider:
@@ -117,6 +118,7 @@ class Provider:
 
 execution.OpenAICompatibleChatProvider = Provider
 llm.OpenAICompatibleChatProvider = Provider
+providers._decrypt_api_key = lambda value: "test-only"
 name_conversation.delay = lambda identifier: None
 execute_conversation.run(sys.argv[1])
 name_conversation.run(sys.argv[2])
@@ -154,7 +156,7 @@ def test_background_tool_results_survive_reconnect_without_reexecution(client, m
 
     monkeypatch.setattr(conversations, "stream_retrieval_agent", fake_agent)
     assert http.post(f"/conversations/{item['id']}/messages", json={"request_id": str(identifier),
-        "provider_id": model_id(http), "query": "处理图片并制作算法页面"}).status_code == 200
+        "model_id": model_id(http), "query": "处理图片并制作算法页面"}).status_code == 200
     factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
     # Execute with no browser subscription, then reload and reconnect repeatedly.
     conversation_jobs.run(identifier, factory)
@@ -172,7 +174,7 @@ def test_api_restart_preserves_worker_owned_generation(client):
     http, db, _ = client
     item = create(http, [])
     identifier = uuid4()
-    http.post(f"/conversations/{item['id']}/messages", json={"request_id": str(identifier), "provider_id": model_id(http), "query": "hello"})
+    http.post(f"/conversations/{item['id']}/messages", json={"request_id": str(identifier), "model_id": model_id(http), "query": "hello"})
     recover_interrupted_conversations(db)
     db.expire_all()
     assert db.get(ConversationExecution, identifier).status == "queued"
@@ -184,7 +186,7 @@ def test_stale_worker_is_not_replayed_and_releases_slot(client, monkeypatch):
     http, db, _ = client
     item = create(http, [])
     identifier = uuid4()
-    http.post(f"/conversations/{item['id']}/messages", json={"request_id": str(identifier), "provider_id": model_id(http), "query": "hello"})
+    http.post(f"/conversations/{item['id']}/messages", json={"request_id": str(identifier), "model_id": model_id(http), "query": "hello"})
     row = db.get(ConversationExecution, identifier)
     row.status, row.heartbeat_at = "running", datetime.now(timezone.utc) - timedelta(minutes=4)
     db.commit()
@@ -286,7 +288,7 @@ def test_search_and_request_access_are_user_scoped_not_workspace_scoped(client):
     item = create(http, [])
     identifier = uuid4()
     http.post(f"/conversations/{item['id']}/messages", json={"request_id": str(identifier),
-        "provider_id": model_id(http), "query": "隔离关键词"})
+        "model_id": model_id(http), "query": "隔离关键词"})
     other = User(email="other-chat@example.com", name="Other")
     db.add(other); db.flush()
     conversation = db.get(Conversation, UUID(item["id"]))
@@ -309,7 +311,7 @@ def test_deleted_queued_answer_never_calls_model_and_settles(client):
     item = create(http, [])
     identifier = uuid4()
     http.post(f"/conversations/{item['id']}/messages", json={"request_id": str(identifier),
-        "provider_id": model_id(http), "query": "不要运行"})
+        "model_id": model_id(http), "query": "不要运行"})
     assert http.delete(f"/conversations/{item['id']}").status_code == 204
     conversation_jobs.run(identifier, sessionmaker(bind=db.get_bind(), expire_on_commit=False))
     db.expire_all()

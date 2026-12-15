@@ -190,7 +190,7 @@ def test_failed_stream_keeps_encrypted_thinking_and_confirmed_usage(accounts, mo
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs:
         async_client(transport=httpx.MockTransport(streaming), **kwargs))
     conversation = client.post("/conversations", json={}).json()["id"]
-    events, _ = send(client, conversation, item["id"])
+    events, _ = send(client, conversation, item["model_id"])
     final = events[-1].json()
     assert final["status"] == "failed" and final["content"] == ""
     assert final["display_blocks"][0]["status"] == "interrupted"

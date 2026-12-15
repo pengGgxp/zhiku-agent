@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session, object_session
 
 from app.files import mentions as resource_references
 from ..identity.auth import Access
-from ..models import ChatMessage, ContextCheckpoint, Conversation, Document, DocumentStatus, KnowledgeBaseStatus
+from ..models import CatalogModel, ChatMessage, ContextCheckpoint, Conversation, Document, DocumentStatus, KnowledgeBaseStatus
 from .attachments import attachment_read
 from .feedback import feedback_read
 
@@ -54,6 +54,8 @@ def resolve_input_mentions(db, access, document_ids, knowledge_base_ids, resourc
 
 
 def message_read(message: ChatMessage) -> dict:
+    db = object_session(message)
+    model = db.get(CatalogModel, message.catalog_model_id) if db is not None and message.catalog_model_id else None
     return {
         "id": str(message.id), "sequence": message.sequence, "role": message.role,
         "content": message.content, "status": message.status,
@@ -62,10 +64,8 @@ def message_read(message: ChatMessage) -> dict:
         "resource_mentions": message.resource_mentions or [],
         "attachments": [attachment_read(row) for row in message.attachments],
         "request_id": str(message.request_id) if message.request_id else None,
-        "provider_id": str(message.provider_id) if message.provider_id else None,
-        "site_provider_id": str(message.provider.site_provider_id)
-            if message.provider and message.provider.site_provider_id else None,
-        "provider_name": message.provider_name, "model": message.model,
+        "model_id": str(message.catalog_model_id) if message.catalog_model_id else None,
+        "model_name": model.name if model else None,
         "thinking": message.thinking_snapshot,
         "thinking_diagnostics": message.thinking_diagnostics,
         "citations": message.citations, "web_sources": message.web_sources, "traces": message.traces,

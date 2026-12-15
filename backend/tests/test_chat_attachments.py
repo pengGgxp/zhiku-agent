@@ -167,7 +167,7 @@ def test_unattached_history_keeps_existing_checkpoint_digest():
 
 def test_send_history_retry_and_no_extra_attachment_charge(client, objects, monkeypatch):
     http, db, captured = client
-    selected = db.get(SiteModelProvider, UUID(model_id(http)))
+    selected = db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == UUID(model_id(http))))
     selected.supports_images = True
     db.commit()
     calls = []
@@ -206,7 +206,7 @@ def test_send_history_retry_and_no_extra_attachment_charge(client, objects, monk
     selected.supports_images = False; db.commit()
     count = len(db.scalars(select(CreditLedgerEntry)).all())
     result = http.post(f"/conversations/{conv['id']}/messages", json={
-        "request_id": str(uuid4()), "provider_id": str(selected.id), "query": "next"})
+        "request_id": str(uuid4()), "model_id": str(selected.model_id), "query": "next"})
     assert result.status_code == 422 and len(calls) == 3
     assert len(db.scalars(select(CreditLedgerEntry)).all()) == count
     assert http.delete(f"/conversations/{conv['id']}").status_code == 204
@@ -225,7 +225,7 @@ def test_steering_checks_references_at_admission_and_keeps_attachments(client, o
     http, db, _ = client
     library = add_library(db)
     document = add_document(db, library, "referenced text")
-    selected = db.get(SiteModelProvider, UUID(model_id(http)))
+    selected = db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == UUID(model_id(http))))
     selected.supports_images = True
     db.commit()
     document_id = document.id
@@ -279,7 +279,7 @@ def test_text_model_accepts_documents_rejects_image_before_hold(client, objects,
     http, db, _ = client
     conv = create(http, [])
     image = upload(http, "image.png", PNG).json()
-    payload = {"request_id": str(uuid4()), "provider_id": model_id(http), "attachment_ids": [image["id"]]}
+    payload = {"request_id": str(uuid4()), "model_id": model_id(http), "attachment_ids": [image["id"]]}
     count = len(db.scalars(select(CreditLedgerEntry)).all())
     assert http.post(f"/conversations/{conv['id']}/messages", json=payload).status_code == 422
     assert len(db.scalars(select(CreditLedgerEntry)).all()) == count
@@ -342,7 +342,7 @@ def test_compaction_treats_images_as_images_and_retains_original(client, objects
     from test_conversation_streaming import context_fixture, summary_provider, compact
     from app.models import ChatMessage, ContextCheckpoint
     http, db, conversation, provider = context_fixture(client, length=60, capacity=26000)
-    db.get(SiteModelProvider, UUID(provider)).supports_images = True
+    db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == UUID(provider))).supports_images = True
     item = upload(http, "image.png", PNG).json()
     original = db.scalar(select(ChatMessage).where(
         ChatMessage.conversation_id == UUID(conversation), ChatMessage.sequence == 0))

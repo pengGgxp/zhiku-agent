@@ -4,9 +4,9 @@
 
 Users choose a site-managed model for each question. There is no workspace or
 conversation current-model setting. Reopening a conversation restores its last
-recorded request model, including after refresh. A new conversation retains the
-current available choice; an initial page uses the available site default, or
-the first available model when the default cannot be used. An unavailable
+recorded assistant answer's standard model ID, including after refresh. A new
+conversation retains the current available choice. An initial page uses the
+available default, or the first available model if there is no usable default. An unavailable
 historical choice falls back with a short notice.
 Generation disables selection; a genuine retry uses the current choice.
 
@@ -16,20 +16,21 @@ persist browser preferences or add another Agent conversation surface.
 
 ## Implementation
 
-- Authenticated GET /models/available returns sanitized model choices and an
-  available site default. Centrally configured models are visible to all
-  workspaces; disabled models or connections are omitted from the user list,
-  while enabled but incomplete models remain listed with a safe reason.
-- Conversation messages and single-answer requests require a site provider ID.
-  Resolve it against the workspace, validate availability, and create/reuse the
-  unique accounting association without changing any active workspace model.
-- Persist immutable provider name/model on assistant messages and request
-  accounting context. Historical messages remain unknown, never backfilled.
-  Return the associated site provider ID separately from the workspace billing
-  provider ID, so restoring a choice never guesses by mutable name or model.
-- Each request pins its connection, model and base prices; existing multiplier,
-  usage, idempotency and settlement semantics remain intact. A stopped provider
-  prevents subsequent upstream rounds without rewriting confirmed usage.
+- Authenticated `GET /models` returns `{default_model_id, models, items}` with
+  standard IDs. `GET /models/available` also exposes `providers` (Chat models)
+  and `default_provider_id` as compatibility fields, still using standard IDs.
+  Only allowed models with a usable route and price for at least one capability
+  appear. The API does not invent a default; any UI fallback is a page choice.
+- Conversation messages and knowledge-base single-answer requests require
+  `model_id` (`CatalogModel.id`). The server validates Chat availability and
+  workspace access, then resolves the mapping and internal accounting identity.
+  No public supplier alias, connection, credential, or cost is returned.
+- Assistant messages expose their standard model identity. Migration `0089`
+  backfills it where a historical billing association resolves to a mapping;
+  unresolved messages remain unknown, never matched by mutable name or alias.
+- Each request pins a standard model and sale quote. Failover is limited to
+  a safe-to-retry failure and a compatible mapping of the same model with the
+  same frozen sale quote. Settled usage is not rewritten or charged twice.
 - Remove settings/admin current-model editors and retire their write endpoints.
   Keep historical associations and ledger foreign keys, not a second workflow.
 - The input toolbar uses a native accessible select with existing form tokens,
@@ -37,8 +38,8 @@ persist browser preferences or add another Agent conversation surface.
 
 ## Acceptance
 
-Backend tests cover universal model visibility, redaction, missing/zero
-prices, disabled providers, explicit selection, retries, idempotency, request
+Backend tests cover account-scoped model visibility, redaction, missing/zero
+prices, disabled routes, explicit selection, retries, idempotency, request
 snapshots, workspace isolation and concurrent association creation. Verify fresh
 and upgrade PostgreSQL migrations, existing balances and historical records.
 
@@ -55,7 +56,7 @@ associations and usage snapshots; never reverse financial records. This is a
 development release: ship the request-level path directly, without activation
 gates, dual current-model flows or migration product pages.
 
-## Local Verification, 2026-10-27
+## Historical Local Verification, 2026-10-27 (Issue #41)
 
 - Linux backend regression: 342 passed, 15 conditional skips. Object-storage
   integration uses the Compose network endpoint, not container-local localhost.
@@ -75,7 +76,7 @@ gates, dual current-model flows or migration product pages.
   upstream connectivity. Online deployment and controlled calls are recorded
   separately after release.
 
-## Online Verification, 2026-10-27
+## Historical Online Verification, 2026-10-27 (Issue #41)
 
 - Deployed runtime commits `bb1e096` and `ed1a5e5` to API/Web after database,
   protected configuration, source and previous-image backups under

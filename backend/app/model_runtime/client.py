@@ -18,6 +18,10 @@ class LLMProviderError(RuntimeError):
     """Raised when the chat provider returns an invalid response."""
 
 
+class LLMNotExecutedError(LLMProviderError):
+    """确认请求尚未发送或在执行前被拒绝。"""
+
+
 class LLMContextCapacityError(LLMProviderError):
     """An explicit provider rejection before generation, never a transport guess."""
     code = "provider_context_capacity_exceeded"
@@ -113,7 +117,7 @@ class LLMStatus:
 @dataclass(frozen=True)
 class ChatProviderConfig:
     base_url: str
-    api_key: str
+    api_key: str = field(repr=False)
     model: str
     timeout_seconds: float = 60.0
     provider_id: str | None = None
@@ -129,6 +133,9 @@ class ChatProviderConfig:
     api_protocol: str = "chat_completions"
     supports_images: bool = False
     responses_websocket: bool = False
+    catalog_model_id: str | None = None
+    catalog_model_name: str | None = None
+    fallback_configs: tuple = field(default=(), repr=False)
 
     @property
     def continuation_required(self):
@@ -152,6 +159,41 @@ class OpenAICompatibleChatProvider:
         self.thinking_characters = 0
         self.stream_diagnostic = None
         self.request_observation = {}
+
+    def invoke_routed(self, operation, messages, tools=None, *, meter=None):
+        """在计量外围安全切换；收到任何模型结果后将全轮对话固定在该映射。"""
+        if not self.config or not self.config.catalog_model_id:
+            return meter.invoke(self, operation, messages, tools) if meter else operation()
+
+        # 含供应商私有续传字段的历史只能交给同一个映射。
+        portable_history = all(set(item) <= {"role", "content", "name", "tool_calls", "tool_call_id", "_image_input"}
+                               for item in messages)
+        candidates = (self.config, *self.config.fallback_configs) if portable_history else (self.config,)
+        for config in candidates:
+            self.reset_observation()
+            self.config = replace(config, fallback_configs=())
+            try:
+                self.config = self.load_route(self.config)
+                result = meter.invoke(self, operation, messages, tools) if meter else operation()
+            except LLMNotExecutedError:
+                if (config is candidates[-1] or self.last_usage is not None or self.thinking_characters
+                        or self.request_observation.get("accepted_response")
+                        or self.request_observation.get("uncertain")):
+                    raise
+                socket = getattr(self, "responses_socket", None)
+                if socket:
+                    socket.close()
+                    self.responses_socket = None
+                continue
+            self.config = replace(self.config, fallback_configs=())
+            return result
+
+    def context_rejection_retry_safe(self):
+        """只有执行前的容量拒绝可尝试用缩短后的输入再次请求。"""
+        return (not self.config or not self.config.catalog_model_id
+                or (not self.request_observation.get("accepted_response")
+                    and not self.request_observation.get("uncertain")
+                    and self.last_usage is None and not self.thinking_characters))
 
     def thinking_diagnostic(self):
         return {
@@ -184,7 +226,7 @@ class OpenAICompatibleChatProvider:
     def check_available(self):
         if not self.configured:
             raise LLMConfigurationError("请在问答输入区选择可用模型")
-        if self.config.site_provider_id:
+        if self.config.site_provider_id and not self.config.catalog_model_id:
             from app.model_catalog.shared_providers import assert_available
             assert_available(self.config.site_provider_id, self.config.connection_id)
 

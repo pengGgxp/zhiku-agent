@@ -72,4 +72,80 @@ def request_provider_config(db, account_id, site_provider_id, thinking_option_id
         config_version=shared.version, connection_id=str(connection.id), connection_version=connection.version,
         api_protocol=shared.chat_protocol, supports_images=shared.supports_images,
         responses_websocket=shared.chat_protocol == "responses" and connection.platform == "openai"
-        and connection.base_url.rstrip("/") in ("https://api.openai.com/v1", "https://api.openai.com/v1/responses"))
+         and connection.base_url.rstrip("/") in ("https://api.openai.com/v1", "https://api.openai.com/v1/responses"))
+
+
+def request_chat_config(db, account_id, model_id, thinking_option_id=None, thinking_config_version=None,
+                        *, bind=True):
+    """以标准模型选择等价映射，只在提交请求时创建内部工作区计量引用。"""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from sqlalchemy import select
+
+    from app.model_catalog.routing import resolve_candidates
+    from app.model_catalog.thinking import select_thinking
+    from app.model_runtime.responses import validate_thinking
+    from app.models import LLMProviderConfig, ModelBillingSettings, SiteModelProvider, User
+
+    if bind:
+        db.get(ModelBillingSettings, 1, with_for_update={"read": True})
+        db.get(User, account_id, with_for_update=True)
+    candidates = resolve_candidates(db, account_id=account_id, model_id=model_id, capability="chat")
+    configs = []
+    for quote in candidates:
+        mapping = db.get(SiteModelProvider, quote.mapping_id, populate_existing=True)
+        if mapping is None or mapping.version != quote.mapping_version:
+            raise HTTPException(409, "模型配置已更新，请重新提交")
+        try:
+            thinking = select_thinking(mapping.thinking_config, mapping.thinking_version, thinking_option_id,
+                                       thinking_config_version if not configs else None)
+            validate_thinking(mapping.chat_protocol, thinking)
+        except (HTTPException, ValueError) as exc:
+            if configs:
+                continue
+            if isinstance(exc, HTTPException):
+                raise
+            raise HTTPException(422, str(exc)) from None
+        config = replace(quote, thinking=thinking)
+        if configs:
+            first = configs[0]
+            if (config.thinking.kind, config.thinking.value, config.thinking.supports_tools,
+                config.supports_images, config.api_protocol, config.context_capacity, config.max_output_tokens) != (
+                first.thinking.kind, first.thinking.value, first.thinking.supports_tools,
+                first.supports_images, first.api_protocol, first.context_capacity, first.max_output_tokens):
+                continue
+        if bind:
+            binding = db.scalar(select(LLMProviderConfig).where(LLMProviderConfig.account_id == account_id,
+                LLMProviderConfig.site_provider_id == mapping.id))
+            if binding is None:
+                binding = LLMProviderConfig(account_id=account_id, site_provider_id=mapping.id,
+                    key=f"shared-{mapping.id}", name=mapping.name, base_url="", model=mapping.model,
+                    encrypted_api_key="", enabled=True, active=False)
+                db.add(binding)
+                db.flush()
+        else:
+            binding = SimpleNamespace(id=None, key=None)
+        configs.append(config.chat_config(binding))
+    return replace(configs[0], fallback_configs=tuple(configs[1:]))
+
+
+def load_chat_key(db, config):
+    """只读取匹配原快照的有效连接密钥；不把密钥存进排队载荷。"""
+    from dataclasses import replace
+    from app.models import ModelConnection, SiteModelProvider
+    from app.model_runtime.client import LLMNotExecutedError
+
+    mapping = db.get(SiteModelProvider, UUID(config.site_provider_id), populate_existing=True)
+    connection = db.get(ModelConnection, UUID(config.connection_id), populate_existing=True)
+    if (not mapping or not mapping.enabled or mapping.version != config.config_version
+            or str(mapping.model_id) != config.catalog_model_id or mapping.connection_id != UUID(config.connection_id)
+            or not connection or not connection.enabled or connection.base_url != config.base_url):
+        raise LLMNotExecutedError("当前模型服务配置已变更，请稍后重试")
+    try:
+        key = _decrypt_api_key(connection.encrypted_api_key)
+    except (mcp_client.MCPError, TypeError, ValueError):
+        key = ""
+    if not key:
+        raise LLMNotExecutedError("当前模型服务暂不可用，请稍后重试")
+    return replace(config, api_key=key)
