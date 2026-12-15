@@ -13,7 +13,7 @@ import { RefreshCw, Scale } from "lucide-react";
 import { listModelUsage, type ModelUsage, type Page } from "../../../../lib/unified-models";
 import { AdminHeading, AdminLoad, Pagination } from "../../admin-ui";
 import { capabilityLabels, type ModelCapability } from "../../../../features/models/unified-types";
-import "./unified-models.css";
+import "../unified-models.css";
 
 const pageSize = 20;
 const empty: Page<ModelUsage> = { items: [], total: 0, limit: pageSize, offset: 0 };
@@ -50,7 +50,8 @@ export function ModelUsageBoard({ id }: { id: string }) {
         <RefreshCw size={15} />刷新</button>
     </AdminHeading>
     <p className="unified-description">
-      逐笔展示该标准模型的实际调用计费：用户收入、内部成本与毛利由供应商映射的成本倍率决定。
+      逐笔展示该标准模型的实际调用计费。用户收入只由销售价与账户规则决定；
+      供应商成本倍率只影响内部成本，进而影响毛利，绝不改变对用户收取的金额。
       历史账单按下单时冻结的售价结算，不随定价修改重算。此页仅管理员可见。
     </p>
     <AdminLoad loading={loading} error={error} retry={() => setReloadKey((current) => current + 1)}>

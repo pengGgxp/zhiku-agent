@@ -62,6 +62,8 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
   const [notice, setNotice] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [conflict, setConflict] = useState(false);
+  /** 本次预览所对应的草稿快照；草稿再变动即作废。 */
+  const [previewedDraft, setPreviewedDraft] = useState("");
 
   useEffect(() => {
     let alive = true;
@@ -106,6 +108,8 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
       ...current,
       prices: { ...current.prices, [capability]: { ...current.prices[capability], ...patch } as ModelPrice },
     }));
+    // 草稿一变，旧预览描述的就不再是将要提交的报价，立即作废。
+    invalidatePreview();
   }
 
   function patchChat(segment: keyof ChatPrices, patch: Partial<ModelPrice>) {
@@ -114,12 +118,22 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
       prices: { ...current.prices,
         chat: { ...current.prices.chat, [segment]: { ...current.prices.chat?.[segment], ...patch } as ModelPrice } },
     }));
+    invalidatePreview();
+  }
+
+  /** 任何草稿变动都让旧预览失效：确认框、令牌与结果一起清空。 */
+  function invalidatePreview() {
+    setPreview(null);
+    setConfirmed(false);
+    setPreviewedDraft("");
   }
 
   /** 保存前预览：提交拟变更，得到旧售价差异、受影响映射与冲突。 */
   async function runPreview() {
     if (!model || !draft) return;
     setBusy("preview"); setError(""); setNotice("");
+    // 预览失败时不能沿用上一次结果，先清空再请求。
+    invalidatePreview();
     try {
       const body: ModelPriceApply = {
         version: model.version, prices: draft.prices,
@@ -128,6 +142,8 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
       const result = await previewModelPrices(model.id, body);
       setPreview(result);
       setConfirmed(false);
+      // 记录本次预览对应的草稿快照，供应用前比对；不改变已保存基线。
+      setPreviewedDraft(JSON.stringify(draft));
     } catch (caught: unknown) {
       setError(caught instanceof Error ? caught.message : "无法生成预览，请重试");
     } finally { setBusy(""); }
@@ -135,6 +151,12 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
 
   async function apply() {
     if (!model || !draft || !preview) return;
+    // 确认应用的内容必须与已预览的内容完全一致；不一致说明预览已过期。
+    if (JSON.stringify(draft) !== previewedDraft) {
+      setError("草稿在预览后又发生了变化，请重新预览再应用。");
+      invalidatePreview();
+      return;
+    }
     setBusy("apply"); setError(""); setNotice("");
     try {
       await applyModelPrices(model.id, {
@@ -198,7 +220,10 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
           <div className="unified-price-row" style={{ gridTemplateColumns: "220px minmax(0,1fr)" }}>
             <label className="unified-field" data-invalid={valid ? "false" : "true"}>销售倍率
               <input inputMode="decimal" value={draft.sales_multiplier} disabled={Boolean(busy)}
-                onChange={(event) => setDraft({ ...draft, sales_multiplier: event.target.value })} />
+                onChange={(event) => {
+                  setDraft({ ...draft, sales_multiplier: event.target.value });
+                  invalidatePreview();
+                }} />
             </label>
             <div className="unified-field">当前生效
               <span className="unified-price-free">
@@ -239,9 +264,11 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
 
         <div className="unified-footer">
           <span>{!valid ? "倍率须为 0–1000，最多四位小数。"
-            : dirty ? "有未保存的修改；保存前请先预览影响。" : "暂无修改"}</span>
+            : dirty ? "有未保存的修改；保存前请先预览影响。"
+            : "未改动价格时也可预览待确认的旧售价冲突。"}</span>
           <div className="unified-footer-actions">
-            <button className="secondary" disabled={Boolean(busy) || !dirty || !valid} onClick={() => void runPreview()}>
+            {/* 不允许用 !dirty 挡住预览：待确认的迁移冲突需要在未改价格时也能核对并确认。 */}
+            <button className="secondary" disabled={Boolean(busy) || !valid} onClick={() => void runPreview()}>
               {busy === "preview" ? <Loader2 size={16} className="spin" /> : <Save size={16} />}预览影响
             </button>
           </div>
@@ -379,14 +406,27 @@ function SpecEditor({ specs, busy, change }: {
   </div>;
 }
 
-/** 预览项的价格文本：对话嵌套三段逐项展示，其余为单项。 */
+/**
+ * 预览项的价格文本。
+ *
+ * - 对话：嵌套三段逐项展示；
+ * - 图片按规格：顶层 credits_per_unit 常为空，必须逐规格列出标识与金额，
+ *   否则旧价与新价都会只剩「待配置」，无法核对；
+ * - 其余：单项金额。
+ */
 function previewPrice(prices: ModelPrice | ChatPrices | null) {
   if (!prices) return "—";
   if ("input_tokens" in prices) {
     return chatSegments.map((segment) =>
-      prices[segment.key]?.credits_per_unit ?? "待配置").join(" / ");
+      `${segment.label} ${prices[segment.key]?.credits_per_unit ?? "待配置"}`).join(" / ");
   }
-  return String((prices as ModelPrice).credits_per_unit ?? "待配置");
+  const single = prices as ModelPrice;
+  if (single.unit === "spec" && single.specs?.length) {
+    return single.specs
+      .map((spec) => `${spec.key || "未命名规格"} ${spec.credits_per_unit ?? "待配置"}`)
+      .join(" / ");
+  }
+  return String(single.credits_per_unit ?? "待配置");
 }
 
 /** 单位标识的中文名。 */
