@@ -17,13 +17,16 @@ from .search_usage import abort_call, reserve_call, settle_measured
 
 def _rerank_quote(db, account_id):
     from app.model_catalog.routing import resolve_candidates
-    try:
-        quotes = resolve_candidates(db, capability="rerank", account_id=account_id, platform=True)
-    except HTTPException as exc:
-        if exc.status_code == 404:
-            return None
-        raise
-    return quotes[0] if quotes else None
+    from app.models import SearchModelSettings
+
+    settings = db.get(SearchModelSettings, 1, populate_existing=True)
+    if settings is None or settings.rerank_model_id is None:
+        return None
+    quotes = resolve_candidates(db, capability="rerank", account_id=account_id, platform=True,
+                                model_id=settings.rerank_model_id)
+    if not quotes:
+        raise HTTPException(503, "所选 Rerank 标准模型不可用")
+    return quotes[0]
 
 
 def _check_library(db, access, library_id):

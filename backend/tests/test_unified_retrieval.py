@@ -3,6 +3,7 @@ from uuid import UUID
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.billing.credits import ensure_account
@@ -12,7 +13,7 @@ from app.knowledge.ingestion.embedding import EmbeddingProviderError, OpenAIComp
 from app.knowledge.ingestion.embedding_space import endpoint_digest, space_key
 from app.infra.config import Settings
 from app.models import (BillingSnapshot, CatalogModel, DocumentStatus, IngestionJob, JobState,
-                        ModelConnection, SiteModelProvider, UsageEvent)
+                        ModelConnection, SearchModelSettings, SiteModelProvider, UsageEvent, UsagePolicy)
 from test_retrieval import add_document, add_library, retrieval_client  # noqa: F401
 
 
@@ -34,6 +35,15 @@ def configure(db, monkeypatch, capability, suffix="main", *, unit=None, dimensio
     db.add(mapping)
     db.commit()
     return model, mapping
+
+
+def select_default(db, capability, model_id):
+    settings = db.get(SearchModelSettings, 1)
+    if settings is None:
+        settings = SearchModelSettings(id=1)
+        db.add(settings)
+    setattr(settings, f"{capability}_model_id", model_id)
+    db.commit()
 
 
 def index_doc(db, library, mapping, text):
@@ -108,7 +118,8 @@ def test_rerank_runs_after_scope_cap_and_preserves_fallback(retrieval_client, mo
     historical.is_active = False
     db.commit()
     baseline = client.post(f"/knowledge-bases/{library.id}/retrieval", json={"query": "needle"}).json()
-    configure(db, monkeypatch, "rerank", "ranker", unit={"missing_usage": "tokens", "free": "free"}.get(mode))
+    model, _ = configure(db, monkeypatch, "rerank", "ranker", unit={"missing_usage": "tokens", "free": "free"}.get(mode))
+    select_default(db, "rerank", model.id)
     if mode == "insufficient":
         account = ensure_account(db, library.account_id)
         account.balance = Decimal(0)
@@ -154,7 +165,8 @@ def test_explicit_rebuild_preserves_legacy_until_atomic_success(retrieval_client
     chunk.embedding = [1] + [0] * 1023
     db.commit()
     document_id, chunk_id = document.id, chunk.id
-    configure(db, monkeypatch, "embedding", "rebuild", unit="requests")
+    model, _ = configure(db, monkeypatch, "embedding", "rebuild", unit="requests")
+    select_default(db, "embedding", model.id)
     monkeypatch.setattr("app.knowledge.routes.embed_document.delay", lambda *_: None)
     response = client.post(f"/documents/{document_id}/reindex")
     assert response.status_code == 202, response.text
@@ -178,8 +190,11 @@ def test_explicit_rebuild_preserves_legacy_until_atomic_success(retrieval_client
     assert retry.status_code == 202, retry.text
     assert retry.json()["phase"] == "indexing"
     retry_id = UUID(retry.json()["id"])
+    replacement, _ = configure(db, monkeypatch, "embedding", "other-rebuild", unit="requests")
+    select_default(db, "embedding", replacement.id)
 
     def finish(url, **kwargs):
+        assert url == "https://rebuild.invalid/v1/embeddings"
         assert db.get(type(document), document_id).status == DocumentStatus.READY
         assert db.get(type(chunk), chunk_id).embedding[0] == 1
         return httpx.Response(200, json={"data": [{"index": 0, "embedding": [0.1, 0.2, 0.3]}]})
@@ -203,6 +218,8 @@ def test_legacy_and_multiple_managed_spaces_use_independent_requests(retrieval_c
     library = add_library(db)
     _, first_mapping = configure(db, monkeypatch, "embedding", "space-one", unit="requests")
     _, second_mapping = configure(db, monkeypatch, "embedding", "space-two", unit="requests", dimension=4)
+    new_default, _ = configure(db, monkeypatch, "embedding", "new-default", unit="requests")
+    select_default(db, "embedding", new_default.id)
     first = index_doc(db, library, first_mapping, "managed one")
     second = index_doc(db, library, second_mapping, "managed two")
     legacy = add_document(db, library, "legacy source")
@@ -234,7 +251,8 @@ def test_rebuild_switches_between_managed_dimensions(retrieval_client, monkeypat
     client, db = retrieval_client
     with_provider(monkeypatch)
     library = add_library(db)
-    _, mapping = configure(db, monkeypatch, "embedding", "change-dimension", unit="free")
+    model, mapping = configure(db, monkeypatch, "embedding", "change-dimension", unit="free")
+    select_default(db, "embedding", model.id)
     document = index_doc(db, library, mapping, "stable original content")
     document_id = document.id
     original_key = document.embedding_space_key
@@ -255,3 +273,98 @@ def test_rebuild_switches_between_managed_dimensions(retrieval_client, monkeypat
     assert document.embedding_space["dimension"] == 4
     assert len(document.chunks[0].catalog_embedding) == 4
     assert db.scalar(select(UsageEvent)).credits == 0
+
+
+@pytest.mark.parametrize("mode", ["unselected", "selected", "unavailable"])
+def test_new_ingestion_uses_explicit_embedding_default_or_legacy(retrieval_client, monkeypatch, mode):
+    _, db = retrieval_client
+    library = add_library(db)
+    selected, mapping = configure(db, monkeypatch, "embedding", "selected", unit="requests")
+    _, alternative = configure(db, monkeypatch, "embedding", "higher-priority", unit="requests")
+    alternative.priority = 100
+    mapping.enabled = mode != "unavailable"
+    select_default(db, "embedding", None if mode == "unselected" else selected.id)
+    selected_id = selected.id
+    pending = add_document(db, library, "new content", status=DocumentStatus.QUEUED)
+    document_id, account_id = pending.id, library.account_id
+    job = IngestionJob(document_id=document_id, original_revision=pending.original_revision,
+                       original_hash=pending.content_hash, phase="indexing")
+    db.add(job)
+    db.add(UsagePolicy(account_id=account_id, capability="embedding_tokens", unit="tokens",
+                       unit_size=1000, credits_per_unit=1))
+    db.commit()
+    job_id = job.id
+    settings = Settings(embedding_model="legacy", embedding_base_url="https://legacy.invalid/v1",
+                        embedding_api_key="test")
+    monkeypatch.setattr(pipeline, "OpenAICompatibleEmbeddingProvider",
+        lambda quote=None: OpenAICompatibleEmbeddingProvider(settings, quote=quote))
+    requests = []
+
+    def fake_post(url, **kwargs):
+        requests.append(url)
+        dim = 1024 if "legacy" in url else 3
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1] + [0] * (dim - 1)}]})
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    if mode == "unavailable":
+        with pytest.raises(HTTPException) as exc:
+            pipeline._embed_document(db, document_id, job_id)
+        assert exc.value.status_code == 503
+        assert db.get(IngestionJob, job_id).state == JobState.FAILED
+        assert requests == []
+        assert db.scalars(select(UsageEvent).where(UsageEvent.account_id == account_id)).all() == []
+        return
+
+    pipeline._embed_document(db, document_id, job_id)
+    indexed = db.get(type(pending), document_id)
+    assert indexed.status == DocumentStatus.READY
+    events = db.scalars(select(UsageEvent).where(UsageEvent.account_id == account_id)).all()
+    if mode == "unselected":
+        assert requests == ["https://legacy.invalid/v1/embeddings"]
+        assert indexed.embedding_space["type"] == "legacy"
+        assert len(indexed.chunks[0].embedding) == 1024 and indexed.chunks[0].catalog_embedding is None
+        assert [(row.capability, row.units, row.credits) for row in events] == [
+            ("embedding_tokens", len("new content"), Decimal("0.011"))]
+    else:
+        assert requests == ["https://selected.invalid/v1/embeddings"]
+        assert indexed.embedding_space["model_id"] == str(selected_id)
+        assert [(row.capability, row.units) for row in events] == [("embedding", 1)]
+
+
+def test_rerank_default_never_falls_back_to_another_standard_model(retrieval_client, monkeypatch):
+    client, db = retrieval_client
+    library = add_library(db)
+    add_document(db, library, "needle needle needle")
+    add_document(db, library, "needle")
+    selected, selected_mapping = configure(db, monkeypatch, "rerank", "selected")
+    other, other_mapping = configure(db, monkeypatch, "rerank", "higher-priority")
+    other_mapping.priority = 100
+    db.commit()
+    requests = []
+
+    def fake_post(url, **kwargs):
+        requests.append(url)
+        return httpx.Response(200, json={"results": [{"index": 1, "relevance_score": 0.9}]})
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+
+    def search():
+        response = client.post(f"/knowledge-bases/{library.id}/retrieval", json={"query": "needle"})
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        return ([row["chunk"]["id"] for row in payload["results"]],
+                payload["trace"]["search_models"]["rerank"])
+
+    original, diagnostic = search()
+    assert diagnostic is None and requests == []
+    select_default(db, "rerank", selected.id)
+    assert search()[0] == original[::-1]
+    selected_mapping.enabled = False
+    db.commit()
+    assert search() == (original, {"status": "unavailable"})
+    select_default(db, "rerank", other.id)
+    assert search()[0] == original[::-1]
+    select_default(db, "rerank", None)
+    assert search() == (original, None)
+    assert requests == ["https://selected.invalid/v1/rerank", "https://higher-priority.invalid/v1/rerank"]
+    assert [row.capability for row in db.scalars(select(UsageEvent))] == ["rerank", "rerank"]

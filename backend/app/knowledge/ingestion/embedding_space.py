@@ -58,17 +58,19 @@ def legacy_space(provider) -> dict:
 def managed_route(db, account_id, target=None):
     """返回统一路由和精确空间；固定映射不允许回退到其他向量空间。"""
     from app.model_catalog.routing import resolve_candidates
+    from app.models import SearchModelSettings
 
-    fixed = {"model_id": UUID(target["model_id"]),
-             "preferred_mapping_id": UUID(target["mapping_id"])} if target else {}
-    try:
-        quotes = resolve_candidates(db, capability="embedding", account_id=account_id, platform=True, **fixed)
-    except HTTPException as exc:
-        if exc.status_code == 404 and not target:
+    if target:
+        model_id, mapping_id = UUID(target["model_id"]), UUID(target["mapping_id"])
+    else:
+        settings = db.get(SearchModelSettings, 1, populate_existing=True)
+        if settings is None or settings.embedding_model_id is None:
             return None, None
-        raise
+        model_id, mapping_id = settings.embedding_model_id, None
+    quotes = resolve_candidates(db, capability="embedding", account_id=account_id, platform=True,
+                                model_id=model_id, preferred_mapping_id=mapping_id)
     if not quotes:
-        return None, None
+        raise HTTPException(503, "所选 Embedding 标准模型不可用")
     quote = quotes[0]
     dimension = quote.embedding_dimension
     revision = quote.embedding_revision
