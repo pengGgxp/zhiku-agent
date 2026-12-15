@@ -78,15 +78,17 @@ export function SupplierModels({ id }: { id: string }) {
   const [catalog, setCatalog] = useState<CatalogModel[]>([]);
   const [catalogDone, setCatalogDone] = useState(false);
   const [catalogError, setCatalogError] = useState("");
+  // 每次加载有独立代号：重试或重挂载时使旧循环失效，避免两个循环交替追加、串页。
+  const catalogEpoch = useRef(0);
   const catalogOffset = useRef(0);
   /** 按页加载全部标准模型；目录超过 200 条时逐页追加。 */
   const loadCatalog = useCallback(async () => {
-    let alive = true;
+    const epoch = ++catalogEpoch.current;
     setCatalog([]); setCatalogDone(false); setCatalogError(""); catalogOffset.current = 0;
-    while (alive) {
+    while (catalogEpoch.current === epoch) {
       try {
         const page = await listModels({ limit: 200, offset: catalogOffset.current });
-        if (!alive) return;
+        if (catalogEpoch.current !== epoch) return;
         setCatalog((current) => [...current, ...page.items]);
         catalogOffset.current += page.items.length;
         if (catalogOffset.current >= page.total || page.items.length === 0) {
@@ -94,15 +96,14 @@ export function SupplierModels({ id }: { id: string }) {
           return;
         }
       } catch (caught: unknown) {
-        if (alive) setCatalogError(caught instanceof Error ? caught.message : "标准模型加载失败");
+        if (catalogEpoch.current === epoch) {
+          setCatalogError(caught instanceof Error ? caught.message : "标准模型加载失败");
+        }
         return;
       }
     }
   }, []);
-  useEffect(() => {
-    void loadCatalog();
-    return () => { catalogOffset.current = Number.MAX_SAFE_INTEGER; };
-  }, [loadCatalog]);
+  useEffect(() => { void loadCatalog(); }, [loadCatalog]);
 
   const own = useMemo(
     () => (mappings.data ?? []).filter((mapping) => mapping.connection_id === id),
