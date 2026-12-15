@@ -70,6 +70,8 @@ test("初始行只默认选中精确匹配，其余一律不处理", () => {
   assert.equal(rows[4].upstream_model, "gone-alias");
   assert.equal(rows[4].removal, true);
   assert.deepEqual(planSummary(rows), { bind: 1, create: 0, disable: 0, total: 1 });
+  // 已绑定行默认 multiplierMode 为 keep，避免同步静默清空管理员设置的覆盖。
+  assert.equal(rows[2].multiplierMode, "keep");
 });
 
 test("歧义候选只能绑定，不允许直接新建标准模型", () => {
@@ -298,14 +300,17 @@ test("图片协议细节与重复规格被拒绝", () => {
   assert.equal(imageConfigError(draftOf(mapping).image_config), "");
 });
 
-test("向量能力必须填写空间版本与合法维度", () => {
+test("向量空间两项成对出现，留空表示暂不提供向量化", () => {
   const draft = draftOf(mapping);
-  assert.match(draftError(draft, ["embedding"]), /空间版本/);
-  assert.match(draftError({ ...draft, embedding_revision: "space-v1" }, ["embedding"]), /向量维度/);
+  // 两项同时留空允许保存，便于只为调整倍率/优先级而打开映射。
+  assert.equal(draftError(draft, ["embedding"]), "");
+  assert.match(draftError({ ...draft, embedding_revision: "space-v1" }, ["embedding"]), /同时填写/);
   assert.match(draftError({ ...draft, embedding_revision: "space-v1", embedding_dimension: "0" }, ["embedding"]),
     /1 到 65536/);
   assert.match(draftError({ ...draft, embedding_revision: "space-v1", embedding_dimension: "abc" }, ["embedding"]),
     /正整数/);
+  assert.match(draftError({ ...draft, embedding_revision: "space-v1", embedding_dimension: "65537" }, ["embedding"]),
+    /1 到 65536/);
   const ready = { ...draft, embedding_revision: "space-v1", embedding_dimension: "1024" };
   assert.equal(draftError(ready, ["embedding"]), "");
   const payload = mappingPayload(ready, readbackOf(mapping), 4);

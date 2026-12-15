@@ -147,12 +147,18 @@ export function draftError(draft: MappingDraft, catalogCapabilities: string[]) {
     const imageError = imageConfigError(draft.image_config);
     if (imageError) return imageError;
   }
-  // 向量能力在缺少空间版本或维度时会被后端判为未配置。
+  // 向量空间只在两个值都填写时才生效；缺少任一项时后端会判定
+  // 该映射暂不提供向量化能力（保留现状），因此这里只做格式校验，
+  // 不强制填写，避免只为保存倍率而被迫编造空间版本。
+  if ((draft.embedding_revision.trim() !== "") !== (draft.embedding_dimension.trim() !== "")) {
+    return "空间版本与向量维度需同时填写或同时留空；留空表示暂不提供向量化";
+  }
   if (capabilities.includes("embedding")) {
-    if (!draft.embedding_revision.trim()) return "请填写向量空间版本";
-    if (!/^\d+$/.test(draft.embedding_dimension.trim())) return "向量维度须为正整数";
-    const dimension = Number(draft.embedding_dimension);
-    if (dimension < 1 || dimension > 65536) return "向量维度须在 1 到 65536 之间";
+    if (draft.embedding_revision.trim() || draft.embedding_dimension.trim()) {
+      if (!/^\d+$/.test(draft.embedding_dimension.trim())) return "向量维度须为正整数";
+      const dimension = Number(draft.embedding_dimension);
+      if (dimension < 1 || dimension > 65536) return "向量维度须在 1 到 65536 之间";
+    }
   }
   const capacity = capacityValue(draft.context_capacity);
   const output = capacityValue(draft.max_output_tokens);
@@ -191,8 +197,9 @@ export function capacityValue(text: string): { value: number | null; error?: str
  */
 export function mappingPayload(draft: MappingDraft, readback: MappingReadback, version: number) {
   const text = draft.multiplier.trim();
-  const embedding = effectiveCapabilities(draft, []).includes("embedding")
-    || draft.embedding_revision.trim() || draft.embedding_dimension.trim();
+  // 管理员显式填写过空间版本或维度时才携带这两个字段，
+  // 全程留空表示“沿用现状”，不去改写其它配置。
+  const embedding = draft.embedding_revision.trim() || draft.embedding_dimension.trim();
   return {
     connection_id: readback.connection_id,
     connection_version: readback.connection_version,
