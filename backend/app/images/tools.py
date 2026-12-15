@@ -6,7 +6,8 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from .schemas import ImageInput
-from .tasks import create, owned, run, selected_model, tool_read
+from .selection import candidates
+from .tasks import create, owned, run, tool_read
 
 LABELS = {"generate_image": "生成图片", "edit_image": "编辑图片"}
 
@@ -15,21 +16,22 @@ def tools(db, access):
     result = []
     for name, operation in (("generate_image", "generate"), ("edit_image", "edit")):
         try:
-            _, _, config = selected_model(db, operation)
+            _, config = candidates(db, access.user_id, operation)[0]
         except (HTTPException, ValidationError):
             continue
         specs = [s for s in config.specs if s.operation == operation]
         properties = {"prompt": {"type": "string", "maxLength": 12000},
-            "count": {"type": "integer", "minimum": 1, "maximum": config.max_count},
-            "size": {"type": "string", "enum": sorted({s.size for s in specs})},
-            "quality": {"type": "string", "enum": sorted({s.quality for s in specs})}}
+            "count": {"type": "integer", "minimum": 1, "maximum": config.max_count}}
+        if specs:
+            properties["size"] = {"type": "string", "enum": sorted({s.size for s in specs})}
+            properties["quality"] = {"type": "string", "enum": sorted({s.quality for s in specs})}
         if operation == "edit":
             properties["references"] = {"type": "array", "minItems": 1, "maxItems": config.max_references,
                 "items": {"type": "object", "properties": {"id": {"type": "string"}, "version": {"type": "integer", "minimum": 1}},
                           "required": ["id", "version"], "additionalProperties": False}}
         result.append({"type": "function", "function": {"name": name,
-            "description": "Generate/edit images only when explicitly requested by the user. This charges credits. The tool waits and returns the actual final result and saved resources; use those resources to continue the user's task. Never regenerate an uncertain result. Read the image if visual inspection is needed; saved resources alone do not mean you have seen it. Omit size/quality to use defaults " + json.dumps(dict(zip(("size", "quality"), config.default_for(operation)))) + ". For Gemini size means aspect ratio and quality means resolution. Valid specifications: " + json.dumps([
-                {"size": s.size, "quality": s.quality, "credits_per_image": str(s.credits_per_image)} for s in specs]),
+            "description": "Generate/edit images only when explicitly requested by the user. This charges credits per successful image. The tool waits and returns the actual final result and saved resources; use those resources to continue the user's task. Never regenerate an uncertain result. Read the image if visual inspection is needed; saved resources alone do not mean you have seen it. Omit size/quality to use defaults " + json.dumps(dict(zip(("size", "quality"), config.default_for(operation)))) + ". For Gemini size means aspect ratio and quality means resolution. Valid specifications: " + json.dumps([
+                {"size": s.size, "quality": s.quality} for s in specs]),
             "parameters": {"type": "object", "properties": properties, "required": ["prompt", *(["references"] if operation == "edit" else [])], "additionalProperties": False}}})
     return result
 
@@ -39,7 +41,7 @@ def execute(runtime, name, arguments, *, agent_tool_execution_id=None, check_act
         access = runtime.access.revalidate(db)
         try:
             payload = ImageInput.model_validate({**arguments, "operation": "edit" if name == "edit_image" else "generate"})
-            if "operation" in arguments or not runtime.request_id or agent_tool_execution_id is None:
+            if {"operation", "model_id"} & arguments.keys() or not runtime.request_id or agent_tool_execution_id is None:
                 raise ValueError()
             from ..agent.tool_jobs import validate_owner
             validate_owner(db, agent_tool_execution_id, access, request_id=runtime.request_id)

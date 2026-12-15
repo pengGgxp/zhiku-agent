@@ -7,10 +7,10 @@ from sqlalchemy import select
 
 from ..identity.auth import aware, get_access
 from app.infra.db import get_db
-from app.model_catalog.capabilities import ImageConfig
-from ..models import ImageModelSettings, ImageTask, ModelConnection, SiteModelProvider
+from ..models import ImageModelSettings, ImageTask
 from ..identity.site_auth import site_admin
 from .schemas import CreateInput, ImageInput, Resolution, SettingsInput
+from .selection import candidates, priced_spec
 from .tasks import create, dispatch, owned, read, save_outputs, settle
 
 router = APIRouter(prefix="/image-tasks", tags=["images"])
@@ -97,15 +97,23 @@ def update_settings(payload: SettingsInput, db=Depends(get_db), actor=Depends(si
         row = ImageModelSettings(id=1, version=0)
         db.add(row)
     for operation in ("generate", "edit"):
-        identifier = getattr(payload, f"{operation}_model_id")
+        field = f"{operation}_model_id"
+        identifier = getattr(payload, field)
+        if field not in payload.model_fields_set:
+            continue
+        legacy_field = f"{operation}_legacy_mapping_id"
+        # 保存同一个默认标准模型不能隐式解除待确认的历史价格绑定。
+        if identifier is not None and identifier == getattr(row, field) and getattr(row, legacy_field):
+            continue
         if identifier:
-            model = db.get(SiteModelProvider, identifier)
-            config = ImageConfig.model_validate(model.image_config) if model else None
-            connection = db.get(ModelConnection, model.connection_id) if model else None
-            if (not model or not model.enabled or not config or not getattr(config, operation)
-                    or not connection or not connection.enabled or not connection.encrypted_api_key):
-                raise HTTPException(422, "请选择已启用并配置价格的图片模型")
-        setattr(row, f"{operation}_model_id", identifier)
+            try:
+                quote, config = candidates(db, actor.id, operation, identifier, platform=True)[0]
+                if not priced_spec(quote, *config.default_for(operation)):
+                    raise HTTPException(422)
+            except HTTPException:
+                raise HTTPException(422, "请选择已启用并配置默认规格价格的图片模型") from None
+        setattr(row, legacy_field, None)
+        setattr(row, field, identifier)
     row.version += 1
     from app.operations.site_audit import record
     record(db, actor, "image_models.updated", "image_model_settings", 1,
