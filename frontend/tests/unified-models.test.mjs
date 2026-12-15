@@ -58,6 +58,33 @@ test("统一模型客户端保留版本、金额、确认和供应商变更回�
     prices, cost_prices: {}, sales_multiplier: "1.0001", version: 3 };
   const catalog = "/site/admin/unified-models";
   const detail = `${catalog}/${row.id}`;
+  // 两项默认独立配置，清空必须保留显式 null，不推断成任一映射或别名。
+  const defaultsPath = `${catalog}/search-defaults`;
+  const initialDefaults = { embedding_model_id: null, rerank_model_id: null, version: 1 };
+  queue.push(["GET", defaultsPath, undefined, 200, initialDefaults]);
+  assert.deepEqual(await api.getSearchModelDefaults(), initialDefaults);
+  const rerankId = "0d9b25c9-bdbd-4ccd-b460-ebd3c414f587";
+  const defaultChanges = [
+    { embedding_model_id: row.id, rerank_model_id: null, version: 1 },
+    { embedding_model_id: row.id, rerank_model_id: rerankId, version: 2 },
+    { embedding_model_id: null, rerank_model_id: rerankId, version: 3 },
+    { embedding_model_id: null, rerank_model_id: null, version: 4 },
+  ];
+  for (const change of defaultChanges) {
+    const result = { ...change, version: change.version + 1 };
+    queue.push(["PUT", defaultsPath, change, 200, result]);
+    assert.deepEqual(await api.updateSearchModelDefaults(change), result);
+  }
+  const unchanged = { ...initialDefaults, version: 5 };
+  queue.push(["PUT", defaultsPath, unchanged, 200, unchanged]);
+  assert.deepEqual(await api.updateSearchModelDefaults(unchanged), unchanged);
+  queue.push(["PUT", defaultsPath, defaultChanges[0], 409, { detail: "检索默认模型已更新，请重新加载后保存" }]);
+  await assert.rejects(api.updateSearchModelDefaults(defaultChanges[0]), api.isVersionConflict);
+  queue.push(["PUT", defaultsPath, defaultChanges[0], 422, { detail: "所选模型暂不支持向量化" }]);
+  await assert.rejects(api.updateSearchModelDefaults(defaultChanges[0]),
+    error => error instanceof api.ApiError && error.status === 422 && !api.isVersionConflict(error));
+  queue.push(["GET", defaultsPath, undefined, 403, { detail: "需要管理员权限" }]);
+  await assert.rejects(api.getSearchModelDefaults(), error => error instanceof api.ApiError && error.status === 403);
   const envelope = { items: [row], total: 1, limit: 50, offset: 0 };
   queue.push(["GET", `${catalog}?q=%E6%A0%87%E5%87%86&capability=rerank&limit=50&offset=0`, undefined, 200, envelope]);
   assert.deepEqual(await api.listModels({ q: " 标准 ", capability: "rerank", limit: 50, offset: 0 }), envelope);
@@ -171,6 +198,7 @@ test("统一模型客户端保留版本、金额、确认和供应商变更回�
   const controller = new AbortController();
   controller.abort();
   await assert.rejects(api.listPublicModels(controller.signal), (error) => error.name === "AbortError");
+  await assert.rejects(api.getSearchModelDefaults(controller.signal), (error) => error.name === "AbortError");
   assert.equal(api.isVersionConflict(new api.ApiError(422, "错误", "版本冲突")), false);
   assert.equal(api.isVersionConflict(new api.ApiError(409, "错误", { code: "version_conflict" })), true);
   assert.equal(api.isVersionConflict(new Error("版本冲突")), false);

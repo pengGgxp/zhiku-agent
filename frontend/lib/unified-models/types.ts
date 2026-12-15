@@ -45,6 +45,13 @@ export type CatalogModel = {
 export type ModelList = Page<CatalogModel>;
 export type ModelListQuery = { q?: string; capability?: ModelCapability; limit?: number; offset?: number };
 
+/** 站点检索默认项；使用标准模型 ID，两个 null 分别表示环境向量模型与不重排。 */
+export type SearchModelDefaults = {
+  embedding_model_id: string | null;
+  rerank_model_id: string | null;
+  version: number;
+};
+
 export type ModelWrite = {
   name: string;
   capabilities: ModelCapability[];

@@ -2,7 +2,7 @@ import { ApiError, request } from "../../app/api";
 import type {
   CatalogModel, ConnectionTestResult, ConnectionWrite, MappingTestInput, MappingTestResult, MappingWrite, ModelConnection,
   ModelList, ModelListQuery, ModelMapping, ModelPriceApply, ModelPriceDraft, ModelUsage, ModelWrite, Page,
-  PricePreview, PublicModelList, SupplierSyncApply, SupplierSyncApplyResult, SupplierSyncPreview,
+  PricePreview, PublicModelList, SearchModelDefaults, SupplierSyncApply, SupplierSyncApplyResult, SupplierSyncPreview,
 } from "./types";
 
 export type * from "./types";
@@ -43,6 +43,11 @@ export function listModels(query: ModelListQuery = {}, signal?: AbortSignal) {
 
 export const getModel = (id: string, signal?: AbortSignal) =>
   request<CatalogModel>(pathFor(models, id), { signal });
+export const getSearchModelDefaults = (signal?: AbortSignal) =>
+  request<SearchModelDefaults>(`${models}/search-defaults`, { signal });
+/** 保存两个独立默认项；明确传 null 解除，携带读到的版本以防覆盖并发修改。 */
+export const updateSearchModelDefaults = (body: SearchModelDefaults) =>
+  write<SearchModelDefaults>(`${models}/search-defaults`, "PUT", body);
 export const createModel = (body: ModelWrite) => write<CatalogModel>(models, "POST", body);
 export const updateModel = (id: string, body: ModelWrite & { version: number }) =>
   write<CatalogModel>(pathFor(models, id), "PUT", body);
