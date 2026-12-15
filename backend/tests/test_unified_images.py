@@ -4,7 +4,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import sessionmaker
 
 from app.billing.credits import authorization_hold
@@ -12,8 +12,9 @@ from app.files import cache, workspace
 from app.images import adapters, tasks
 from app.model_catalog import providers
 from app.model_catalog.capabilities import ImageConfig
-from app.models import (BillingSnapshot, CatalogModel, ImageModelSettings, ImageTask, LoginSession,
-                        ModelConnection, SiteModelProvider, UsageEvent, UserCreditAccount)
+from app.models import (BillingSnapshot, CatalogModel, CreditLedgerEntry, ImageModelSettings, ImageTask,
+                        LoginSession, ModelConnection, SiteModelProvider, UsageEvent, User, UserCreditAccount,
+                        UserModelPolicy)
 from test_auth import accounts
 from test_image_adapters import encoded_image
 from test_image_tasks import png
@@ -163,6 +164,53 @@ def test_defaults_and_independent_edit_spec(configured, monkeypatch):
     assert (event.capability, event.units, event.credits) == ("image_edit", 1, Decimal("10.5"))
 
 
+@pytest.mark.parametrize("operation,expected", [("generate", "3.75"), ("edit", "13.125"), ("free", "0")])
+def test_admin_test_quote_matches_admission(configured, monkeypatch, operation, expected):
+    client, db, uid, model = configured
+    if operation == "free":
+        model.prices = {**model.prices, "image_generation": image_rate("0")}
+        operation = "generate"
+    db.add(UserModelPolicy(user_id=uid, available_models=[str(model.id)], billing_multiplier_percent=125))
+    db.add(ImageModelSettings(id=1, version=1, generate_model_id=model.id, edit_model_id=model.id))
+    db.commit()
+    balance = db.get(UserCreditAccount, uid).balance
+    ledger_count = db.scalar(select(func.count()).select_from(CreditLedgerEntry))
+    prompt = {"operation": operation, "prompt": "one image"}
+    if operation == "edit":
+        prompt["references"] = [{"id": str(uuid4()), "version": 1}]
+        monkeypatch.setattr(workspace, "resolve_input", lambda *_: (None, type("FileVersion", (), {"content_type": "image/png"})()))
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("只读报价不能调用供应商或派发任务")
+
+    with monkeypatch.context() as isolated:
+        isolated.setattr(tasks, "dispatch", forbidden)
+        isolated.setattr(adapters, "generate", forbidden)
+        response = client.post("/site/admin/image-models/test-quote", json=prompt)
+        assert response.status_code == 200, response.text
+        assert response.json() == {"model_id": str(model.id), "model_name": model.name, "size": "1024x1024",
+            "quality": "standard", "credits_per_image": expected}
+        assert client.post("/site/admin/image-models/test-quote", json={**prompt, "model_id": str(model.id)}).status_code == 422
+    db.expire_all()
+    assert db.get(UserCreditAccount, uid).balance == balance
+    assert db.scalar(select(func.count()).select_from(CreditLedgerEntry)) == ledger_count
+    for table in (ImageTask, BillingSnapshot, UsageEvent):
+        assert db.scalar(select(func.count()).select_from(table)) == 0
+    submitted = client.post("/image-tasks", json={**prompt, "idempotency_key": str(uuid4())})
+    assert submitted.status_code == 202, submitted.text
+    task = db.get(ImageTask, UUID(submitted.json()["task_id"]))
+    assert task.held_credits == Decimal(expected)
+    assert (task.payload["size"], task.payload["quality"]) == (response.json()["size"], response.json()["quality"])
+
+
+def test_admin_test_quote_requires_admin(configured):
+    client, db, uid, _ = configured
+    user = db.get(User, uid)
+    user.is_site_admin = False
+    db.commit()
+    assert client.post("/site/admin/image-models/test-quote", json={"prompt": "one image"}).status_code == 403
+
+
 def test_migrated_legacy_default_keeps_original_price_without_fallback(configured):
     from pathlib import Path
     from runpy import run_path
@@ -184,6 +232,9 @@ def test_migrated_legacy_default_keeps_original_price_without_fallback(configure
     db.commit()
     saved = client.put("/site/admin/image-models", json={"version": 1, "generate_model_id": str(model.id)})
     assert saved.status_code == 200, saved.text
+    quote = client.post("/site/admin/image-models/test-quote", json={"prompt": "preserved price"})
+    assert quote.status_code == 200, quote.text
+    assert quote.json()["credits_per_image"] == "4.25"
     request = {"prompt": "preserved price", "idempotency_key": str(uuid4())}
     response = client.post("/image-tasks", json=request)
     assert response.status_code == 202, response.text

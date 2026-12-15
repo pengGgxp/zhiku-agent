@@ -24,6 +24,7 @@ def test_image_api_and_worker_contract_is_stable():
         "/image-tasks/{identifier}/cancel": {"post"},
         "/image-tasks/{identifier}/retry-save": {"post"},
         "/site/admin/image-models": {"get", "put"},
+        "/site/admin/image-models/test-quote": {"post"},
         "/site/admin/image-models/tasks": {"get"},
         "/site/admin/image-models/tasks/{identifier}/resolve": {"post"},
     }

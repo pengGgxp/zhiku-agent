@@ -17,7 +17,7 @@ from app.billing.credits import authorization_hold, ensure_account, release_hold
 from app.infra.db import SessionLocal
 from app.model_catalog.routing import execute_with_fallback
 from ..models import BillingSnapshot, ImageTask, UsageEvent
-from .selection import CAPABILITIES, candidates, current_connection, priced_spec, supports, transport_snapshot
+from .selection import CAPABILITIES, current_connection, request_candidates, transport_snapshot
 
 TERMINAL = {"completed", "partial", "failed", "cancelled", "uncertain", "save_failed"}
 logger = logging.getLogger("app.image_tasks")
@@ -118,15 +118,7 @@ def create(db, access, payload, key, *, agent_tool_execution_id=None):
         if existing.status == "queued" and existing.agent_tool_execution_id is None:
             dispatch(existing.id)
         return read(existing)
-    options = candidates(db, access.user_id, payload.operation, payload.model_id)
-    default_size, default_quality = options[0][1].default_for(payload.operation)
-    size, quality = payload.size or default_size, payload.quality or default_quality
-    options = [(quote, config) for quote, config in options
-               if supports(config, payload.operation, size, quality)
-               and priced_spec(quote, size, quality)
-               and payload.count <= config.max_count and len(payload.references) <= config.max_references]
-    if not options:
-        raise HTTPException(422, "当前图片规格、张数或参考图数量不可用")
+    size, quality, options = request_candidates(db, access.user_id, payload)
     primary, _ = options[0]
     from app.files.quotas import check_capacity
     from app.files.workspace import resolve_input

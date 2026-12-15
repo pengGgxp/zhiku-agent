@@ -48,7 +48,21 @@ def supports(config, operation, size, quality):
 def priced_spec(quote, size, quality):
     price = quote.sale_quote
     return (any(spec["key"] == f"{size}:{quality}" for spec in price.get("specs", []))
-            if price.get("unit") == "spec" else price.get("credits_per_unit") is not None)
+             if price.get("unit") == "spec" else price.get("credits_per_unit") is not None)
+
+
+def request_candidates(db, account_id, payload):
+    """按实际请求确定首选规格及可按同一报价执行的线路。"""
+    options = candidates(db, account_id, payload.operation, payload.model_id)
+    default_size, default_quality = options[0][1].default_for(payload.operation)
+    size, quality = payload.size or default_size, payload.quality or default_quality
+    options = [(quote, config) for quote, config in options
+               if supports(config, payload.operation, size, quality)
+               and priced_spec(quote, size, quality)
+               and payload.count <= config.max_count and len(payload.references) <= config.max_references]
+    if not options:
+        raise HTTPException(422, "当前图片规格、张数或参考图数量不可用")
+    return size, quality, options
 
 
 def transport_snapshot(quote, config):

@@ -10,7 +10,7 @@ from app.infra.db import get_db
 from ..models import ImageModelSettings, ImageTask
 from ..identity.site_auth import site_admin
 from .schemas import CreateInput, ImageInput, Resolution, SettingsInput
-from .selection import candidates, priced_spec
+from .selection import CAPABILITIES, candidates, priced_spec, request_candidates
 from .tasks import create, dispatch, owned, read, save_outputs, settle
 
 router = APIRouter(prefix="/image-tasks", tags=["images"])
@@ -120,6 +120,25 @@ def update_settings(payload: SettingsInput, db=Depends(get_db), actor=Depends(si
         details={"fields": ["generate_model_id", "edit_model_id"]})
     db.commit()
     return settings(db, actor)
+
+
+@admin_router.post("/test-quote")
+def test_quote(payload: ImageInput, db=Depends(get_db), actor=Depends(site_admin)):
+    """预览当前管理员实际提交默认模型测试时的冻结金额，不受理任务。"""
+    from app.billing.amounts import amount, decimal_string, exact_charge
+    from app.billing.catalog_prices import resolve_model_quote
+    from app.billing.workspace import context_for_workspace, multiplier
+
+    if payload.model_id is not None or payload.count != 1 or payload.size is not None or payload.quality is not None:
+        raise HTTPException(422, "请选择默认模型和规格测试一张图片")
+    size, quality, options = request_candidates(db, actor.id, payload)
+    primary = options[0][0]
+    context = context_for_workspace(db, actor.id)
+    price = resolve_model_quote(db, actor.id, primary.model_id, CAPABILITIES[payload.operation], context=context,
+                                mapping_id=primary.mapping_id, spec_key=f"{size}:{quality}")
+    credits = amount(exact_charge(1, price) * multiplier(context))
+    return {"model_id": str(primary.model_id), "model_name": primary.model_name,
+            "size": size, "quality": quality, "credits_per_image": decimal_string(credits)}
 
 
 @admin_router.get("/tasks")
