@@ -218,12 +218,13 @@ function ModelBaseSection({ catalog, model, select, busy, setBusy, notice, repla
   return <section className="pricing-section" aria-labelledby="pricing-base-heading">
     <div className="pricing-section-heading">
       <div>
-        <h2 id="pricing-base-heading">模型基准价</h2>
-        <p>输入、输出各维护一份基准积分，新增供应商时直接共用，无需重新录入。保存后作用于该模型的全部供应商映射。</p>
+        <h2 id="pricing-base-heading">供应商映射成本倍率</h2>
+        <p>用户售价与基准价在标准模型入口维护；这里只核算各供应商映射的内部成本倍率，供毛利账单使用。</p>
       </div>
+      <Link className="secondary" href="/admin/unified-models">前往标准模型定价</Link>
     </div>
     {catalog.models.length === 0
-      ? <p className="pricing-empty">暂无模型。请先在<Link href="/admin/models">模型管理</Link>添加供应商与模型。</p>
+      ? <p className="pricing-empty">暂无模型。请先在<Link href="/admin/unified-models">标准模型</Link>创建模型。</p>
       : <div className="pricing-model-layout">
         <div className="pricing-model-list" role="listbox" aria-label="选择模型">
           {catalog.models.map((item) => <button key={item.id} type="button" role="option"

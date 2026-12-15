@@ -173,7 +173,10 @@ export function UnifiedModelEditor({ id }: { id: string }) {
   return <>
     <Link href="/admin/unified-models" className="admin-back"><ArrowLeft size={15} />标准模型</Link>
     <AdminHeading title={isNew ? "新增标准模型" : resource.data?.name ?? "标准模型"}>
-      {!isNew && <Link className="secondary" href={`/admin/unified-models/${id}/pricing`}>前往定价</Link>}
+      {!isNew && <>
+        <Link className="secondary" href={`/admin/unified-models/${id}/pricing`}>前往定价</Link>
+        <Link className="secondary" href={`/admin/unified-models/${id}/usage`}>用量与毛利</Link>
+      </>}
     </AdminHeading>
 
     {notice && <p className="billing-notice" role="status"><Check size={16} />{notice}</p>}
