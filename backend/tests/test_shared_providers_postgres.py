@@ -45,7 +45,7 @@ def test_parallel_selection_has_one_association_and_no_price_copies(auth_postgre
         assert not db.scalars(select(UsagePolicy).where(UsagePolicy.account_id == workspace_id)).all()
         from app.billing.model_usage import price_snapshot
         binding = db.scalar(select(LLMProviderConfig).where(LLMProviderConfig.account_id == workspace_id))
-        assert price_snapshot(db, workspace_id, binding.id)["llm_input_tokens"]["credits_per_unit"] == 99
+        assert price_snapshot(db, workspace_id, binding.id)["llm_input_tokens"]["credits_per_unit"] == "99"
 
 
 def test_request_and_administrator_use_same_configuration_lock_order(auth_postgres):
