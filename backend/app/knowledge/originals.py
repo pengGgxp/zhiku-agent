@@ -96,6 +96,7 @@ def resolve_citation(db, access, citation, chunk_id):
 
 
 def change_original_availability(db, access, document_id, request, *, deleted):
+    from .ingestion.embedding_space import active_vector
     from .ingestion.jobs import dispatch_retried_job, latest_document_job, stop_ingestion_job
     from .schemas import document_read
 
@@ -119,7 +120,7 @@ def change_original_availability(db, access, document_id, request, *, deleted):
             document = db.get(Document, document_id, with_for_update=True, populate_existing=True)
             library = access.library(db, document.knowledge_base_id, write=True)
             previous = latest_document_job(db, document, prefer_ready=not deleted and all(
-                chunk.embedding_status == EmbeddingStatus.READY and chunk.embedding is not None
+                chunk.embedding_status == EmbeddingStatus.READY and active_vector(chunk, document) is not None
                 for chunk in document.chunks) and bool(document.chunks))
             document.object_key = target
             if deleted:
@@ -135,7 +136,7 @@ def change_original_availability(db, access, document_id, request, *, deleted):
             else:
                 failure = document_failures.safe_job_failure(previous, document) if previous else None
                 ready = bool(document.chunks) and all(
-                    chunk.embedding_status == EmbeddingStatus.READY and chunk.embedding is not None
+                    chunk.embedding_status == EmbeddingStatus.READY and active_vector(chunk, document) is not None
                     for chunk in document.chunks)
                 if failure and failure["code"] == "needs_reconciliation":
                     document.status, document.error_detail = DocumentStatus.FAILED, failure["message"]
@@ -149,6 +150,8 @@ def change_original_availability(db, access, document_id, request, *, deleted):
                         queued_job = IngestionJob(document_id=document.id, original_hash=document.content_hash,
                             original_revision=document.original_revision,
                             phase="indexing" if document.parsed_text and document.chunks else "parsing",
+                            embedding_target=previous.embedding_target if previous else None,
+                            embedding_rebuild=bool(previous and previous.embedding_rebuild),
                             metering_id=(previous.metering_id or previous.id) if previous else None,
                             submission_pending=True)
                         db.add(queued_job)

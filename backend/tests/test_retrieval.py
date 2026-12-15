@@ -1,4 +1,5 @@
 import hashlib
+import os
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -25,13 +26,17 @@ from auth_helpers import authenticate
 
 @pytest.fixture
 def retrieval_client(monkeypatch):
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(engine)
-    session = Session(engine)
+    postgres_url = os.environ.get("RETRIEVAL_TEST_DATABASE_URL")
+    if postgres_url:
+        # 仅连接显式传入、已经迁移的隔离数据库；每个用例回滚。
+        engine = create_engine(postgres_url)
+        connection = engine.connect()
+        transaction = connection.begin()
+        session = Session(connection, join_transaction_mode="create_savepoint")
+    else:
+        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(engine)
+        session = Session(engine)
     monkeypatch.setattr(
         "app.knowledge.retrieval.OpenAICompatibleEmbeddingProvider",
         lambda: SimpleNamespace(
@@ -52,6 +57,9 @@ def retrieval_client(monkeypatch):
         client.close()
         main.app.dependency_overrides.pop(main.get_db, None)
         session.close()
+        if postgres_url:
+            transaction.rollback()
+            connection.close()
         engine.dispose()
 
 
@@ -248,7 +256,9 @@ def test_legacy_search_response_stays_a_list(retrieval_client):
 def test_vector_failure_is_visible_as_bm25_fallback(retrieval_client, monkeypatch):
     client, session = retrieval_client
     library = add_library(session)
-    add_document(session, library, "needle")
+    document = add_document(session, library, "needle")
+    document.chunks[0].embedding = [1.0] + [0.0] * 1023
+    session.commit()
 
     def fail_embedding(_texts):
         raise EmbeddingProviderError("upstream unavailable")

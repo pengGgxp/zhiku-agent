@@ -1,0 +1,257 @@
+from decimal import Decimal
+from uuid import UUID
+
+import httpx
+import pytest
+from sqlalchemy import select
+
+from app.billing.credits import ensure_account
+from app.knowledge import retrieval
+from app.knowledge.ingestion import pipeline
+from app.knowledge.ingestion.embedding import EmbeddingProviderError, OpenAICompatibleEmbeddingProvider
+from app.knowledge.ingestion.embedding_space import endpoint_digest, space_key
+from app.infra.config import Settings
+from app.models import (BillingSnapshot, CatalogModel, DocumentStatus, IngestionJob, JobState,
+                        ModelConnection, SiteModelProvider, UsageEvent)
+from test_retrieval import add_document, add_library, retrieval_client  # noqa: F401
+
+
+def configure(db, monkeypatch, capability, suffix="main", *, unit=None, dimension=3):
+    from app.model_catalog import providers
+
+    monkeypatch.setattr(providers, "_decrypt_api_key", lambda value: value)
+    unit = unit or ("tokens" if capability == "embedding" else "requests")
+    model = CatalogModel(name=f"{capability}-{suffix}", capabilities=[capability],
+                         prices={capability: {"unit": unit, "unit_size": 1,
+                                              "credits_per_unit": "0" if unit == "free" else "0.1", "enabled": True}})
+    connection = ModelConnection(name=suffix, base_url=f"https://{suffix}.invalid/v1", encrypted_api_key="test",
+        api_protocol="openai_embeddings" if capability == "embedding" else "openai_rerank")
+    db.add_all([model, connection])
+    db.flush()
+    mapping = SiteModelProvider(connection_id=connection.id, model_id=model.id, name=suffix,
+        key=f"{capability}-{suffix}", model=f"upstream-{suffix}", enabled=True, supports_chat=False,
+        capabilities=[capability], embedding_dimension=dimension, embedding_revision="v1")
+    db.add(mapping)
+    db.commit()
+    return model, mapping
+
+
+def index_doc(db, library, mapping, text):
+    document = add_document(db, library, text)
+    connection = db.get(ModelConnection, mapping.connection_id)
+    descriptor = {"type": "managed", "model_id": str(mapping.model_id), "mapping_id": str(mapping.id),
+                  "connection_id": str(connection.id), "upstream_model": mapping.model,
+                  "protocol": connection.api_protocol, "dimension": mapping.embedding_dimension,
+                  "revision": mapping.embedding_revision, "endpoint_digest": endpoint_digest(connection.base_url)}
+    document.embedding_space = descriptor
+    document.embedding_space_key = space_key(descriptor)
+    document.chunks[0].catalog_embedding = [1] + [0] * (mapping.embedding_dimension - 1)
+    db.commit()
+    return document
+
+
+def with_provider(monkeypatch):
+    for module in (pipeline, retrieval):
+        monkeypatch.setattr(module, "OpenAICompatibleEmbeddingProvider", OpenAICompatibleEmbeddingProvider)
+
+
+def test_managed_spaces_are_scoped_and_deduplicated_without_cross_space_distances(retrieval_client, monkeypatch):
+    client, db = retrieval_client
+    with_provider(monkeypatch)
+    library = add_library(db)
+    other = add_library(db)
+    model, mapping = configure(db, monkeypatch, "embedding", "one")
+    _, outside_mapping = configure(db, monkeypatch, "embedding", "outside")
+    first = index_doc(db, library, mapping, "first semantic match")
+    second = index_doc(db, library, mapping, "second semantic match")
+    incompatible = index_doc(db, library, mapping, "old revision semantic match")
+    changed = {**incompatible.embedding_space, "revision": "obsolete"}
+    incompatible.embedding_space = changed
+    incompatible.embedding_space_key = space_key(changed)
+    # 同维但其它知识库、删除状态及历史版本的模型不应调用供应商。
+    outside = index_doc(db, other, outside_mapping, "outside candidate")
+    deleted = index_doc(db, library, outside_mapping, "deleted candidate")
+    deleted.status = DocumentStatus.DELETED
+    historical = index_doc(db, library, outside_mapping, "historical candidate")
+    historical.is_active = False
+    db.commit()
+    requests = []
+
+    def fake_post(url, **kwargs):
+        requests.append((url, kwargs["json"]))
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1, 0, 0]}],
+                                         "usage": {"prompt_tokens": 7}})
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    response = client.post(f"/knowledge-bases/{library.id}/retrieval", json={"query": "unrelated",
+        "document_ids": [str(row.id) for row in (first, second, incompatible, outside, deleted, historical)]})
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert {row["chunk"]["document_id"] for row in payload["results"]} == {str(first.id), str(second.id)}
+    assert requests == [("https://one.invalid/v1/embeddings", {"model": "upstream-one", "input": ["unrelated"]})]
+    events = db.scalars(select(UsageEvent)).all()
+    assert [(row.capability, row.units, row.credits) for row in events] == [("embedding", 7, Decimal("0.7"))]
+    assert events[0].request_id == UUID(payload["trace"]["id"])
+    assert {entry["status"] for entry in payload["trace"]["search_models"]["embedding"]} == {"complete", "unavailable"}
+
+
+@pytest.mark.parametrize("mode", ["success", "invalid", "missing_usage", "free", "insufficient"])
+def test_rerank_runs_after_scope_cap_and_preserves_fallback(retrieval_client, monkeypatch, mode):
+    client, db = retrieval_client
+    library = add_library(db)
+    other = add_library(db)
+    for index in range(42):
+        add_document(db, library, f"needle sample {index}")
+    add_document(db, other, "needle OUTSIDE")
+    add_document(db, library, "needle DELETED", status=DocumentStatus.DELETED)
+    historical = add_document(db, library, "needle HISTORY")
+    historical.is_active = False
+    db.commit()
+    baseline = client.post(f"/knowledge-bases/{library.id}/retrieval", json={"query": "needle"}).json()
+    configure(db, monkeypatch, "rerank", "ranker", unit={"missing_usage": "tokens", "free": "free"}.get(mode))
+    if mode == "insufficient":
+        account = ensure_account(db, library.account_id)
+        account.balance = Decimal(0)
+        db.commit()
+    requests = []
+
+    def fake_post(url, json, **kwargs):
+        requests.append(url)
+        assert len(json["documents"]) == json["top_n"] == 40
+        assert all(marker not in " ".join(json["documents"]) for marker in ("OUTSIDE", "DELETED", "HISTORY"))
+        return httpx.Response(200, json={"results": [{"index": 99 if mode == "invalid" else 39,
+                                                     "relevance_score": 0.95}]})
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    response = client.post(f"/knowledge-bases/{library.id}/retrieval", json={"query": "needle"})
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert requests == ([] if mode == "insufficient" else ["https://ranker.invalid/v1/rerank"])
+    if mode in {"invalid", "insufficient"}:
+        assert [row["chunk"]["id"] for row in payload["results"]] == [row["chunk"]["id"] for row in baseline["results"]]
+        assert payload["trace"]["search_models"]["rerank"]["status"] == "unavailable"
+    else:
+        assert payload["trace"]["results"][0]["fused_rank"] == 40
+        assert payload["trace"]["results"][0]["rerank_score"] == 0.95
+        assert payload["results"][0]["score"] >= payload["results"][1]["score"]
+    events = db.scalars(select(UsageEvent)).all()
+    if mode in {"success", "free"}:
+        assert [(row.capability, row.units, row.credits) for row in events] == [
+            ("rerank", 1, Decimal(0) if mode == "free" else Decimal("0.1"))]
+    else:
+        assert events == []
+    if mode == "missing_usage":
+        snapshot = db.scalar(select(BillingSnapshot).where(BillingSnapshot.event_key == "rerank"))
+        assert snapshot.status == "usage_missing"
+
+
+def test_explicit_rebuild_preserves_legacy_until_atomic_success(retrieval_client, monkeypatch):
+    client, db = retrieval_client
+    with_provider(monkeypatch)
+    library = add_library(db)
+    document = add_document(db, library, "needle keep citation location")
+    chunk = document.chunks[0]
+    chunk.embedding = [1] + [0] * 1023
+    db.commit()
+    document_id, chunk_id = document.id, chunk.id
+    configure(db, monkeypatch, "embedding", "rebuild", unit="requests")
+    monkeypatch.setattr("app.knowledge.routes.embed_document.delay", lambda *_: None)
+    response = client.post(f"/documents/{document_id}/reindex")
+    assert response.status_code == 202, response.text
+    job_id = UUID(response.json()["id"])
+    assert client.post(f"/documents/{document_id}/reindex").status_code == 409
+    assert db.get(IngestionJob, job_id).embedding_rebuild
+
+    def refuse(url, **kwargs):
+        assert db.get(type(document), document_id).status == DocumentStatus.READY
+        assert db.get(type(chunk), chunk_id).embedding[0] == 1
+        return httpx.Response(400)
+
+    monkeypatch.setattr(httpx, "post", refuse)
+    with pytest.raises(EmbeddingProviderError):
+        pipeline._embed_document(db, document_id, job_id)
+    assert db.get(type(document), document_id).embedding_space_key is None
+    assert db.get(IngestionJob, job_id).state == JobState.FAILED
+    assert db.get(type(chunk), chunk_id).embedding[0] == 1
+    monkeypatch.setattr("app.knowledge.ingestion.jobs.dispatch_retried_job", lambda *_: None)
+    retry = client.post(f"/jobs/{job_id}/retry")
+    assert retry.status_code == 202, retry.text
+    assert retry.json()["phase"] == "indexing"
+    retry_id = UUID(retry.json()["id"])
+
+    def finish(url, **kwargs):
+        assert db.get(type(document), document_id).status == DocumentStatus.READY
+        assert db.get(type(chunk), chunk_id).embedding[0] == 1
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [0.1, 0.2, 0.3]}]})
+
+    monkeypatch.setattr(httpx, "post", finish)
+    pipeline._embed_document(db, document_id, retry_id)
+    pipeline._embed_document(db, document_id, retry_id)
+    doc = db.get(type(document), document_id)
+    indexed = db.get(type(chunk), chunk_id)
+    assert doc.status == DocumentStatus.READY and doc.embedding_space["type"] == "managed"
+    assert indexed.embedding[0] == 1 and indexed.catalog_embedding.tolist() == pytest.approx([0.1, 0.2, 0.3])
+    assert indexed.pending_embedding is None and doc.pending_embedding_space is None
+    assert (indexed.char_start, indexed.char_end, indexed.text) == (0, len("needle keep citation location"),
+                                                                     "needle keep citation location")
+    assert [(row.capability, row.units, row.credits) for row in db.scalars(select(UsageEvent))] == [
+        ("embedding", 1, Decimal("0.1"))]
+
+
+def test_legacy_and_multiple_managed_spaces_use_independent_requests(retrieval_client, monkeypatch):
+    client, db = retrieval_client
+    library = add_library(db)
+    _, first_mapping = configure(db, monkeypatch, "embedding", "space-one", unit="requests")
+    _, second_mapping = configure(db, monkeypatch, "embedding", "space-two", unit="requests", dimension=4)
+    first = index_doc(db, library, first_mapping, "managed one")
+    second = index_doc(db, library, second_mapping, "managed two")
+    legacy = add_document(db, library, "legacy source")
+    legacy.chunks[0].embedding = [1] + [0] * 1023
+    db.commit()
+    settings = Settings(embedding_model="legacy", embedding_base_url="https://legacy.invalid/v1",
+                        embedding_api_key="test")
+    monkeypatch.setattr(retrieval, "OpenAICompatibleEmbeddingProvider",
+        lambda quote=None: OpenAICompatibleEmbeddingProvider(settings, quote=quote))
+    requests = []
+
+    def fake_post(url, **kwargs):
+        requests.append(url)
+        dim = 1024 if "legacy" in url else 3 if "one" in url else 4
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1] + [0] * (dim - 1)}]})
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    response = client.post(f"/knowledge-bases/{library.id}/retrieval", json={"query": "semantic"})
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert {row["chunk"]["document_id"] for row in payload["results"]} == {str(first.id), str(second.id), str(legacy.id)}
+    assert sorted(requests) == [f"https://{name}.invalid/v1/embeddings" for name in ("legacy", "space-one", "space-two")]
+    events = db.scalars(select(UsageEvent)).all()
+    assert len(events) == 2 and len({row.idempotency_key for row in events}) == 2
+    assert all(row.units == 1 and row.request_id == UUID(payload["trace"]["id"]) for row in events)
+
+
+def test_rebuild_switches_between_managed_dimensions(retrieval_client, monkeypatch):
+    client, db = retrieval_client
+    with_provider(monkeypatch)
+    library = add_library(db)
+    _, mapping = configure(db, monkeypatch, "embedding", "change-dimension", unit="free")
+    document = index_doc(db, library, mapping, "stable original content")
+    document_id = document.id
+    original_key = document.embedding_space_key
+    mapping.embedding_dimension, mapping.embedding_revision = 4, "v2"
+    db.commit()
+    monkeypatch.setattr("app.knowledge.routes.embed_document.delay", lambda *_: None)
+    response = client.post(f"/documents/{document_id}/reindex")
+    assert response.status_code == 202, response.text
+
+    def fake_post(url, **kwargs):
+        assert db.get(type(document), document_id).embedding_space_key == original_key
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1, 0, 0, 0]}]})
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    pipeline._embed_document(db, document_id, UUID(response.json()["id"]))
+    document = db.get(type(document), document_id)
+    assert document.embedding_space_key != original_key
+    assert document.embedding_space["dimension"] == 4
+    assert len(document.chunks[0].catalog_embedding) == 4
+    assert db.scalar(select(UsageEvent)).credits == 0

@@ -186,6 +186,9 @@ class TraceResultRead(BaseModel):
     vector_distance: float | None = None
     version_group_id: UUID | None = None
     version_number: int | None = None
+    fused_rank: int | None = None
+    fused_score: float | None = None
+    rerank_score: float | None = None
 
 
 class QueryTraceRead(BaseModel):
@@ -198,6 +201,7 @@ class QueryTraceRead(BaseModel):
     embedding_provider: str | None
     embedding_model: str | None
     embedding_dimension: int | None
+    search_models: dict | None = None
     result_count: int
     results: list[TraceResultRead]
     created_at: datetime

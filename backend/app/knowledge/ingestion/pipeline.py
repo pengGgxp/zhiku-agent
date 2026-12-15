@@ -5,6 +5,7 @@ from datetime import timedelta
 from uuid import UUID
 
 from sqlalchemy import select
+from sqlalchemy.orm.attributes import flag_modified
 
 from ...identity.auth import aware, now
 from app.infra.config import get_settings
@@ -22,6 +23,7 @@ from .docmind import (
     MAX_SUBMISSION_BYTES, pdf_part, submission_ranges,
 )
 from .embedding import EmbeddingConfigurationError, EmbeddingProviderError, INGESTION_RETRY, OpenAICompatibleEmbeddingProvider
+from .embedding_space import active_vector, clear_staging, legacy_space, managed_route, space_key, spaces_equal
 from .jobs import job_matches_original
 from .parsed_document import ParsedDocument, assemble_pages, parsed_chunks
 from .parsers import parse_document, parse_local_pdf, pdf_pages
@@ -320,6 +322,7 @@ def _process_document(task, session, job_id, prepared_content):
         check_parsing(session, document, job, lock=True)
         document.parsed_text = parsed.text
         document.parser_name = parsed.parser_name
+        document.embedding_space = document.embedding_space_key = document.pending_embedding_space = None
         document.chunks.clear()
         document.chunks.extend(
             Chunk(
@@ -459,6 +462,12 @@ def _embed_document(session, document_id, job_id):
     metering_id = None
     chunks = []
     pending = []
+    provider = None
+    descriptor = None
+    staging = False
+    preserving = False
+    managed = False
+    batch_snapshot = None
     with session:
         def target(*, lock=False):
             # Keep the same lock order as cancel, retry and delete.
@@ -467,7 +476,8 @@ def _embed_document(session, document_id, job_id):
             return document, job
 
         def active(document, job):
-            return (document is not None and document.status == DocumentStatus.PROCESSING
+            return (document is not None and (document.status == DocumentStatus.PROCESSING
+                        or job is not None and job.embedding_rebuild and document.status == DocumentStatus.READY)
                     and job is not None and job.state == JobState.RUNNING and matches_original(document, job))
 
         def require_active(*, lock=False):
@@ -486,21 +496,40 @@ def _embed_document(session, document_id, job_id):
             session.commit()
 
         def set_batch_submitting(value):
+            nonlocal batch_snapshot
             _, job = require_active(lock=True)
+            if managed and value and batch_snapshot is None:
+                from ..search_usage import reserve_call
+                first = next(chunk.ordinal for chunk in pending if chunk.pending_embedding is None)
+                batch_snapshot = reserve_call(session, account_id, None, metering_id, "embedding",
+                    f"embedding:{first}", mapping_id=UUID(descriptor["mapping_id"]),
+                    model_id=UUID(descriptor["model_id"]), attempt_id=job_id)
             job.embedding_submitting = value
             session.commit()
 
         def persist_batch(offset, vectors):
+            nonlocal batch_snapshot
             _, job = require_active(lock=True)
             batch = pending[offset:offset + len(vectors)]
             if len(batch) != len(vectors):
                 raise ValueError("Embedding provider returned an unexpected number of vectors")
             for chunk, vector in zip(batch, vectors, strict=True):
-                chunk.embedding = vector
-                chunk.embedding_status = EmbeddingStatus.READY
-                chunk.embedding_error = None
+                if staging:
+                    chunk.pending_embedding = vector
+                else:
+                    chunk.embedding = vector
+                if not preserving:
+                    chunk.embedding_status = EmbeddingStatus.READY
+                    chunk.embedding_error = None
+            if managed:
+                from ..search_usage import settle_measured
+
+                settle_measured(session, account_id, None, metering_id, "embedding", batch_snapshot,
+                    provider.last_input_tokens, f"embedding:{batch[0].ordinal}",
+                    metadata={"document_id": str(document_id), "embedding_space_key": space_key(descriptor)})
             job.embedding_submitting = False
             session.commit()
+            batch_snapshot = None
 
         def mark_ready(document, job):
             document.status = DocumentStatus.READY
@@ -532,12 +561,7 @@ def _embed_document(session, document_id, job_id):
             ).limit(1))
             if other_running_job:
                 return
-            for chunk in chunks:
-                if chunk.embedding_status == EmbeddingStatus.RUNNING:
-                    chunk.embedding_status = EmbeddingStatus.FAILED
-                    chunk.embedding_error = "上一次索引任务未完成，请重试"
-            pending = [chunk for chunk in chunks
-                       if chunk.embedding_status != EmbeddingStatus.READY or chunk.embedding is None]
+            preserving = job.embedding_rebuild and document.status == DocumentStatus.READY
             if not chunks:
                 job.state = JobState.RUNNING
                 job.phase = "indexing"
@@ -545,16 +569,13 @@ def _embed_document(session, document_id, job_id):
                 session.commit()
                 claimed = True
                 raise ValueError("The document has no chunks to embed")
-            texts = [chunk.text for chunk in pending]
-            for chunk in pending:
-                chunk.embedding_status = EmbeddingStatus.RUNNING
-                chunk.embedding_error = None
             job.state, job.error_detail, job.retry_progress = JobState.RUNNING, None, None
             job.phase = "indexing"
             job.failure = None
             job.retry_after = None
             job.submission_pending = False
-            document.status, document.error_detail = DocumentStatus.PROCESSING, None
+            if not preserving:
+                document.status, document.error_detail = DocumentStatus.PROCESSING, None
             account_id = document.knowledge_base.account_id
             if job.metering_id is None:
                 job.metering_id = job.id
@@ -562,14 +583,43 @@ def _embed_document(session, document_id, job_id):
             session.commit()
             claimed = True
 
-            require_active(lock=True)
-            pricing_context = document_snapshot(session, account_id, metering_id, "embedding_tokens", "embedding")
-            authorization_hold(session, account_id, None, job_id, authorization_hold_amount())
+            document, job = require_active(lock=True)
+            target_space = job.embedding_target or document.pending_embedding_space
+            # 改版前未完成的初次入库，若已经落了旧向量，则只能沿用旧路径。
+            partial_legacy = (not job.embedding_rebuild and not target_space
+                              and any(chunk.embedding is not None for chunk in chunks))
+            if not partial_legacy and (not target_space or target_space.get("type") == "managed"):
+                quote, descriptor = managed_route(session, account_id, target_space)
+                if target_space and not quote:
+                    raise EmbeddingConfigurationError("已绑定的 Embedding 映射不可用")
+                if quote:
+                    provider = OpenAICompatibleEmbeddingProvider(quote=quote)
+                    managed = True
+            if provider is None:
+                provider = OpenAICompatibleEmbeddingProvider()
+                # 历史部分索引的身份未知，不能将剩余请求的身份反写给老向量。
+                if not partial_legacy and getattr(provider, "status", None):
+                    descriptor = legacy_space(provider)
+                if target_space and not spaces_equal(target_space, descriptor):
+                    raise EmbeddingConfigurationError("旧 Embedding 环境已变化，需重新索引")
+            staging = managed or job.embedding_rebuild
+            if descriptor:
+                job.embedding_target = descriptor
+                document.pending_embedding_space = descriptor
+            pending = [chunk for chunk in chunks
+                if (chunk.pending_embedding is None if staging else
+                    chunk.embedding_status != EmbeddingStatus.READY or chunk.embedding is None)]
+            if not preserving:
+                for chunk in pending:
+                    chunk.embedding_status, chunk.embedding_error = EmbeddingStatus.RUNNING, None
+            if not managed:
+                pricing_context = document_snapshot(session, account_id, metering_id, "embedding_tokens", "embedding")
+                authorization_hold(session, account_id, None, job_id, authorization_hold_amount())
             session.commit()
             if pending:
                 with retry_scope(check_active=check_active):
-                    vectors = OpenAICompatibleEmbeddingProvider().embed_texts(
-                        texts, retry_policy=INGESTION_RETRY, retry_progress=retry_progress,
+                    vectors = provider.embed_texts(
+                        [chunk.text for chunk in pending], retry_policy=INGESTION_RETRY, retry_progress=retry_progress,
                         batch_start=lambda: set_batch_submitting(True),
                         batch_rejected=lambda: set_batch_submitting(False),
                         batch_success=persist_batch)
@@ -579,14 +629,31 @@ def _embed_document(session, document_id, job_id):
                 raise ValueError("Embedding provider returned an unexpected number of vectors")
 
             document, job = require_active(lock=True)
-            if any(chunk.embedding is None or chunk.embedding_status != EmbeddingStatus.READY
+            if staging and any(chunk.pending_embedding is None for chunk in chunks):
+                raise ValueError("Embedding results are incomplete")
+            if staging:
+                for chunk in chunks:
+                    if managed:
+                        chunk.catalog_embedding = chunk.pending_embedding
+                        # 可变维度列的旧值与新值长度可能不同；不让 ORM 对 NumPy 向量逐项拷比。
+                        flag_modified(chunk, "catalog_embedding")
+                    else:
+                        chunk.embedding = chunk.pending_embedding
+                        flag_modified(chunk, "embedding")
+                    chunk.embedding_status, chunk.embedding_error = EmbeddingStatus.READY, None
+            if descriptor:
+                document.embedding_space = descriptor
+                document.embedding_space_key = space_key(descriptor)
+            clear_staging(document)
+            if any(active_vector(chunk, document) is None or chunk.embedding_status != EmbeddingStatus.READY
                    for chunk in chunks):
                 raise ValueError("Embedding results are incomplete")
-            settle_usage(session, account_id, None, metering_id, "embedding_tokens",
-                         sum(max(chunk.token_count, 0) for chunk in chunks),
-                         event_key="embedding", metadata={"document_id": str(document_id)},
-                         pricing_context=pricing_context)
-            reconcile_hold(session, account_id, None, job_id, 0, authorization_hold_amount())
+            if not managed:
+                settle_usage(session, account_id, None, metering_id, "embedding_tokens",
+                             sum(max(chunk.token_count, 0) for chunk in chunks),
+                             event_key="embedding", metadata={"document_id": str(document_id)},
+                             pricing_context=pricing_context)
+                reconcile_hold(session, account_id, None, job_id, 0, authorization_hold_amount())
             mark_ready(document, job)
             session.commit()
         except Exception as exc:
@@ -594,8 +661,15 @@ def _embed_document(session, document_id, job_id):
             if not claimed:
                 raise
             document, job = target(lock=True)
+            if managed and batch_snapshot is not None:
+                from ..search_usage import abort_call
+                abort_call(session, account_id, batch_snapshot,
+                           uncertain=bool(job and job.embedding_submitting))
             if not active(document, job):
-                session.rollback()
+                if managed and batch_snapshot is not None:
+                    session.commit()
+                else:
+                    session.rollback()
                 if isinstance(exc, EmbeddingCancelled):
                     return
                 raise
@@ -644,9 +718,10 @@ def _embed_document(session, document_id, job_id):
             for chunk in session.scalars(select(Chunk).where(Chunk.document_id == document_id)):
                 if chunk.embedding_status == EmbeddingStatus.RUNNING:
                     chunk.embedding_status, chunk.embedding_error = EmbeddingStatus.FAILED, message
-            document.status, document.error_detail = DocumentStatus.FAILED, message
-            if document.knowledge_base.status != KnowledgeBaseStatus.ARCHIVED:
-                document.knowledge_base.status = KnowledgeBaseStatus.ERROR
+            if not preserving:
+                document.status, document.error_detail = DocumentStatus.FAILED, message
+                if document.knowledge_base.status != KnowledgeBaseStatus.ARCHIVED:
+                    document.knowledge_base.status = KnowledgeBaseStatus.ERROR
             job.state, job.failure = JobState.FAILED, failure_detail
             job.error_detail, job.retry_progress = message, None
             job.retry_after = None
