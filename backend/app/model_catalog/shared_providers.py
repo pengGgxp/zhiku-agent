@@ -11,6 +11,7 @@ from app.infra.db import get_db
 from app.model_catalog.providers import _encrypt_api_key, _decrypt_api_key, validate_base_url
 from app.model_catalog.connections import CHAT_PROTOCOLS, connection_for, lock_connection, router as connection_router
 from app.billing.amounts import decimal_string, effective_multiplier
+from app.billing.catalog_prices import price_for, rate
 from app.billing.model_usage import CAPABILITIES
 from app.billing.model_pricing import ModelMultiplier, get_model
 from app.billing.pricing import ModelPrice, complete, settings_locked
@@ -133,6 +134,22 @@ def configured_capabilities(row, connection):
     return values
 
 
+def mapping_sale_price(row, capability):
+    """逐项优先读取尚未确认迁移的售价，与运行时报价顺序一致。"""
+    return price_for(row.legacy_prices, capability) or price_for(row.catalog_model.prices, capability)
+
+
+def mapping_chat_prices(row):
+    return {key: mapping_sale_price(row, key) for key in CAPABILITIES}
+
+
+def mapping_price_configured(row, capability):
+    if capability == "chat":
+        return complete(mapping_chat_prices(row))
+    quote = rate(mapping_sale_price(row, capability))
+    return bool(quote and (quote["credits_per_unit"] is not None or quote["specs"]))
+
+
 def mapping_availability(row, connection):
     if not row.enabled:
         return "model_disabled"
@@ -143,13 +160,7 @@ def mapping_availability(row, connection):
     capabilities = configured_capabilities(row, connection)
     if not capabilities:
         return "capability_unconfigured"
-    prices = row.catalog_model.prices or {}
-    if any((complete(prices) if key == "chat" else (prices.get(key) or {}).get("enabled")) or (
-        key in {"image_generation", "image_edit"} and any(
-            spec.get("credits_per_image") is not None and spec.get("operation") == (
-                "generate" if key == "image_generation" else "edit") for spec in (row.image_config or {}).get("specs", [])
-        )
-    ) for key in capabilities):
+    if any(mapping_price_configured(row, capability) for capability in capabilities):
         return None
     return "pricing_unconfigured"
 
@@ -178,7 +189,7 @@ def read_provider(db, row):
         "thinking_version": row.thinking_version,
         "context_capacity": row.context_capacity, "max_output_tokens": row.max_output_tokens,
         "is_default": bool(settings and settings.default_provider_id == row.id),
-        "configured": complete(row.catalog_model.prices),
+        "configured": any(mapping_price_configured(row, key) for key in mapping_capabilities(row)),
         "available": reason is None, "unavailable_reason": reason,
         "user_count": db.scalar(select(func.count()).select_from(LLMProviderConfig).where(
             LLMProviderConfig.site_provider_id == row.id)),
@@ -186,6 +197,10 @@ def read_provider(db, row):
 
 
 def apply_provider(db, row, payload):
+    new = row.id is None
+    relink = not new and payload.model_id is not None and payload.model_id != row.model_id
+    if relink:
+        require_legacy_price_confirmation(row)
     connection = lock_connection(db, payload.connection_id, payload.connection_version)
     from app.model_runtime.responses import validate_thinking
     from app.model_catalog.thinking import select_thinking
@@ -194,21 +209,25 @@ def apply_provider(db, row, payload):
     row.connection_id, row.name, row.model = connection.id, payload.name.strip(), payload.model.strip()
     if not row.name or not row.model:
         raise HTTPException(422, "名称和模型不能为空")
+    fields = payload.model_fields_set
     row.context_capacity, row.max_output_tokens = payload.context_capacity, payload.max_output_tokens
-    row.supports_images = payload.supports_images
+    if new or "supports_images" in fields:
+        row.supports_images = payload.supports_images
     row.chat_protocol = protocol
-    row.supports_chat = payload.supports_chat
-    row.image_config = payload.image_config.model_dump(mode="json")
+    if new or "supports_chat" in fields:
+        row.supports_chat = payload.supports_chat
+    if new or "image_config" in fields:
+        row.image_config = payload.image_config.model_dump(mode="json")
     if db.scalar(select(SiteModelProvider.id).where(SiteModelProvider.connection_id == connection.id,
             SiteModelProvider.model == row.model, SiteModelProvider.id != row.id)):
         raise HTTPException(422, f"该连接已配置模型 {row.model}")
     if payload.model_id is not None:
         row.catalog_model = get_model(db, payload.model_id)
-    if "capabilities" in payload.model_fields_set:
+    if "capabilities" in fields:
         row.capabilities = validate_mapping_capabilities(row.catalog_model, payload.capabilities)
     elif row.capabilities:
         validate_mapping_capabilities(row.catalog_model, row.capabilities)
-    if row.catalog_model.capabilities and ("capabilities" in payload.model_fields_set or "supports_chat" not in payload.model_fields_set):
+    if row.catalog_model.capabilities and ("capabilities" in fields or (new or relink) and "supports_chat" not in fields):
         row.supports_chat = "chat" in mapping_capabilities(row)
     if row.supports_chat:
         try:
@@ -216,7 +235,7 @@ def apply_provider(db, row, payload):
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
     for field in ("multiplier_override", "embedding_revision", "embedding_dimension"):
-        if field in payload.model_fields_set:
+        if field in fields:
             setattr(row, field, getattr(payload, field))
     if payload.priority is not None:
         row.priority = payload.priority
@@ -237,6 +256,11 @@ def validate_mapping_capabilities(catalog, capabilities):
     if not selected <= set(catalog.capabilities or []):
         raise HTTPException(422, "映射能力必须是标准模型能力的子集")
     return sorted(selected) or None
+
+
+def require_legacy_price_confirmation(row):
+    if row.legacy_prices:
+        raise HTTPException(409, "此映射仍有待确认的旧售价，请先在标准模型中预览并确认统一售价")
 
 
 def check_mapping_enable(row, connection):
@@ -347,6 +371,7 @@ def set_default(identifier: UUID, payload: VersionInput, db=Depends(get_db), act
 def delete_global(identifier: UUID, payload: VersionInput, db=Depends(get_db), actor=Depends(provider_writer)):
     settings = settings_locked(db)
     row = lock_provider(db, identifier, payload.version)
+    require_legacy_price_confirmation(row)
     if settings.default_provider_id == row.id or db.scalar(select(LLMProviderConfig.id).where(LLMProviderConfig.site_provider_id == row.id).limit(1)):
         raise HTTPException(409, "供应商已被引用，请停用而非删除")
     record(db, actor, "models.deleted", "model_provider", row.id)
@@ -355,7 +380,7 @@ def delete_global(identifier: UUID, payload: VersionInput, db=Depends(get_db), a
 
 
 def unavailable_reason(db, provider, binding, shared):
-    if not provider.supports_chat:
+    if not provider.supports_chat or "chat" not in mapping_capabilities(provider):
         return "not_chat_model"
     if not provider.enabled:
         return "model_disabled"
@@ -365,7 +390,7 @@ def unavailable_reason(db, provider, binding, shared):
     if not connection or not connection.encrypted_api_key or not provider.model or not connection.base_url:
         return "service_not_ready"
     if shared:
-        prices = provider.catalog_model.prices
+        prices = mapping_chat_prices(provider)
     elif binding is None:
         return "service_not_ready"
     else:
@@ -470,7 +495,8 @@ def migrate_connections(db, settings):
         db.flush()
         row = SiteModelProvider(key=f"legacy-{binding.id}", name=binding.name, connection_id=connection.id,
             model=binding.model,
-            enabled=binding.enabled, published=False, catalog_model=CatalogModel(name=binding.name, prices=prices))
+            enabled=binding.enabled, published=False,
+            catalog_model=CatalogModel(name=binding.name, capabilities=["chat"], prices=prices))
         db.add(row)
         db.flush()
         binding.site_provider_id, binding.encrypted_api_key, binding.base_url = row.id, "", ""
@@ -488,7 +514,8 @@ def migrate_connections(db, settings):
             db.add(connection)
             db.flush()
             row = SiteModelProvider(key="legacy-environment", name="平台模型", connection_id=connection.id,
-                model=settings.llm_model, enabled=True, published=True, catalog_model=CatalogModel(name="平台模型"))
+                model=settings.llm_model, enabled=True, published=True,
+                catalog_model=CatalogModel(name="平台模型", capabilities=["chat"]))
             db.add(row)
             db.flush()
         for workspace in targets:
