@@ -316,7 +316,7 @@ def test_steering_is_idempotent_and_keeps_the_original_turn(client, monkeypatch)
     monkeypatch.setattr(OpenAICompatibleChatProvider, "stream_with_tools", stream)
     monkeypatch.setattr(conversations, "OpenAICompatibleChatProvider", OpenAICompatibleChatProvider)
     response = generation_response(http.post(f"/conversations/{chat_id}/messages", json={
-        "provider_id": model_id(http), "request_id": str(turn), "query": "请分析"}))
+        "model_id": model_id(http), "request_id": str(turn), "query": "请分析"}))
     assert response.status_code == 200
     assert len(calls) == 2 and sum(item.get("content") == "补充要求" for item in calls[1]) == 1
     assert http.post(path, json=payload).json()["status"] == "accepted"

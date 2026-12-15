@@ -284,14 +284,18 @@ def test_vector_failure_is_visible_as_bm25_fallback(retrieval_client, monkeypatc
     assert len(response.json()["results"]) == 1
 
 
-def test_no_evidence_answer_keeps_its_own_trace(retrieval_client):
+def test_no_evidence_answer_keeps_its_own_trace(retrieval_client, monkeypatch):
     client, session = retrieval_client
+    from auth_helpers import configured_model, model_id
+    user = session.scalar(select(User))
+    configured_model(session, user.id, monkeypatch)
+    selected_model = model_id(client)
     library = add_library(session)
     first = client.post(
-        f"/knowledge-bases/{library.id}/answer", json={"query": "missing", "provider_id": str(uuid4())}
+        f"/knowledge-bases/{library.id}/answer", json={"query": "missing", "model_id": selected_model}
     )
     second = client.post(
-        f"/knowledge-bases/{library.id}/answer", json={"query": "missing", "provider_id": str(uuid4())}
+        f"/knowledge-bases/{library.id}/answer", json={"query": "missing", "model_id": selected_model}
     )
     assert first.status_code == second.status_code == 200
     assert first.json()["trace_id"] != second.json()["trace_id"]

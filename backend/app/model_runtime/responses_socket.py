@@ -11,6 +11,10 @@ from . import sampling as chat_sampling
 ROUTE_HEADER = "x-codex-turn-state"
 
 
+class SocketHandshakeFallback(chat_sampling.SamplingError):
+    """握手阶段协议未启用，尚未发送模型请求。"""
+
+
 class ResponsesSocket:
     def __init__(self):
         self.runner = None
@@ -83,7 +87,7 @@ class ResponsesSocket:
             except (ValueError, TypeError, AttributeError):
                 body_error = {}
             if status in (404, 405, 426, 501):
-                raise chat_sampling.SamplingError("模型连接需要切换传输方式", "http_fallback", after) from None
+                raise SocketHandshakeFallback("模型连接需要切换传输方式", "http_fallback", after) from None
             raise chat_sampling.upstream_error(body_error, status=status, after=after) from None
         except ConnectionClosed as error:
             if error.rcvd and error.rcvd.code == 1009:

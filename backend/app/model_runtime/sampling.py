@@ -8,7 +8,7 @@ import time
 import httpx
 from httpx_sse import EventSource
 
-from .client import LLMContextCapacityError, LLMProviderError
+from .client import LLMContextCapacityError, LLMNotExecutedError, LLMProviderError
 from app.infra.upstream_retries import context_capacity_failure, model_failure, retry_after
 
 HTTP_RETRIES = 4
@@ -97,6 +97,8 @@ def sample(invoke, check_active, notify, *, provider=None, wait_for=None):
             try:
                 return invoke(attempt)
             except AuthenticationError:
+                if getattr(getattr(provider, "config", None), "catalog_model_id", None):
+                    raise
                 refresh = getattr(provider, "refresh_credentials", None)
                 if checked_credentials or refresh is None or not refresh():
                     raise
@@ -107,6 +109,15 @@ def sample(invoke, check_active, notify, *, provider=None, wait_for=None):
                     socket.close()
                     socket.routing_token = None
             except SamplingError as error:
+                if getattr(getattr(provider, "config", None), "catalog_model_id", None):
+                    from .responses_socket import SocketHandshakeFallback
+                    socket = getattr(provider, "responses_socket", None)
+                    if isinstance(error, SocketHandshakeFallback) and socket and not socket.fallback:
+                        socket.switch_to_http()
+                        attempt += 1
+                        notify({"category": "http_fallback", "attempt": 0, "max_attempts": 1})
+                        continue
+                    raise
                 attempt += 1
                 socket = getattr(provider, "responses_socket", None)
                 if socket and not socket.fallback and (error.category == "http_fallback" or retries == SAMPLING_RETRIES):
@@ -192,6 +203,7 @@ def model_stream(provider, method, url, **kwargs):
         with shared_stream(provider, method, url, **kwargs) as response:
             yield response
         return
+    routed = bool(getattr(getattr(provider, "config", None), "catalog_model_id", None))
     with asyncio.Runner() as runner:
         client = httpx.AsyncClient(timeout=httpx.Timeout(None, connect=15))
         try:
@@ -203,7 +215,12 @@ def model_stream(provider, method, url, **kwargs):
                 try:
                     response = run_transport(runner, manager.__aenter__(), check_active)
                 except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as error:
-                    provider.request_observation["uncertain"] = not isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout))
+                    not_sent = isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+                    provider.request_observation["uncertain"] = not not_sent
+                    if routed:
+                        if not_sent:
+                            raise LLMNotExecutedError("模型连接未能建立，请稍后重试") from None
+                        raise model_failure(uncertain=True) from None
                     failure = (SamplingError("模型连接未能建立", "network_wait")
                                if isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout)) else stream_closed())
                     after = None
@@ -224,6 +241,10 @@ def model_stream(provider, method, url, **kwargs):
                         error = error_body.get("error", {}) if isinstance(error_body, dict) else {}
                         failure = context_capacity_failure(response) or upstream_error(
                             error, status=response.status_code, after=after)
+                        if routed:
+                            if response.status_code in (401, 403, 429):
+                                raise LLMNotExecutedError(str(failure)) from None
+                            raise failure from None
                         if not 500 <= response.status_code < 600:
                             raise failure from None
                     finally:

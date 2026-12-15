@@ -26,8 +26,9 @@ def metered(accounts, monkeypatch):
     from app.model_catalog import providers as llm_providers
     monkeypatch.setattr(llm_providers, "_decrypt_api_key", lambda value: "test-only")
     shared = SiteModelProvider(key="meter-test", name="Test", connection_id=connection_id(db), model="test",
-        enabled=True, catalog_model=CatalogModel(name="Test", prices={key: {"capability": key, "unit": "tokens",
-            "unit_size": 1000, "credits_per_unit": 1, "enabled": True} for key in billing.CAPABILITIES}))
+        enabled=True, catalog_model=CatalogModel(name="Test", capabilities=["chat"], prices={key: {"capability": key, "unit": "tokens",
+            "unit_size": 1000, "credits_per_unit": {"llm_input_tokens": 1, "llm_output_tokens": 3,
+                "llm_cached_input_tokens": 0}[key], "enabled": True} for key in billing.CAPABILITIES}))
     db.add(shared); db.flush()
     binding = LLMProviderConfig(account_id=workspace, site_provider_id=shared.id, key="meter-test", name="Test",
         model="test", base_url="", encrypted_api_key="", active=True)
@@ -202,7 +203,7 @@ def test_agent_captures_each_round_before_failure_or_stop(metered, monkeypatch, 
     monkeypatch.setattr(conversations, "OpenAICompatibleChatProvider", lambda **_kwargs: Provider())
     created = owner.post("/conversations", json={}).json()
     request_id = uuid4()
-    response = owner.post(f"/conversations/{created['id']}/messages", json={"provider_id": model_id(owner), "query":"hello", "request_id":str(request_id)})
+    response = owner.post(f"/conversations/{created['id']}/messages", json={"model_id": model_id(owner), "query":"hello", "request_id":str(request_id)})
     assert response.status_code == 200, response.text
     from auth_helpers import generation_response
     generation_response(response)
@@ -213,7 +214,7 @@ def test_agent_captures_each_round_before_failure_or_stop(metered, monkeypatch, 
     assert db.scalar(select(func.count()).select_from(ModelCallUsage).where(
         ModelCallUsage.request_id==request_id)) == 2
     assert db.get(UserCreditAccount, workspace).balance == 1000 - expected
-    duplicate = owner.post(f"/conversations/{created['id']}/messages", json={"provider_id": model_id(owner), "query":"hello", "request_id":str(request_id)})
+    duplicate = owner.post(f"/conversations/{created['id']}/messages", json={"model_id": model_id(owner), "query":"hello", "request_id":str(request_id)})
     assert duplicate.status_code in (200,409)
     assert db.get(UserCreditAccount, workspace).balance == 1000 - expected
 
@@ -251,7 +252,7 @@ def test_skill_and_mcp_results_only_count_when_sent_to_model(metered, monkeypatc
     monkeypatch.setattr(conversations, "OpenAICompatibleChatProvider", lambda **_kwargs: Provider())
     conversation = owner.post("/conversations", json={}).json()
     identifier = uuid4()
-    response = owner.post(f"/conversations/{conversation['id']}/messages", json={"provider_id": model_id(owner), "query": "Hello", "request_id": str(identifier)})
+    response = owner.post(f"/conversations/{conversation['id']}/messages", json={"model_id": model_id(owner), "query": "Hello", "request_id": str(identifier)})
     assert response.status_code == 200
     from auth_helpers import generation_response
     generation_response(response)
@@ -285,7 +286,7 @@ def test_disconnect_waits_for_inflight_model_usage_then_settles(metered, monkeyp
     from concurrent.futures import ThreadPoolExecutor
     from app.conversations.jobs import run
     response = owner.post(f"/conversations/{conversation['id']}/messages", json={
-        "provider_id": model_id(owner), "query": "Hello", "request_id": str(identifier)})
+        "model_id": model_id(owner), "query": "Hello", "request_id": str(identifier)})
     assert response.status_code == 200
     factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
     with ThreadPoolExecutor(max_workers=1) as pool:

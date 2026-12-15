@@ -176,7 +176,7 @@ def test_api_sse_reaches_client_before_actual_upstream_closes(
     conversation = create(http, [])
     identifier = model_id(http)
     from app.models import ModelConnection
-    selected = db.get(SiteModelProvider, UUID(identifier))
+    selected = db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == UUID(identifier)))
     selected.chat_protocol = protocol
     db.commit()
     if after_compaction:
@@ -224,8 +224,10 @@ def test_api_sse_reaches_client_before_actual_upstream_closes(
     listener.bind(("127.0.0.1", 0))
     thread = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
     with upstream(respond) as url:
+        db.get(ModelConnection, selected.connection_id).base_url = url
+        db.commit()
         monkeypatch.setattr(chat, "OpenAICompatibleChatProvider",
-            lambda config: OpenAICompatibleChatProvider(config=replace(config, base_url=url, site_provider_id=None)))
+            lambda config: OpenAICompatibleChatProvider(config=config))
         thread.start()
         try:
             deadline = time.monotonic() + 5
@@ -235,7 +237,7 @@ def test_api_sse_reaches_client_before_actual_upstream_closes(
             base = f"http://127.0.0.1:{listener.getsockname()[1]}/conversations/{conversation['id']}"
             headers = {**dict(http.headers), "Cookie": f"rag_session={http.cookies.get('rag_session')}"}
             submitted = httpx.post(base + "/messages", headers=headers,
-                json={"request_id": str(uuid4()), "provider_id": identifier, "query": "test"}, timeout=10)
+                json={"request_id": str(uuid4()), "model_id": identifier, "query": "test"}, timeout=10)
             assert submitted.status_code == 200, submitted.text
             with httpx.stream("GET", base + f"/requests/{submitted.json()['request_id']}/events",
                 headers=headers, timeout=10) as response:
@@ -313,7 +315,7 @@ def test_each_tool_is_interleaved_persisted_and_has_a_unique_public_id(client, m
 def context_fixture(client, *, length=1000, capacity=16000):
     http, db, _ = client
     identifier = model_id(http)
-    provider = db.get(SiteModelProvider, UUID(identifier))
+    provider = db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == UUID(identifier)))
     provider.context_capacity, provider.max_output_tokens = capacity, 2000
     conversation = create(http, [])
     for sequence in range(8):
@@ -343,7 +345,7 @@ def summary_provider(monkeypatch, *, fail=False, text="目标：测试\n约束�
 
 def compact(http, conversation, provider, request_id=None):
     response = http.post(f"/conversations/{conversation}/compact", json={"request_id": request_id or str(uuid4()),
-        "provider_id": provider})
+        "model_id": provider})
     assert response.status_code == 200, response.text
     return [(event.event, event.json()) for event in EventSource(generation_response(response)).iter_sse()]
 
@@ -352,13 +354,13 @@ def test_manual_compaction_preserves_budgeted_users_and_repeat_is_free(client, m
     # Allow the current system instructions and tool definitions plus the handoff.
     http, db, conversation, provider = context_fixture(client, length=60, capacity=26000)
     calls = summary_provider(monkeypatch)
-    before = http.get(f"/conversations/{conversation}/context?provider_id={provider}").json()
+    before = http.get(f"/conversations/{conversation}/context?model_id={provider}").json()
     request_id = str(uuid4())
     events = compact(http, conversation, provider, request_id)
     assert events[-1][1]["status"] == "completed", events
     assert len(calls) == 1
     assert "record-3" in calls[0][1]["content"] and "record-4" in calls[0][1]["content"]
-    after = http.get(f"/conversations/{conversation}/context?provider_id={provider}").json()
+    after = http.get(f"/conversations/{conversation}/context?model_id={provider}").json()
     assert after["estimated_input_tokens"] < before["estimated_input_tokens"]
     checkpoints = db.scalars(select(ContextCheckpoint)).all()
     assert len(checkpoints) == 1 and checkpoints[0].through_sequence == 7
@@ -398,7 +400,7 @@ def test_personal_skill_checkpoint_survives_context_refresh_and_preserves_thinki
         {"id": "thinking-1", "round": 1, "text": "original visible thinking"}])
     db.commit()
     calls = summary_provider(monkeypatch)
-    context_url = f"/conversations/{conversation}/context?provider_id={provider}"
+    context_url = f"/conversations/{conversation}/context?model_id={provider}"
     thinking_url = f"/conversations/{conversation}/messages/{answer.id}/thinking"
     original = http.get(thinking_url).json()
     before = http.get(context_url).json()
@@ -429,10 +431,10 @@ def test_display_edits_cannot_restore_replaced_history(client, monkeypatch):
     http, db, conversation, provider = context_fixture(client, length=60)
     summary_provider(monkeypatch)
     compact(http, conversation, provider)
-    compressed = http.get(f"/conversations/{conversation}/context?provider_id={provider}").json()
+    compressed = http.get(f"/conversations/{conversation}/context?model_id={provider}").json()
     row = db.scalar(select(ChatMessage).where(ChatMessage.conversation_id == UUID(conversation), ChatMessage.sequence == 0))
     row.content += "changed " * 100; db.commit()
-    current = http.get(f"/conversations/{conversation}/context?provider_id={provider}").json()
+    current = http.get(f"/conversations/{conversation}/context?model_id={provider}").json()
     assert current["estimated_input_tokens"] == compressed["estimated_input_tokens"]
     assert current["window_id"] == compressed["window_id"]
 
@@ -441,10 +443,10 @@ def test_missing_capacity_is_honest_and_no_history_compaction_is_free(client, mo
     http, db, _ = client
     conversation = create(http, [])
     provider = model_id(http)
-    state = http.get(f"/conversations/{conversation['id']}/context?provider_id={provider}").json()
+    state = http.get(f"/conversations/{conversation['id']}/context?model_id={provider}").json()
     assert not state["protection_ready"] and state["capacity"] is None
     response = http.post(f"/conversations/{conversation['id']}/compact",
-        json={"provider_id": provider, "request_id": str(uuid4())})
+        json={"model_id": provider, "request_id": str(uuid4())})
     assert response.status_code == 409
 
 
@@ -477,7 +479,7 @@ def test_stop_waits_for_confirmed_usage_then_settles_once_without_running_tools(
             yield session
     main.app.dependency_overrides[main.get_db] = database
     request_id = str(uuid4())
-    payload = {"request_id": request_id, "provider_id": model_id(http), "query": "hello"}
+    payload = {"request_id": request_id, "model_id": model_id(http), "query": "hello"}
     assert http.post(f"/conversations/{conversation['id']}/messages", json=payload).status_code == 200
     with ThreadPoolExecutor(max_workers=1) as pool:
         from app.conversations.jobs import run
@@ -509,7 +511,7 @@ def test_stop_waits_for_confirmed_usage_then_settles_once_without_running_tools(
 def test_hard_budget_rejects_huge_current_input_without_upstream(client, monkeypatch):
     http, db, _ = client
     identifier = model_id(http)
-    row = db.get(SiteModelProvider, UUID(identifier))
+    row = db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == UUID(identifier)))
     row.context_capacity, row.max_output_tokens = 4096, 512; db.commit()
     calls = summary_provider(monkeypatch)
     conversation = create(http, [])
@@ -522,7 +524,7 @@ def test_hard_budget_rejects_huge_current_input_without_upstream(client, monkeyp
 def manager_fixture(client, *, capacity=16000, messages=None, manual=False):
     from app.identity import auth
     from app.identity.auth import Access
-    from app.model_catalog.providers import request_provider_config
+    from app.model_catalog.providers import request_chat_config
     from app.agent.effective_context import ContextManager
     from app.agent.conversation_context import SUMMARY_PREFIX
     from app.agent.context_windows import encrypt_items, make_item
@@ -531,7 +533,7 @@ def manager_fixture(client, *, capacity=16000, messages=None, manual=False):
     session = db.get(LoginSession, auth.digest(http.cookies.get(auth.COOKIE)))
     access = auth.get_access(session)
     request_id = uuid4()
-    config = replace(request_provider_config(db, access.user_id, UUID(provider)),
+    config = replace(request_chat_config(db, access.user_id, UUID(provider)),
         context_capacity=capacity, max_output_tokens=512)
     row = db.get(Conversation, UUID(conversation))
     row.active_request_id = request_id
@@ -711,7 +713,7 @@ def test_confirmed_failed_stream_is_charged_and_insufficient_balance_becomes_pen
     assert usage["balance"] == 2 and usage["pending_credits"] > 2
     assert db.get(ModelUsageRequest, UUID(payload["request_id"])).status == "pending"
     denied = http.post(f"/conversations/{conversation['id']}/messages", json={
-        "request_id": str(uuid4()), "provider_id": payload["provider_id"], "query": "again"})
+        "request_id": str(uuid4()), "model_id": payload["model_id"], "query": "again"})
     assert denied.status_code == 402 and len(calls) == 1
 
 
@@ -757,12 +759,13 @@ def test_model_budget_admin_validation_versions_and_public_redaction(client):
     from app.models import User
     http, db, _ = client
     identifier = model_id(http)
-    assert http.get(f"/site/admin/llm-providers/{identifier}").status_code == 403
+    mapping = db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == UUID(identifier)))
+    assert http.get(f"/site/admin/llm-providers/{mapping.id}").status_code == 403
     user = db.get(User, UUID(http.get("/auth/me").json()["user"]["id"]))
     user.is_site_admin = True; db.commit()
-    original = http.get(f"/site/admin/llm-providers/{identifier}").json()
+    original = http.get(f"/site/admin/llm-providers/{mapping.id}").json()
     payload = {key: original[key] for key in ("connection_id", "connection_version", "name", "model", "version", "enabled", "thinking")}
-    path = f"/site/admin/llm-providers/{identifier}"
+    path = f"/site/admin/llm-providers/{mapping.id}"
     for changes in ({"context_capacity": 16000}, {"context_capacity": True, "max_output_tokens": 100},
                     {"context_capacity": 16000, "max_output_tokens": 15999}):
         assert http.put(path, json={**payload, **changes}).status_code == 422
@@ -771,12 +774,12 @@ def test_model_budget_admin_validation_versions_and_public_redaction(client):
     assert updated.json()["context_capacity"] == 16000
     assert http.put(path, json={**payload, "context_capacity": 16000, "max_output_tokens": 2000}).status_code == 409
     response = http.get("/models/available")
-    model = next(item for item in response.json()["providers"] if item["id"] == identifier)
+    model = next(item for item in response.json()["models"] if item["id"] == identifier)
     assert model["context_capacity"] == 16000
     assert model["max_output_tokens"] == 2000
     public = response.text
-    assert "base_url" not in public and "api_key" not in public and "prices" not in public
+    assert "base_url" not in public and "api_key" not in public and "cost" not in public
     cleared = http.put(path, json={**payload, "version": updated.json()["version"]})
     assert cleared.status_code == 200
-    model = next(item for item in http.get("/models/available").json()["providers"] if item["id"] == identifier)
+    model = next(item for item in http.get("/models/available").json()["models"] if item["id"] == identifier)
     assert model["context_capacity"] is None and model["max_output_tokens"] is None

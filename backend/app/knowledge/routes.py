@@ -16,7 +16,7 @@ from .ingestion.admission import (
     MAX_DOCUMENT_BYTES, dispatch_ingestion, stage_upload,
 )
 from ..model_runtime.client import LLMConfigurationError, LLMProviderError, OpenAICompatibleChatProvider, estimate_tokens
-from app.model_catalog.providers import request_provider_config
+from app.model_catalog.providers import request_chat_config
 from ..models import Chunk, Document, DocumentStatus, IngestionJob, JobState, QueryTrace
 from ..tasks import embed_document, process_document
 from . import libraries
@@ -381,20 +381,28 @@ def answer_knowledge_base(
             "content": f"Question:\n{payload.query}\n\nSources:\n{context}",
         },
     ]
-    provider_config = request_provider_config(db, access.user_id, payload.provider_id,
+    provider_config = request_chat_config(db, access.user_id, payload.model_id,
         payload.thinking_option_id, payload.thinking_config_version)
     provider = OpenAICompatibleChatProvider(config=provider_config)
+    from app.model_catalog.providers import load_chat_key
+
+    def load_route(config):
+        access.revalidate(db).library(db, knowledge_base_id)
+        return load_chat_key(db, config)
+
+    provider.load_route = load_route
     reservation_id = uuid4()
     metered = model_billing.enabled(db)
     hold = authorization_hold_amount()
     if metered:
         model_billing.start_request(db, access.user_id, access.user_id, reservation_id,
-            UUID(provider_config.provider_id), hold)
+            UUID(provider_config.provider_id), hold, model_id=payload.model_id)
     else:
         from app.billing.workspace import operation_snapshot
         model_billing.settle_pending(db, access.user_id, hold)
         operation_snapshot(db, access.user_id, reservation_id, "model",
-            capabilities=model_billing.CAPABILITIES, provider_id=UUID(provider_config.provider_id))
+            capabilities=model_billing.CAPABILITIES, provider_id=UUID(provider_config.provider_id),
+            model_id=payload.model_id)
         authorization_hold(db, access.user_id, access.user_id, reservation_id, hold)
     db.commit()
     def finalize_model(outcome):
@@ -410,12 +418,13 @@ def answer_knowledge_base(
         if metered:
             from sqlalchemy.orm import sessionmaker
             meter = model_billing.ModelMeter(sessionmaker(bind=db.get_bind()), reservation_id)
-            answer = meter.invoke(provider, lambda: provider.complete(messages), messages)
+            invoke = lambda: meter.invoke(provider, lambda: provider.complete(messages), messages)
         else:
             from app.billing.workspace import LegacyPriceMeter
             from sqlalchemy.orm import sessionmaker
             legacy_meter = LegacyPriceMeter(sessionmaker(bind=db.get_bind()), access.user_id, reservation_id)
-            answer = legacy_meter.invoke(provider, lambda: provider.complete(messages), messages)
+            invoke = lambda: legacy_meter.invoke(provider, lambda: provider.complete(messages), messages)
+        answer = provider.invoke_routed(invoke, messages) if hasattr(provider, "invoke_routed") else invoke()
     except LLMConfigurationError as exc:
         finalize_model("failed")
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -457,10 +466,9 @@ def answer_knowledge_base(
     return AnswerRead(
         trace_id=trace_id,
         answer=answer,
-        provider_id=UUID(provider_config.provider_id),
-        provider_name=provider_config.provider_name,
-        model=provider_config.model,
-        thinking=provider_config.thinking.snapshot(),
+        model_id=payload.model_id,
+        model_name=provider_config.catalog_model_name,
+        thinking=provider.config.thinking.snapshot() if hasattr(provider, "config") else provider_config.thinking.snapshot(),
         refused=False,
         refusal_reason=None,
         citations=citations,
