@@ -142,15 +142,15 @@ export function UnifiedModelEditor({ id }: { id: string }) {
   async function save() {
     if (invalid) { setError(invalid); return; }
     setBusy(true); setError(""); setNotice(""); setConflict(false);
-    const body = {
-      name: draft.name.trim(),
-      capabilities: draft.capabilities,
-      prices: pickSelectedPrices(draft),
-      sales_multiplier: draft.sales_multiplier,
-    };
+    /**
+     * 按契约，PUT 只接受 name 与 capabilities；价格与倍率的变更
+     * 必须走「定价」页的 price-apply（带版本与冲突确认）。
+     */
+    const body = { name: draft.name.trim(), capabilities: draft.capabilities };
     try {
       if (isNew) {
-        const created = await request<CatalogModel>("/site/admin/unified-models", json(body));
+        const created = await request<CatalogModel>("/site/admin/unified-models",
+          json({ ...body, prices: pickSelectedPrices(draft), sales_multiplier: draft.sales_multiplier }));
         router.replace(`/admin/unified-models/${created.id}`);
         return;
       }
