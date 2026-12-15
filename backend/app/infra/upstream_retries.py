@@ -215,7 +215,8 @@ def _model_decision(budget, response=None, error=None, provider=None):
         category, after = "connection_not_sent" if safe else "response_uncertain", None
         failure = model_failure(uncertain=not safe)
     routed = bool(getattr(getattr(provider, "config", None), "catalog_model_id", None))
-    if routed and (safe or (response is not None and response.status_code in (401, 403))):
+    # 403 也可能是内容或安全策略拒绝，不能换供应商绕过。
+    if routed and (safe or (response is not None and response.status_code == 401)):
         from app.model_runtime.client import LLMNotExecutedError
         failure = LLMNotExecutedError(str(failure))
     if provider is not None:

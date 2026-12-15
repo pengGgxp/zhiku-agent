@@ -14,6 +14,7 @@ from app.infra import upstream_retries
 from app.infra.db import Base
 from app.model_catalog import providers, routing
 from app.model_runtime import sampling
+from app.model_runtime.responses_socket import ResponsesSocket
 from app.model_runtime.client import ChatProviderConfig, LLMNotExecutedError, LLMProviderError, OpenAICompatibleChatProvider
 from app.models import CatalogModel, ModelBillingSettings, ModelConnection, SiteModelProvider, User, UserModelPolicy
 
@@ -156,7 +157,7 @@ def test_sync_http_unknown_not_replayed_but_unopened_connection_switches(monkeyp
 
     monkeypatch.setattr(httpx, "post", post)
     invoke = lambda: upstream_retries.model_post(client, client.base_url)
-    if error is httpx.ConnectError or error in (401, 403, 429):
+    if error is httpx.ConnectError or error in (401, 429):
         assert client.invoke_routed(invoke, []).status_code == 200
         assert attempts == ["request-primary.example.test", "request-backup.example.test"]
     else:
@@ -204,3 +205,142 @@ def test_async_503_and_interactive_partial_stream_each_send_once(monkeypatch):
         sampling.sample(lambda _: client.invoke_routed(invoke, []), lambda: None, lambda _: None, provider=client)
     assert emitted == ["partial"]
     assert attempts == ["request-primary.example.test"] * 2
+
+
+@pytest.mark.parametrize("mode", ["post", "stream", "async_stream", "interactive_stream"])
+@pytest.mark.parametrize("status", [403, 429])
+def test_real_http_policy_refusal_never_calls_backup(mode, status):
+    from test_conversation_streaming import upstream
+    attempts = []
+
+    def respond(handler, payload):
+        attempts.append(payload["model"])
+        handler.send_response(status if payload["model"] == "primary" else 200)
+        handler.send_header("Content-Type", "application/json")
+        handler.end_headers()
+        handler.wfile.write(b'{"error":{"code":"policy_denied"}}')
+
+    with upstream(respond) as url:
+        client = provider()
+        backup = replace(client.config.fallback_configs[0], base_url=url)
+        client.config = replace(client.config, base_url=url, fallback_configs=(backup,))
+
+        def invoke():
+            kwargs = {"json": {"model": client.model}}
+            if mode == "post":
+                return upstream_retries.model_post(client, url, **kwargs).status_code
+            if mode == "async_stream":
+                async def request():
+                    async with httpx.AsyncClient() as transport:
+                        async with upstream_retries.model_astream(client, transport, "POST", url, **kwargs) as response:
+                            return response.status_code
+                return asyncio.run(request())
+            transport = sampling.model_stream if mode == "interactive_stream" else upstream_retries.model_stream
+            with transport(client, "POST", url, **kwargs) as response:
+                return response.status_code
+
+        def run():
+            return sampling.sample(lambda _: client.invoke_routed(invoke, []),
+                lambda: None, lambda _: None, provider=client)
+
+        if status == 403:
+            with pytest.raises(LLMProviderError) as failure:
+                run()
+            assert not isinstance(failure.value, LLMNotExecutedError)
+            assert attempts == ["primary"]
+        else:
+            assert run() == 200
+            assert attempts == ["primary", "backup"]
+
+
+@pytest.mark.parametrize("status", [401, 403, 429])
+@pytest.mark.parametrize("routed", [False, True])
+def test_real_websocket_handshake_refusal_controls_backup(status, routed):
+    import json
+    from threading import Thread
+    from websockets.sync.server import serve
+    attempts = []
+
+    def handshake(connection, request):
+        attempts.append(request.path)
+        if request.path == "/primary":
+            return connection.respond(status, "拒绝")
+
+    def handle(connection):
+        connection.recv()
+        connection.send(json.dumps({"type": "response.completed"}))
+
+    with serve(handle, "127.0.0.1", 0, process_request=handshake) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.socket.getsockname()[1]}"
+        client = provider()
+        backup = replace(client.config.fallback_configs[0], base_url=base + "/backup")
+        client.config = replace(client.config, base_url=base + "/primary", fallback_configs=(backup,))
+
+        def invoke():
+            client.responses_socket = ResponsesSocket()
+            try:
+                return list(client.responses_socket.events(client.base_url, client.api_key,
+                    {"input": [], "model": client.model}, routed=routed))
+            finally:
+                client.responses_socket.close()
+
+        try:
+            if status == 403 or not routed:
+                with pytest.raises(LLMProviderError) as failure:
+                    if routed:
+                        sampling.sample(lambda _: client.invoke_routed(invoke, []),
+                            lambda: None, lambda _: None, provider=client)
+                    else:
+                        invoke()
+                assert not isinstance(failure.value, LLMNotExecutedError)
+                assert attempts == ["/primary"]
+            else:
+                result = client.invoke_routed(invoke, [])
+                assert result == [{"type": "response.completed"}]
+                assert attempts == ["/primary", "/backup"]
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("failure", ["policy", "connection_closed"])
+def test_real_websocket_after_send_never_replays(failure):
+    import json
+    from threading import Thread
+    from websockets.sync.server import serve
+    attempts = []
+
+    def handle(connection):
+        attempts.append(json.loads(connection.recv())["model"])
+        if failure == "policy":
+            connection.send(json.dumps({"type": "error", "error": {"code": "permission_denied"}}))
+        else:
+            connection.close(code=1009)
+
+    with serve(handle, "127.0.0.1", 0) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.socket.getsockname()[1]}"
+        client = provider()
+        backup = replace(client.config.fallback_configs[0], base_url=base)
+        client.config = replace(client.config, base_url=base, fallback_configs=(backup,))
+
+        def invoke():
+            client.responses_socket = ResponsesSocket()
+            try:
+                for event in client.responses_socket.events(base, client.api_key,
+                        {"input": [], "model": client.model}, routed=True):
+                    raise sampling.upstream_error(event["error"])
+            finally:
+                client.responses_socket.close()
+
+        try:
+            with pytest.raises(LLMProviderError):
+                sampling.sample(lambda _: client.invoke_routed(invoke, []),
+                    lambda: None, lambda _: None, provider=client)
+            assert attempts == ["primary"]
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)

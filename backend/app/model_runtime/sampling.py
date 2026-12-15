@@ -242,7 +242,7 @@ def model_stream(provider, method, url, **kwargs):
                         failure = context_capacity_failure(response) or upstream_error(
                             error, status=response.status_code, after=after)
                         if routed:
-                            if response.status_code in (401, 403, 429):
+                            if response.status_code in (401, 429):
                                 raise LLMNotExecutedError(str(failure)) from None
                             raise failure from None
                         if not 500 <= response.status_code < 600:
