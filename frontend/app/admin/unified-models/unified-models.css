@@ -369,6 +369,74 @@
   font-size: var(--form-label-size);
 }
 
+/* 旧售价冲突明细：逐条列出旧映射冻结价与拟生效售价。 */
+.unified-legacy-conflicts {
+  display: grid;
+  gap: var(--form-gap);
+}
+
+.unified-legacy-row {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--warning-foreground);
+  border-radius: var(--form-radius);
+  background: var(--surface);
+  min-width: 0;
+}
+
+.unified-legacy-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.unified-legacy-head strong {
+  font-size: var(--form-font-size);
+  overflow-wrap: anywhere;
+}
+
+.unified-legacy-prices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px var(--form-gap);
+  margin: 0;
+  min-width: 0;
+}
+
+.unified-legacy-prices > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.unified-legacy-prices dt {
+  color: var(--muted);
+  font-size: var(--form-label-size);
+  line-height: 1.6;
+}
+
+.unified-legacy-prices dd {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--form-font-size);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.unified-legacy-prices > [data-slot="legacy"] dd {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.unified-legacy-prices > [data-slot="proposed"] dd {
+  color: var(--brand);
+}
+
 .unified-footer-actions {
   display: flex;
   flex-wrap: wrap;

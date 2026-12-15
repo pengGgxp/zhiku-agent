@@ -299,6 +299,26 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
           {conflicts.length > 0 && <div className="admin-error" role="alert">
             <span><CircleAlert size={15} />检测到 {conflicts.length} 条旧售价冲突；请逐项核对后勾选确认覆盖。</span>
           </div>}
+          {conflicts.length > 0 && <div className="unified-legacy-conflicts" role="list"
+            aria-label="旧售价冲突明细">
+            {conflicts.map((conflict) => <div className="unified-legacy-row" role="listitem"
+              key={conflict.mapping_id}>
+              <div className="unified-legacy-head">
+                <strong>映射 {conflict.mapping_id.slice(0, 8)}…</strong>
+                <span className="unified-chip">{conflict.kind}</span>
+              </div>
+              <dl className="unified-legacy-prices">
+                <div data-slot="legacy">
+                  <dt>旧售价（冻结在该映射上的价格）</dt>
+                  <dd>{legacyPriceText(conflict.legacy_price)}</dd>
+                </div>
+                <div data-slot="proposed">
+                  <dt>拟生效销售价</dt>
+                  <dd>{legacyPriceText(conflict.proposed_price)}</dd>
+                </div>
+              </dl>
+            </div>)}
+          </div>}
           {needsConfirm && <label className="unified-confirm">
             <input type="checkbox" checked={confirmed} disabled={!conflicts.length && !dirty}
               onChange={(event) => setConfirmed(event.target.checked)} />
@@ -427,6 +447,37 @@ function previewPrice(prices: ModelPrice | ChatPrices | null) {
       .join(" / ");
   }
   return String(single.credits_per_unit ?? "待配置");
+}
+
+/**
+ * 旧售价冲突项的价格文本。
+ *
+ * 后端的 `legacy_price`/`proposed_price` 结构与预览价格一致（对话嵌套、
+ * 图片按规格带 specs），必须保留单位与规格：旧映射上被冻结的真实金额
+ * 与标准价不同，只展示标准价自比会让管理员核对不到冲突本身。
+ *
+ * Args:
+ *   prices: 冲突里带出的价格结构。
+ */
+function legacyPriceText(prices: unknown) {
+  if (!prices || typeof prices !== "object") return "—";
+  const record = prices as Record<string, unknown>;
+  // 对话：嵌套三段。
+  if ("input_tokens" in record) {
+    const chat = record as unknown as ChatPrices;
+    return chatSegments.map((segment) => {
+      const price = chat[segment.key];
+      return `${segment.label} ${price?.credits_per_unit ?? "待配置"}`;
+    }).join(" / ");
+  }
+  const single = record as unknown as ModelPrice;
+  if (single.unit === "spec" && single.specs?.length) {
+    return single.specs
+      .map((spec) => `${spec.key || "未命名规格"} ${spec.credits_per_unit ?? "待配置"}`)
+      .join(" / ");
+  }
+  const amount = single.credits_per_unit ?? "待配置";
+  return `${amount} / ${unitLabel(single.unit, single.unit_size)}`;
 }
 
 /** 单位标识的中文名。 */
