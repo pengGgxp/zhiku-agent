@@ -10,7 +10,7 @@
 // - 能力测试会真实调用一次上游，可能产生费用；只在管理员显式确认后发出，
 //   并固定 request_id 以避免重复计费。
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, ArrowRight, Download, Loader2, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { ApiError } from "../../app/api";
@@ -68,11 +68,41 @@ import { SupplierImageConfig } from "./supplier-image-config";
 import "./supplier-admin.css";
 
 const PAGE = "/admin/model-connections";
+const API = "/site/admin";
 
 export function SupplierModels({ id }: { id: string }) {
-  const connection = useAdminResource<SupplierConnection>(`${PAGE}/${encodeURIComponent(id)}`);
-  const mappings = useAdminResource<SupplierMapping[]>("/site/admin/model-mappings");
-  const models = useAdminResource<{ items: CatalogModel[] }>("/site/admin/unified-models?limit=200&offset=0");
+  // UI 路由与 API 路径刻意分开命名，避免把页面路径当作接口前缀。
+  const connection = useAdminResource<SupplierConnection>(`${API}/model-connections/${encodeURIComponent(id)}`);
+  const mappings = useAdminResource<SupplierMapping[]>(`${API}/model-mappings`);
+  // 标准模型可能超过单页 200 条：这里按页追加以覆盖全部可绑定项。
+  const [catalog, setCatalog] = useState<CatalogModel[]>([]);
+  const [catalogDone, setCatalogDone] = useState(false);
+  const [catalogError, setCatalogError] = useState("");
+  const catalogOffset = useRef(0);
+  /** 按页加载全部标准模型；目录超过 200 条时逐页追加。 */
+  const loadCatalog = useCallback(async () => {
+    let alive = true;
+    setCatalog([]); setCatalogDone(false); setCatalogError(""); catalogOffset.current = 0;
+    while (alive) {
+      try {
+        const page = await listModels({ limit: 200, offset: catalogOffset.current });
+        if (!alive) return;
+        setCatalog((current) => [...current, ...page.items]);
+        catalogOffset.current += page.items.length;
+        if (catalogOffset.current >= page.total || page.items.length === 0) {
+          setCatalogDone(true);
+          return;
+        }
+      } catch (caught: unknown) {
+        if (alive) setCatalogError(caught instanceof Error ? caught.message : "标准模型加载失败");
+        return;
+      }
+    }
+  }, []);
+  useEffect(() => {
+    void loadCatalog();
+    return () => { catalogOffset.current = Number.MAX_SAFE_INTEGER; };
+  }, [loadCatalog]);
 
   const own = useMemo(
     () => (mappings.data ?? []).filter((mapping) => mapping.connection_id === id),
@@ -127,7 +157,9 @@ export function SupplierModels({ id }: { id: string }) {
       发现只读取模型列表，不调用模型、不产生费用；是否启用、能力和成本倍率由你逐项决定。
     </p>
 
-    <AdminLoad loading={connection.loading || mappings.loading} error={mappings.error} retry={() => void mappings.reload()}>
+    <AdminLoad loading={connection.loading || mappings.loading || (!catalogDone && !catalogError)}
+      error={mappings.error || catalogError}
+      retry={() => { void mappings.reload(); void loadCatalog(); }}>
       {connection.data && <>
         <div className="supplier-footer-actions" style={{ marginBottom: "var(--form-section-gap)" }}>
           <button type="button" className="primary" disabled={busy}
@@ -176,7 +208,7 @@ export function SupplierModels({ id }: { id: string }) {
 
     {editing && connection.data && <MappingDialog connection={connection.data}
       mapping={editing === "new" ? null : editing}
-      catalog={models.data?.items ?? []}
+      catalog={catalog}
       close={() => setEditing(null)}
       done={async (message) => { setEditing(null); setNotice(message); await mappings.reload(); }} />}
 
