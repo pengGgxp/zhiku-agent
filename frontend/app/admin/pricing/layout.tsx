@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 
 const sections = [
-  { href: "/admin/pricing", label: "模型定价" },
+  { href: "/admin/pricing", label: "标准模型定价" },
   { href: "/admin/pricing/template", label: "平台价格" },
 ];
 
