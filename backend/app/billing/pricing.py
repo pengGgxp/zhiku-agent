@@ -60,11 +60,11 @@ def prices_read(rows, *, all_model=True):
 
 
 def complete(template):
-    if set(template) != set(CAPABILITIES):
-        return False
+    from app.billing.catalog_prices import price_for
+
     try:
-        return all(ModelPrice.model_validate(template[key]).enabled and template[key]["capability"] == key
-            for key in CAPABILITIES)
+        return all(ModelPrice.model_validate({**(price_for(template, key) or {}), "capability": key}).enabled
+                   for key in CAPABILITIES)
     except (ValueError, KeyError, TypeError):
         return False
 

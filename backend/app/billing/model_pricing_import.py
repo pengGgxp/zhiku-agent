@@ -12,10 +12,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from app.billing.calculator import package_read, reference_package
+from app.billing.catalog_prices import CHAT, price_for
 from app.billing.pricing import ModelPrice
 from app.identity.site_auth import site_admin
 from app.infra.db import get_db
-from app.models import CatalogModel
+from app.models import CatalogModel, SiteModelProvider
 
 SOURCE_URL = "https://models.dev/api.json"
 SOURCE_NAME = "models.dev"
@@ -122,6 +123,26 @@ def _source_key(provider_id, model_id):
     return f"{provider_id}:{model_id}"
 
 
+def _chat_policy(prices):
+    result = {}
+    for key in CHAT:
+        price = price_for(prices, key)
+        if price:
+            result[key] = {"capability": key, "unit": price["unit"], "unit_size": price["unit_size"],
+                           "credits_per_unit": price.get("credits_per_unit"), "enabled": price.get("enabled", True)}
+    return result
+
+
+def _comparison(prices):
+    return {key: {**price, "credits_per_unit": Decimal(str(price["credits_per_unit"]))
+                 if price["credits_per_unit"] is not None else None} for key, price in _chat_policy(prices).items()}
+
+
+def _legacy_conflict(db, existing):
+    return bool(existing and any(_chat_policy(prices) for prices in db.scalars(select(SiteModelProvider.legacy_prices)
+                                      .where(SiteModelProvider.model_id == existing.id))))
+
+
 def _model_entry(provider_id, provider, model_id, model, credits_per_yuan, existing):
     source_key = _source_key(provider_id, model_id)
     cost = model.get("cost") or {}
@@ -152,7 +173,10 @@ def _model_entry(provider_id, provider, model_id, model, credits_per_yuan, exist
         action, reason = "skipped", "tiered_cost"
     elif len(prices) != 3:
         action, reason = "skipped", reasons[0] if reasons else "missing_capability_price"
-    elif existing and existing.prices == prices and existing.source_metadata.get("name") == model.get("name", model_id) and existing.source_metadata.get("modalities", {}) == model.get("modalities", {}) and existing.source_metadata.get("context_limit") == (model.get("limit") or {}).get("context") and existing.source_metadata.get("output_limit") == (model.get("limit") or {}).get("output") and existing.source_metadata.get("cost_usd_per_1m") == cost:
+    elif existing and _comparison(existing.prices) == _comparison(prices) and all(
+        existing.source_metadata.get(key, {} if key == "modalities" else None) == metadata[key]
+        for key in ("name", "modalities", "context_limit", "output_limit", "cost_usd_per_1m")
+    ):
         action, reason = "unchanged", None
     elif existing:
         action, reason = "updated", None
@@ -164,7 +188,7 @@ def _model_entry(provider_id, provider, model_id, model, credits_per_yuan, exist
             "output_limit": metadata["output_limit"], "prices": cost, "currency": "USD", "unit": "per_1m_tokens",
             "status": status, "action": action, "reason": reason, "metadata": metadata,
             "after": {"policies": list(prices.values())} if action != "skipped" else None,
-            "before": {"policies": list(existing.prices.values())} if existing else None,
+            "before": {"policies": list(_chat_policy(existing.prices).values())} if existing else None,
             "catalog_model_id": str(existing.id) if existing else None,
             "version": existing.version if existing else None}
 
@@ -192,7 +216,7 @@ def _catalog_lookup(db):
 
 def _manual_warning(existing):
     return bool(existing and existing.source_metadata.get("imported_prices") is not None
-                and existing.prices != existing.source_metadata["imported_prices"])
+                and _comparison(existing.prices) != _comparison(existing.source_metadata["imported_prices"]))
 
 
 @router.get("/models.dev")
@@ -206,7 +230,9 @@ def directory(refresh: bool = False, db=Depends(get_db), actor=Depends(site_admi
         entry["metadata"]["source_version"] = source["version"]
         existing = lookup.get(entry["model_id"])
         if _manual_warning(existing):
-            entry["warnings"] = ["manual_pricing"]
+            entry.setdefault("warnings", []).append("manual_pricing")
+        if _legacy_conflict(db, existing):
+            entry.setdefault("warnings", []).append("legacy_price_conflict")
     return {"source": source, "reference": {"credits_per_cny": format(rate.normalize(), "f"), "unit": "CNY", "usd_cny_rate": "1", "package": package_info, "fingerprint": fingerprint}, "models": entries}
 
 
@@ -226,7 +252,9 @@ def preview(payload: PreviewInput, db=Depends(get_db), actor=Depends(site_admin)
         entry["metadata"]["source_version"] = source["version"]
         existing = lookup.get(entry["model_id"])
         if _manual_warning(existing):
-            entry["warnings"] = ["manual_pricing"]
+            entry.setdefault("warnings", []).append("manual_pricing")
+        if _legacy_conflict(db, existing):
+            entry.setdefault("warnings", []).append("legacy_price_conflict")
     return {"source": source, "reference": {"credits_per_cny": format(rate.normalize(), "f"), "unit": "CNY", "usd_cny_rate": "1", "package": package_info, "fingerprint": fingerprint}, "items": items}
 
 
@@ -263,9 +291,14 @@ def apply(payload: ApplyInput, db=Depends(get_db), actor=Depends(site_admin)):
         if selection.action == "update":
             if selection.catalog_model_id is None or selection.version is None or existing is None or selection.catalog_model_id != existing.id or selection.version != existing.version:
                 skipped.append({"model_id": selection.model_id, "reason": "version_conflict"}); continue
+            if _legacy_conflict(db, existing):
+                skipped.append({"model_id": selection.model_id, "reason": "legacy_price_conflict"}); continue
             entry["metadata"]["fetched_at"] = source["fetched_at"]
             entry["metadata"]["source_version"] = source["version"]
-            existing.prices = {p["capability"]: p for p in entry["after"]["policies"]}; existing.version += 1
+            imported = {p["capability"]: p for p in entry["after"]["policies"]}
+            existing.prices = {**{key: value for key, value in existing.prices.items() if key != "chat"}, **imported}
+            existing.capabilities = sorted(set(existing.capabilities or []) | {"chat"})
+            existing.version += 1
             entry["metadata"]["imported_prices"] = {p["capability"]: p for p in entry["after"]["policies"]}
             existing.source_metadata = entry["metadata"]
             applied.append({"model_id": selection.model_id, "catalog_model_id": str(existing.id), "version": existing.version, "action": "updated"})
@@ -276,7 +309,8 @@ def apply(payload: ApplyInput, db=Depends(get_db), actor=Depends(site_admin)):
             entry["metadata"]["source_version"] = source["version"]
             policies = {p["capability"]: p for p in entry["after"]["policies"]}
             entry["metadata"]["imported_prices"] = policies
-            row = CatalogModel(name=entry["name"], prices=policies, source_metadata=entry["metadata"], source_key=selection.model_id, version=1)
+            row = CatalogModel(name=entry["name"], capabilities=["chat"], prices=policies,
+                               source_metadata=entry["metadata"], source_key=selection.model_id, version=1)
             db.add(row); db.flush(); lookup[selection.model_id] = row
             applied.append({"model_id": selection.model_id, "catalog_model_id": str(row.id), "version": 1, "action": "new"})
     db.commit()

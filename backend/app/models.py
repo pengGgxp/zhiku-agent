@@ -197,7 +197,9 @@ class CreditLedgerEntry(Base):
 
 class ModelConnection(Base):
     __tablename__ = "model_connections"
-    __table_args__ = (CheckConstraint("api_protocol IN ('chat_completions', 'responses', 'anthropic', 'gemini')",
+    __table_args__ = (CheckConstraint("api_protocol IN ('chat_completions', 'responses', 'anthropic', 'gemini', "
+                                     "'openai_images', 'openai_responses_images', 'gemini_images', "
+                                     "'openai_embeddings', 'gemini_embeddings', 'openai_rerank', 'cohere_rerank', 'custom')",
                                      name="ck_model_connection_protocol"),
                       CheckConstraint("default_multiplier BETWEEN 0 AND 1000",
                                       name="ck_model_connection_multiplier"))
@@ -219,9 +221,13 @@ class ModelConnection(Base):
 
 class CatalogModel(Base):
     __tablename__ = "catalog_models"
+    __table_args__ = (CheckConstraint("sales_multiplier BETWEEN 0 AND 1000", name="ck_catalog_model_sales_multiplier"),)
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     name: Mapped[str] = mapped_column(String(120))
+    capabilities: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
     prices: Mapped[dict] = mapped_column(JSON, default=dict)
+    cost_prices: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    sales_multiplier: Mapped[Decimal] = mapped_column(Numeric(8, 4), default=Decimal(1), server_default="1")
     template_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     version: Mapped[int] = mapped_column(Integer, default=1)
     source_key: Mapped[str | None] = mapped_column(String(500), nullable=True, unique=True)
@@ -233,12 +239,20 @@ class SiteModelProvider(Base):
     __table_args__ = (
         UniqueConstraint("connection_id", "model", name="uq_connection_model"),
         CheckConstraint("multiplier_override BETWEEN 0 AND 1000", name="ck_model_mapping_multiplier"),
+        CheckConstraint("embedding_dimension IS NULL OR embedding_dimension > 0",
+                        name="ck_site_model_provider_embedding_dimension"),
     )
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     connection_id: Mapped[UUID] = mapped_column(ForeignKey("model_connections.id"), index=True)
     model_id: Mapped[UUID] = mapped_column(ForeignKey("catalog_models.id"), index=True)
     catalog_model: Mapped[CatalogModel] = relationship()
     multiplier_override: Mapped[Decimal | None] = mapped_column(Numeric(8, 4), nullable=True)
+    capabilities: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    legacy_prices: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    legacy_cost_prices: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    priority: Mapped[int] = mapped_column(Integer, default=100, server_default="100")
+    embedding_revision: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    embedding_dimension: Mapped[int | None] = mapped_column(Integer, nullable=True)
     chat_protocol: Mapped[str] = mapped_column(String(30), default="chat_completions", server_default="chat_completions")
     supports_chat: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     image_config: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
@@ -275,8 +289,12 @@ class ThinkingTest(Base):
 class ImageModelSettings(Base):
     __tablename__ = "image_model_settings"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
-    generate_model_id: Mapped[UUID | None] = mapped_column(ForeignKey("site_model_providers.id"), nullable=True)
-    edit_model_id: Mapped[UUID | None] = mapped_column(ForeignKey("site_model_providers.id"), nullable=True)
+    generate_model_id: Mapped[UUID | None] = mapped_column(ForeignKey("catalog_models.id"), nullable=True)
+    edit_model_id: Mapped[UUID | None] = mapped_column(ForeignKey("catalog_models.id"), nullable=True)
+    generate_legacy_mapping_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("site_model_providers.id", ondelete="SET NULL"), nullable=True)
+    edit_legacy_mapping_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("site_model_providers.id", ondelete="SET NULL"), nullable=True)
     version: Mapped[int] = mapped_column(Integer, default=1)
 
 
@@ -667,6 +685,9 @@ class Document(Base):
     parsed_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     parser_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     parsing_metadata: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    embedding_space_key: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    embedding_space: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    pending_embedding_space: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     content_origin: Mapped[str] = mapped_column(String(30), default="uploaded", server_default="uploaded")
     status: Mapped[DocumentStatus] = mapped_column(
         SqlEnum(DocumentStatus), default=DocumentStatus.QUEUED
@@ -731,6 +752,8 @@ class Chunk(Base):
     source_locations: Mapped[list[dict]] = mapped_column(JSON, default=list, nullable=False)
     content_hash: Mapped[str] = mapped_column(String(64), index=True)
     embedding: Mapped[list[float] | None] = mapped_column(Vector(1024), nullable=True)
+    catalog_embedding: Mapped[list[float] | None] = mapped_column(Vector(), nullable=True)
+    pending_embedding: Mapped[list[float] | None] = mapped_column(Vector(), nullable=True)
     embedding_status: Mapped[EmbeddingStatus] = mapped_column(
         SqlEnum(EmbeddingStatus), default=EmbeddingStatus.PENDING, nullable=False
     )
@@ -758,6 +781,8 @@ class IngestionJob(Base):
     metering_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True))
     submission_pending: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     embedding_submitting: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    embedding_target: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    embedding_rebuild: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     retry_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     retry_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -780,6 +805,7 @@ class QueryTrace(Base):
     embedding_provider: Mapped[str | None] = mapped_column(String(100), nullable=True)
     embedding_model: Mapped[str | None] = mapped_column(String(200), nullable=True)
     embedding_dimension: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    search_models: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     result_count: Mapped[int] = mapped_column(Integer, default=0)
     results: Mapped[list[dict]] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -913,6 +939,8 @@ class ChatMessage(Base):
     status: Mapped[str] = mapped_column(String(20), default="completed")
     request_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True, unique=True)
     provider_id: Mapped[UUID | None] = mapped_column(ForeignKey("llm_provider_configs.id"), nullable=True)
+    catalog_model_id: Mapped[UUID | None] = mapped_column(ForeignKey("catalog_models.id"), nullable=True, index=True)
+    catalog_model: Mapped[CatalogModel | None] = relationship()
     provider_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     provider: Mapped["LLMProviderConfig | None"] = relationship(lazy="selectin")
     model: Mapped[str | None] = mapped_column(String(200), nullable=True)

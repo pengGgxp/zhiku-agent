@@ -6,6 +6,7 @@ from app.billing.calculator import router as calculator_router
 from app.billing.model_pricing import router as model_pricing_router
 from app.billing.model_pricing_import import router as model_pricing_import_router
 from app.billing.pricing import router as pricing_router
+from app.billing.unified_models import router as unified_models_router
 from app.cloud_computer.runtime import admin_router as cloud_router
 from app.files.quotas import admin_router as quotas_router
 from app.files.settings import router as storage_router
@@ -31,6 +32,6 @@ for domain_router in (
     skill_uploads_router, pricing_router, model_pricing_router, calculator_router, site_router,
     search_router, quotas_router, payments_router, skills_router,
     suggestions_router, providers_router, connections_router, mapping_router, supplier_sync_router, image_models_router,
-    cloud_router, thinking_router,
+    cloud_router, thinking_router, unified_models_router,
 ):
     router.include_router(domain_router)

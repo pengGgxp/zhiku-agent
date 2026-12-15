@@ -11,7 +11,7 @@ from sqlalchemy.pool import StaticPool
 from app.billing import model_pricing_import as importer
 from app.infra.db import get_db
 from app.infra.db import Base
-from app.models import CatalogModel
+from app.models import CatalogModel, ModelConnection, SiteModelProvider
 
 SOURCE = "source-v1"
 FINGERPRINT = "package-v1"
@@ -35,6 +35,8 @@ def fake_reference(_db):
 def admin_app(monkeypatch):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     CatalogModel.__table__.create(engine)
+    ModelConnection.__table__.create(engine)
+    SiteModelProvider.__table__.create(engine)
     db = Session(engine)
     app = FastAPI()
     app.include_router(importer.router)
@@ -126,6 +128,36 @@ def test_manual_price_warning_and_explicit_override(admin_app):
         "selections": [{"model_id": "provider-a:model-a", "action": "update", "catalog_model_id": str(row.id), "version": row.version, "allow_manual_override": True}],
     })
     assert applied.status_code == 200 and applied.json()["applied"][0]["action"] == "updated"
+
+
+def test_import_keeps_independent_image_prices_and_cannot_replace_legacy_chat_sale(admin_app):
+    client, db, _ = admin_app
+    created = apply_new(client).json()["applied"][0]
+    model = db.get(CatalogModel, UUID(created["catalog_model_id"]))
+    image_price = {"unit": "images", "unit_size": 1, "credits_per_unit": "2", "enabled": True}
+    model.capabilities = ["chat", "image_generation"]
+    model.prices = {"image_generation": image_price,
+                    "chat": {key.removeprefix("llm_"): value for key, value in model.prices.items()}}
+    db.commit()
+    endpoint = "/site/admin/model-pricing/import"
+    preview = client.post(f"{endpoint}/preview", json={"source_version": SOURCE}).json()["items"][0]
+    assert preview["action"] == "unchanged" and "warnings" not in preview
+    assert len(preview["before"]["policies"]) == 3
+    payload = {"source_version": SOURCE, "reference_fingerprint": FINGERPRINT, "selections": [
+        {"model_id": "provider-a:model-a", "action": "update", "catalog_model_id": str(model.id),
+         "version": model.version, "allow_manual_override": True}]}
+    assert client.post(f"{endpoint}/apply", json=payload).json()["applied"]
+    db.refresh(model)
+    assert model.prices["image_generation"] == image_price
+    connection = ModelConnection(name="legacy", base_url="https://example.invalid", encrypted_api_key="fixture")
+    db.add(connection)
+    db.flush()
+    db.add(SiteModelProvider(connection_id=connection.id, model_id=model.id, key="legacy", name="legacy", model="old",
+                             legacy_prices={"llm_input_tokens": {**model.prices["llm_input_tokens"], "credits_per_unit": "77"}}))
+    db.commit()
+    payload["selections"][0]["version"] = model.version
+    result = client.post(f"{endpoint}/apply", json=payload).json()
+    assert result["applied"] == [] and result["skipped"][0]["reason"] == "legacy_price_conflict"
 
 
 def test_refresh_failure_is_rejected_without_write(admin_app, monkeypatch):

@@ -8,7 +8,8 @@ from sqlalchemy import func, select
 from app.billing.credits import CreditError, _entry, authorization_hold, ensure_account, release_hold
 from app.model_runtime.client import measured_usage
 from app.models import ModelBillingSettings, ModelCallUsage, ModelUsageRequest, SearchToolCall, UsageEvent
-from app.billing.workspace import context_for_workspace, resolve_prices, multiplier, allocate, finish_operation
+from app.billing.workspace import context_for_workspace, resolve_prices, multiplier, allocate, finish_operation, chat_admission_prices
+from app.billing.catalog_prices import margin_fields
 from app.billing.amounts import exact_charge
 
 CAPABILITIES = ("llm_input_tokens", "llm_cached_input_tokens", "llm_output_tokens")
@@ -32,9 +33,10 @@ def pending_credits(db, account_id):
 
 def _pay(db, account, row):
     if row.credits:
+        catalog = row.formula_version == "catalog_usage_v1"
         _entry(db, account, actor_user_id=row.actor_user_id, amount=-row.credits,
-            kind="usage_settlement", idempotency_key=f"model:{row.request_id}:charge",
-            metadata={"request_id": str(row.request_id), "capability": "model_tokens"})
+            kind="usage_settlement", idempotency_key=f"{'catalog' if catalog else 'model'}:{row.request_id}:charge",
+            metadata=row.billing_context["usage"] if catalog else {"request_id": str(row.request_id), "capability": "model_tokens"})
     row.status = "settled"
 
 
@@ -49,13 +51,17 @@ def settle_pending(db, account_id, hold=0):
         _pay(db, account, row)
 
 
-def start_request(db, account_id, actor_user_id, request_id, provider_id, hold, *, search_config=None, tool_only=False):
+def start_request(db, account_id, actor_user_id, request_id, provider_id, hold, *, search_config=None, tool_only=False,
+                  model_id=None):
     account = ensure_account(db, account_id)
     existing = db.get(ModelUsageRequest, request_id, populate_existing=True)
     if existing:
         raise HTTPException(409, "模型请求已存在，请勿重复提交")
     context = context_for_workspace(db, account_id)
-    prices = {} if tool_only else price_snapshot(db, account_id, provider_id, context=context)
+    prices = {} if tool_only else (
+        chat_admission_prices(db, account_id, provider_id, context, model_id=model_id)
+        if model_id is not None or context["source_mode"] == "shared"
+        else price_snapshot(db, account_id, provider_id, context=context))
     context.update(model_provider_id=str(provider_id), model_prices=prices)
     if search_config:
         context["search"] = search_config.snapshot()
@@ -144,7 +150,8 @@ def finalize_request(db, request_id, outcome):
         db.add(UsageEvent(account_id=row.account_id, actor_user_id=row.actor_user_id,
             request_id=request_id, provider_id=call.provider_id, provider_key=call.provider_key,
             capability=capability, units=units, credits=credits, policy_version=price["version"],
-            policy_snapshot={**price, "capability": capability, "formula_version": row.formula_version,
+             policy_snapshot={**price, "capability": capability, "formula_version": row.formula_version,
+                 **margin_fields(price, units, credits),
                 "model": call.model, "provider_id": str(call.provider_id) if call.provider_id else None,
                 **{key: row.billing_context.get(key, default) for key, default in (
                     ("source_mode", "legacy"), ("multiplier_percent", 100), ("multiplier_version", 0))}},
