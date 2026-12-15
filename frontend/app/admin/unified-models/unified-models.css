@@ -408,6 +408,20 @@
     padding: var(--form-gap) 0;
   }
 
+  /* 用量表 7 列在窄屏保留 928px 溢出，重排为两列并让时间行跨满。 */
+  .unified-usage-table .unified-catalog-head {
+    display: none;
+  }
+
+  .unified-usage-table .unified-catalog-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .unified-usage-table .unified-identity,
+  .unified-usage-table .unified-chips {
+    grid-column: 1 / -1;
+  }
+
   .unified-identity,
   .unified-chips,
   .unified-sale {
