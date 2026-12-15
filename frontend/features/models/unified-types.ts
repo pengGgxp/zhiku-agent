@@ -20,12 +20,14 @@ import {
   type ModelPrice,
   type ModelPrices,
   type PriceUnit,
+  type PublicModel,
 } from "../../lib/unified-models/types";
 
 export { MODEL_CAPABILITIES };
 export type {
   CatalogModel, ChatPrices, DecimalString, ImagePriceSpec,
   ModelCapability, ModelPrice, ModelPrices, PriceUnit,
+  PublicModel,
 };
 
 /** 能力的中文名。 */
