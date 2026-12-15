@@ -1,8 +1,12 @@
 import hashlib
+import os
+import subprocess
+import sys
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
 from app.files import preview_access as file_preview_access
@@ -22,6 +26,34 @@ from test_cloud_computer_mount import MemoryMount
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+@pytest.fixture
+def original_migration_database(auth_postgres):
+    # 离线迁移扫描全库并提交；让独立数据库和内存存储只包含同一批原件。
+    name = f"rag_auth_test_originals_{uuid4().hex}"
+    url = auth_postgres.url.set(database=name)
+    admin = create_engine(url.set(database="postgres"), isolation_level="AUTOCOMMIT")
+    try:
+        with admin.connect() as connection:
+            connection.execute(text(f'CREATE DATABASE "{name}"'))
+        try:
+            database_url = url.render_as_string(hide_password=False)
+            result = subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"],
+                cwd=Path(__file__).resolve().parents[1],
+                env={**os.environ, "DATABASE_URL": database_url, "MIGRATION_DATABASE_URL": database_url},
+                capture_output=True, timeout=90)
+            assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+            engine = create_engine(url)
+            try:
+                yield engine
+            finally:
+                engine.dispose()
+        finally:
+            with admin.connect() as connection:
+                connection.execute(text(f'DROP DATABASE "{name}"'))
+    finally:
+        admin.dispose()
 
 
 def test_upload_replace_delete_restore_and_historical_citation(accounts, monkeypatch):
@@ -104,9 +136,9 @@ def test_upload_replace_delete_restore_and_historical_citation(accounts, monkeyp
     assert owner.get("/resources").json()["items"] == []
 
 
-def test_migration_replays_and_preserves_current_vectors_and_legacy_citations(auth_postgres):
+def test_migration_replays_and_preserves_current_vectors_and_legacy_citations(original_migration_database):
     store = MemoryMount()
-    with Session(auth_postgres) as db:
+    with Session(original_migration_database) as db:
         user = auth.create_user(db, f"migration-{uuid4().hex}@example.com", "Migration")
         kb = KnowledgeBase(account_id=user.id, owner_id=user.id, name="Migration test")
         db.add(kb)
