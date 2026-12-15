@@ -1,5 +1,7 @@
+import secrets
+from datetime import timedelta
 from decimal import Decimal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -7,14 +9,68 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.billing.credits import ensure_account
+from app.identity.auth import COOKIE, digest, now
 from app.knowledge import retrieval
 from app.knowledge.ingestion import pipeline
 from app.knowledge.ingestion.embedding import EmbeddingProviderError, OpenAICompatibleEmbeddingProvider
 from app.knowledge.ingestion.embedding_space import endpoint_digest, space_key
 from app.infra.config import Settings
-from app.models import (BillingSnapshot, CatalogModel, DocumentStatus, IngestionJob, JobState,
-                        ModelConnection, SearchModelSettings, SiteModelProvider, UsageEvent, UsagePolicy)
-from test_retrieval import add_document, add_library, retrieval_client  # noqa: F401
+from app.models import (BillingSnapshot, CatalogModel, DocumentStatus, IngestionJob, JobState, KnowledgeBase,
+                        LoginSession, ModelConnection, QueryTrace, SearchModelSettings, SiteModelProvider,
+                        UsageEvent, UsagePolicy, User)
+import test_retrieval
+from test_retrieval import add_document, retrieval_client  # noqa: F401
+
+
+@pytest.fixture
+def isolated_retrieval_client(request, monkeypatch):
+    account_id = uuid4()
+
+    def authenticate(http, db):
+        # 复用检索 fixture 的事务和真实会话，不复用共享库里的固定账号。
+        user = User(id=account_id, email=f"retrieval-{account_id.hex}@example.com", name="Retrieval owner")
+        db.add(user)
+        db.flush()
+        raw, csrf = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
+        db.add(LoginSession(token_hash=digest(raw), user_id=account_id, csrf_token=csrf,
+                            expires_at=now() + timedelta(hours=1)))
+        db.commit()
+        http.cookies.set(COOKIE, raw)
+        http.headers.update({"X-RAG-Request": "1", "X-CSRF-Token": csrf})
+        return user
+
+    monkeypatch.setattr(test_retrieval, "authenticate", authenticate)
+    client, db = request.getfixturevalue("retrieval_client")
+    settings = db.get(SearchModelSettings, 1, with_for_update=True)
+    if settings is not None:
+        # 提交只释放 SAVEPOINT；PostgreSQL 外层事务回滚时还原站点配置。
+        settings.embedding_model_id = settings.rerank_model_id = None
+        db.commit()
+    return client, db, account_id
+
+
+def add_library(db, account_id):
+    library = KnowledgeBase(account_id=account_id, owner_id=account_id, name="Unified retrieval test")
+    db.add(library)
+    db.commit()
+    return library
+
+
+def trace_id(db, library, payload):
+    identifier = UUID(payload["trace"]["id"])
+    assert db.scalar(select(QueryTrace.id).where(QueryTrace.id == identifier,
+        QueryTrace.owner_id == library.account_id, QueryTrace.knowledge_base_id == library.id)) == identifier
+    return identifier
+
+
+def usage_events(db, account_id, *request_ids):
+    return db.scalars(select(UsageEvent).where(UsageEvent.account_id == account_id,
+        UsageEvent.request_id.in_(request_ids))).all()
+
+
+def rerank_snapshot(db, account_id, request_id):
+    return db.scalars(select(BillingSnapshot).where(BillingSnapshot.account_id == account_id,
+        BillingSnapshot.request_id == request_id, BillingSnapshot.event_key == "rerank")).one()
 
 
 def configure(db, monkeypatch, capability, suffix="main", *, unit=None, dimension=3):
@@ -30,7 +86,7 @@ def configure(db, monkeypatch, capability, suffix="main", *, unit=None, dimensio
     db.add_all([model, connection])
     db.flush()
     mapping = SiteModelProvider(connection_id=connection.id, model_id=model.id, name=suffix,
-        key=f"{capability}-{suffix}", model=f"upstream-{suffix}", enabled=True, supports_chat=False,
+        key=f"{capability}-{suffix}-{uuid4().hex}", model=f"upstream-{suffix}", enabled=True, supports_chat=False,
         capabilities=[capability], embedding_dimension=dimension, embedding_revision="v1")
     db.add(mapping)
     db.commit()
@@ -65,11 +121,11 @@ def with_provider(monkeypatch):
         monkeypatch.setattr(module, "OpenAICompatibleEmbeddingProvider", OpenAICompatibleEmbeddingProvider)
 
 
-def test_managed_spaces_are_scoped_and_deduplicated_without_cross_space_distances(retrieval_client, monkeypatch):
-    client, db = retrieval_client
+def test_managed_spaces_are_scoped_and_deduplicated_without_cross_space_distances(isolated_retrieval_client, monkeypatch):
+    client, db, account_id = isolated_retrieval_client
     with_provider(monkeypatch)
-    library = add_library(db)
-    other = add_library(db)
+    library = add_library(db, account_id)
+    other = add_library(db, account_id)
     model, mapping = configure(db, monkeypatch, "embedding", "one")
     _, outside_mapping = configure(db, monkeypatch, "embedding", "outside")
     first = index_doc(db, library, mapping, "first semantic match")
@@ -99,17 +155,18 @@ def test_managed_spaces_are_scoped_and_deduplicated_without_cross_space_distance
     payload = response.json()
     assert {row["chunk"]["document_id"] for row in payload["results"]} == {str(first.id), str(second.id)}
     assert requests == [("https://one.invalid/v1/embeddings", {"model": "upstream-one", "input": ["unrelated"]})]
-    events = db.scalars(select(UsageEvent)).all()
+    request_id = trace_id(db, library, payload)
+    events = usage_events(db, account_id, request_id)
     assert [(row.capability, row.units, row.credits) for row in events] == [("embedding", 7, Decimal("0.7"))]
     assert events[0].request_id == UUID(payload["trace"]["id"])
     assert {entry["status"] for entry in payload["trace"]["search_models"]["embedding"]} == {"complete", "unavailable"}
 
 
 @pytest.mark.parametrize("mode", ["success", "invalid", "missing_usage", "free", "insufficient"])
-def test_rerank_runs_after_scope_cap_and_preserves_fallback(retrieval_client, monkeypatch, mode):
-    client, db = retrieval_client
-    library = add_library(db)
-    other = add_library(db)
+def test_rerank_runs_after_scope_cap_and_preserves_fallback(isolated_retrieval_client, monkeypatch, mode):
+    client, db, account_id = isolated_retrieval_client
+    library = add_library(db, account_id)
+    other = add_library(db, account_id)
     for index in range(42):
         add_document(db, library, f"needle sample {index}")
     add_document(db, other, "needle OUTSIDE")
@@ -145,21 +202,23 @@ def test_rerank_runs_after_scope_cap_and_preserves_fallback(retrieval_client, mo
         assert payload["trace"]["results"][0]["fused_rank"] == 40
         assert payload["trace"]["results"][0]["rerank_score"] == 0.95
         assert payload["results"][0]["score"] >= payload["results"][1]["score"]
-    events = db.scalars(select(UsageEvent)).all()
+    request_id = trace_id(db, library, payload)
+    assert usage_events(db, account_id, trace_id(db, library, baseline)) == []
+    events = usage_events(db, account_id, request_id)
     if mode in {"success", "free"}:
         assert [(row.capability, row.units, row.credits) for row in events] == [
             ("rerank", 1, Decimal(0) if mode == "free" else Decimal("0.1"))]
     else:
         assert events == []
     if mode == "missing_usage":
-        snapshot = db.scalar(select(BillingSnapshot).where(BillingSnapshot.event_key == "rerank"))
+        snapshot = rerank_snapshot(db, account_id, request_id)
         assert snapshot.status == "usage_missing"
 
 
-def test_explicit_rebuild_preserves_legacy_until_atomic_success(retrieval_client, monkeypatch):
-    client, db = retrieval_client
+def test_explicit_rebuild_preserves_legacy_until_atomic_success(isolated_retrieval_client, monkeypatch):
+    client, db, account_id = isolated_retrieval_client
     with_provider(monkeypatch)
-    library = add_library(db)
+    library = add_library(db, account_id)
     document = add_document(db, library, "needle keep citation location")
     chunk = document.chunks[0]
     chunk.embedding = [1] + [0] * 1023
@@ -209,13 +268,16 @@ def test_explicit_rebuild_preserves_legacy_until_atomic_success(retrieval_client
     assert indexed.pending_embedding is None and doc.pending_embedding_space is None
     assert (indexed.char_start, indexed.char_end, indexed.text) == (0, len("needle keep citation location"),
                                                                      "needle keep citation location")
-    assert [(row.capability, row.units, row.credits) for row in db.scalars(select(UsageEvent))] == [
+    assert db.get(IngestionJob, retry_id).metering_id == job_id
+    events = usage_events(db, account_id, job_id, retry_id)
+    assert [(row.capability, row.units, row.credits) for row in events] == [
         ("embedding", 1, Decimal("0.1"))]
+    assert events[0].request_id == job_id
 
 
-def test_legacy_and_multiple_managed_spaces_use_independent_requests(retrieval_client, monkeypatch):
-    client, db = retrieval_client
-    library = add_library(db)
+def test_legacy_and_multiple_managed_spaces_use_independent_requests(isolated_retrieval_client, monkeypatch):
+    client, db, account_id = isolated_retrieval_client
+    library = add_library(db, account_id)
     _, first_mapping = configure(db, monkeypatch, "embedding", "space-one", unit="requests")
     _, second_mapping = configure(db, monkeypatch, "embedding", "space-two", unit="requests", dimension=4)
     new_default, _ = configure(db, monkeypatch, "embedding", "new-default", unit="requests")
@@ -242,15 +304,15 @@ def test_legacy_and_multiple_managed_spaces_use_independent_requests(retrieval_c
     payload = response.json()
     assert {row["chunk"]["document_id"] for row in payload["results"]} == {str(first.id), str(second.id), str(legacy.id)}
     assert sorted(requests) == [f"https://{name}.invalid/v1/embeddings" for name in ("legacy", "space-one", "space-two")]
-    events = db.scalars(select(UsageEvent)).all()
+    events = usage_events(db, account_id, trace_id(db, library, payload))
     assert len(events) == 2 and len({row.idempotency_key for row in events}) == 2
     assert all(row.units == 1 and row.request_id == UUID(payload["trace"]["id"]) for row in events)
 
 
-def test_rebuild_switches_between_managed_dimensions(retrieval_client, monkeypatch):
-    client, db = retrieval_client
+def test_rebuild_switches_between_managed_dimensions(isolated_retrieval_client, monkeypatch):
+    client, db, account_id = isolated_retrieval_client
     with_provider(monkeypatch)
-    library = add_library(db)
+    library = add_library(db, account_id)
     model, mapping = configure(db, monkeypatch, "embedding", "change-dimension", unit="free")
     select_default(db, "embedding", model.id)
     document = index_doc(db, library, mapping, "stable original content")
@@ -267,18 +329,19 @@ def test_rebuild_switches_between_managed_dimensions(retrieval_client, monkeypat
         return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1, 0, 0, 0]}]})
 
     monkeypatch.setattr(httpx, "post", fake_post)
-    pipeline._embed_document(db, document_id, UUID(response.json()["id"]))
+    job_id = UUID(response.json()["id"])
+    pipeline._embed_document(db, document_id, job_id)
     document = db.get(type(document), document_id)
     assert document.embedding_space_key != original_key
     assert document.embedding_space["dimension"] == 4
     assert len(document.chunks[0].catalog_embedding) == 4
-    assert db.scalar(select(UsageEvent)).credits == 0
+    assert [row.credits for row in usage_events(db, account_id, job_id)] == [0]
 
 
 @pytest.mark.parametrize("mode", ["unselected", "selected", "unavailable"])
-def test_new_ingestion_uses_explicit_embedding_default_or_legacy(retrieval_client, monkeypatch, mode):
-    _, db = retrieval_client
-    library = add_library(db)
+def test_new_ingestion_uses_explicit_embedding_default_or_legacy(isolated_retrieval_client, monkeypatch, mode):
+    _, db, account_id = isolated_retrieval_client
+    library = add_library(db, account_id)
     selected, mapping = configure(db, monkeypatch, "embedding", "selected", unit="requests")
     _, alternative = configure(db, monkeypatch, "embedding", "higher-priority", unit="requests")
     alternative.priority = 100
@@ -286,7 +349,7 @@ def test_new_ingestion_uses_explicit_embedding_default_or_legacy(retrieval_clien
     select_default(db, "embedding", None if mode == "unselected" else selected.id)
     selected_id = selected.id
     pending = add_document(db, library, "new content", status=DocumentStatus.QUEUED)
-    document_id, account_id = pending.id, library.account_id
+    document_id = pending.id
     job = IngestionJob(document_id=document_id, original_revision=pending.original_revision,
                        original_hash=pending.content_hash, phase="indexing")
     db.add(job)
@@ -312,13 +375,13 @@ def test_new_ingestion_uses_explicit_embedding_default_or_legacy(retrieval_clien
         assert exc.value.status_code == 503
         assert db.get(IngestionJob, job_id).state == JobState.FAILED
         assert requests == []
-        assert db.scalars(select(UsageEvent).where(UsageEvent.account_id == account_id)).all() == []
+        assert usage_events(db, account_id, job_id) == []
         return
 
     pipeline._embed_document(db, document_id, job_id)
     indexed = db.get(type(pending), document_id)
     assert indexed.status == DocumentStatus.READY
-    events = db.scalars(select(UsageEvent).where(UsageEvent.account_id == account_id)).all()
+    events = usage_events(db, account_id, job_id)
     if mode == "unselected":
         assert requests == ["https://legacy.invalid/v1/embeddings"]
         assert indexed.embedding_space["type"] == "legacy"
@@ -331,9 +394,9 @@ def test_new_ingestion_uses_explicit_embedding_default_or_legacy(retrieval_clien
         assert [(row.capability, row.units) for row in events] == [("embedding", 1)]
 
 
-def test_rerank_default_never_falls_back_to_another_standard_model(retrieval_client, monkeypatch):
-    client, db = retrieval_client
-    library = add_library(db)
+def test_rerank_default_never_falls_back_to_another_standard_model(isolated_retrieval_client, monkeypatch):
+    client, db, account_id = isolated_retrieval_client
+    library = add_library(db, account_id)
     add_document(db, library, "needle needle needle")
     add_document(db, library, "needle")
     selected, selected_mapping = configure(db, monkeypatch, "rerank", "selected")
@@ -348,10 +411,13 @@ def test_rerank_default_never_falls_back_to_another_standard_model(retrieval_cli
 
     monkeypatch.setattr(httpx, "post", fake_post)
 
+    request_ids = []
+
     def search():
         response = client.post(f"/knowledge-bases/{library.id}/retrieval", json={"query": "needle"})
         assert response.status_code == 200, response.text
         payload = response.json()
+        request_ids.append(trace_id(db, library, payload))
         return ([row["chunk"]["id"] for row in payload["results"]],
                 payload["trace"]["search_models"]["rerank"])
 
@@ -367,7 +433,9 @@ def test_rerank_default_never_falls_back_to_another_standard_model(retrieval_cli
     select_default(db, "rerank", None)
     assert search() == (original, None)
     assert requests == ["https://selected.invalid/v1/rerank", "https://higher-priority.invalid/v1/rerank"]
-    assert [row.capability for row in db.scalars(select(UsageEvent))] == ["rerank", "rerank"]
+    events = usage_events(db, account_id, *request_ids)
+    assert [row.capability for row in events] == ["rerank", "rerank"]
+    assert {row.request_id for row in events} == {request_ids[1], request_ids[3]}
 
 
 @pytest.mark.parametrize("failure,backup,attempt_status", [
@@ -380,9 +448,9 @@ def test_rerank_default_never_falls_back_to_another_standard_model(retrieval_cli
     (429, "disabled", "not_executed"),
     (429, "different_sale", "not_executed"),
 ])
-def test_rerank_only_switches_after_a_definite_non_execution(retrieval_client, monkeypatch, failure, backup, attempt_status):
-    client, db = retrieval_client
-    library = add_library(db)
+def test_rerank_only_switches_after_a_definite_non_execution(isolated_retrieval_client, monkeypatch, failure, backup, attempt_status):
+    client, db, account_id = isolated_retrieval_client
+    library = add_library(db, account_id)
     first = add_document(db, library, "needle needle needle")
     second = add_document(db, library, "needle")
     primary, primary_mapping = configure(db, monkeypatch, "rerank", "primary")
@@ -428,11 +496,12 @@ def test_rerank_only_switches_after_a_definite_non_execution(retrieval_client, m
     }
     assert called == [("https://primary.invalid/v1/rerank", "upstream-primary")] + (
         [("https://secondary.invalid/v1/rerank", "upstream-secondary")] if succeeds else [])
-    snapshot = db.scalar(select(BillingSnapshot).where(BillingSnapshot.event_key == "rerank"))
+    request_id = trace_id(db, library, result)
+    snapshot = rerank_snapshot(db, account_id, request_id)
     receipts = snapshot.context["rerank_attempts"]
     assert [(row["mapping_id"], row["status"]) for row in receipts] == [(str(primary_mapping_id), attempt_status)] + (
         [(str(secondary_mapping_id), "complete")] if succeeds else [])
-    events = db.scalars(select(UsageEvent)).all()
+    events = usage_events(db, account_id, request_id)
     if succeeds:
         assert snapshot.status == "complete"
         assert len(events) == 1
