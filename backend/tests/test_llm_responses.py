@@ -179,7 +179,7 @@ def test_conversation_tools_billing_and_history_use_responses(client, monkeypatc
     from app.models import BillingSnapshot, ChatMessage, ModelBillingSettings, ModelCallUsage, ModelConnection, SiteModelProvider
     from auth_helpers import model_id
     http, db, _ = client
-    selected = db.get(SiteModelProvider, UUID(model_id(http)))
+    selected = db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == UUID(model_id(http))))
     connection = db.get(ModelConnection, selected.connection_id)
     connection.api_protocol = "responses"
     selected.chat_protocol = "responses"
@@ -202,9 +202,11 @@ def test_conversation_tools_billing_and_history_use_responses(client, monkeypatc
             sse(handler, {"type": "response.output_text.delta", "delta": "answer"})
         sse(handler, {"type": "response.completed", "response": body(output)})
     with upstream(respond) as url:
+        connection.base_url = url
+        db.commit()
         def factory(config):
             assert config.api_protocol == "responses"
-            return OpenAICompatibleChatProvider(config=replace(config, base_url=url, site_provider_id=None))
+            return OpenAICompatibleChatProvider(config=config)
         monkeypatch.setattr(conversations, "OpenAICompatibleChatProvider", factory)
         conversation = create(http, [])
         events, request = turn(http, conversation["id"])

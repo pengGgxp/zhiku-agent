@@ -45,7 +45,7 @@ def test_non_tool_model_ignores_platform_and_historical_extensions(accounts, mon
             return ToolResponse("普通回答", [], self.last_usage)
 
     monkeypatch.setattr(conversations, "OpenAICompatibleChatProvider", Model)
-    events, _ = send(admin, chat["id"], model["id"])
+    events, _ = send(admin, chat["id"], model["model_id"])
     assert events[-1].json()["status"] == "completed", events[-1].json().get("error_detail")
     assert events[-1].json()["tool_events"] == []
 

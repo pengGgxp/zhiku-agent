@@ -8,7 +8,7 @@ from sqlalchemy import select
 from app.identity import auth
 from app.identity.auth import Access
 from app.agent.context_windows import ContextWindowError, WindowStore, decrypt_items, make_item, project
-from app.model_catalog.providers import request_provider_config
+from app.model_catalog.providers import request_chat_config
 from app.models import ChatMessage, ContextCheckpoint, Conversation, ConversationContext, LoginSession
 from test_conversations import client, create
 from auth_helpers import model_id
@@ -19,7 +19,7 @@ def setup_store(client):
     identifier = UUID(create(http)["id"])
     session = db.get(LoginSession, auth.digest(http.cookies.get(auth.COOKIE)))
     access = auth.get_access(session)
-    config = request_provider_config(db, access.user_id, UUID(model_id(http)))
+    config = request_chat_config(db, access.user_id, UUID(model_id(http)))
     request = uuid4()
     db.get(Conversation, identifier).active_request_id = request
     db.commit()
