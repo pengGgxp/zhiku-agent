@@ -3,6 +3,7 @@
 from decimal import Decimal
 from uuid import uuid5
 
+from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.billing.credits import authorization_hold, authorization_hold_amount, release_embedding_hold
@@ -23,6 +24,51 @@ def reserve_call(db, account_id, actor_id, request_id, capability, key, *, model
         authorization_hold(db, account_id, actor_id, billing_id, hold)
     snapshot.status = "running"
     return snapshot, billing_id
+
+
+def reserve_rerank(db, account_id, actor_id, request_id, quotes):
+    """冻结同一标准模型的售价和候选成本，后续换线不重新报价或授权。"""
+    from app.billing.catalog_prices import resolve_mapping_cost
+
+    primary = quotes[0]
+    reservation = reserve_call(db, account_id, actor_id, request_id, "rerank", "rerank",
+                               model_id=primary.model_id, mapping_id=primary.mapping_id)
+    snapshot, _ = reservation
+    sale = snapshot.context["prices"]["rerank"]
+    # 路由与授权之间若改了售价或主线路配置，不发送任何请求。
+    if any(primary.sale_quote[key] != sale[key] for key in (
+        "unit", "unit_size", "credits_per_unit", "account_multiplier_percent", "model_version",
+    )):
+        raise HTTPException(503, "重排模型报价已变化")
+    eligible, costs = [], {}
+    for quote in quotes:
+        if quote.model_id != primary.model_id or quote.sale_signature != primary.sale_signature:
+            continue
+        try:
+            cost = sale if quote is primary else resolve_mapping_cost(db, quote.mapping_id, "rerank")
+        except HTTPException:
+            continue
+        if (cost["mapping_version"], cost["connection_id"], cost["connection_version"]) != (
+            quote.mapping_version, str(quote.connection_id), quote.connection_version,
+        ):
+            continue
+        eligible.append(quote)
+        costs[quote.mapping_id] = {field: cost[field] for field in (
+            "cost_credits_per_unit", "cost_unit", "cost_unit_size", "cost_multiplier",
+            "mapping_id", "mapping_version", "connection_id", "connection_version",
+        )}
+    if not eligible or eligible[0] is not primary:
+        raise HTTPException(503, "重排主线路配置已变化")
+    return reservation, eligible, costs
+
+
+def record_rerank_attempts(reservation, attempts, actual_cost=None):
+    """只记录内部线路标识和结果；成功时用实际线路成本覆盖主线路成本。"""
+    snapshot, _ = reservation
+    context = {**snapshot.context, "rerank_attempts": list(attempts)}
+    if actual_cost is not None:
+        context["prices"] = {**context["prices"], "rerank": {**context["prices"]["rerank"], **actual_cost}}
+    snapshot.context = context
 
 
 def settle_measured(db, account_id, actor_id, request_id, capability, reservation, tokens, key, *, metadata):

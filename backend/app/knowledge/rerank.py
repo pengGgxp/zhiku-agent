@@ -10,14 +10,16 @@ from typing import Any, Sequence
 
 import httpx
 
+from app.model_catalog.routing import ProviderCallError
 from app.model_runtime.responses import api_root
 
 
-class RerankProviderError(RuntimeError):
+class RerankProviderError(ProviderCallError):
     """Rerank 返回不可用或请求结果不确定。"""
 
-    def __init__(self, message: str, *, uncertain: bool = False, status: int | None = None):
-        super().__init__(message)
+    def __init__(self, message: str, *, uncertain: bool = False, status: int | None = None,
+                 retry_safe: bool = False):
+        super().__init__(message, retry_safe=retry_safe and not uncertain)
         self.uncertain = uncertain
         self.status = status
 
@@ -65,7 +67,7 @@ def rerank_candidates(
     api_key = _quote_value(quote, "api_key")
     model = _quote_value(quote, "provider_model") or _quote_value(quote, "model")
     if not base_url or not model or not api_key:
-        raise RerankProviderError("Rerank 路由未配置")
+        raise RerankProviderError("Rerank 路由未配置", retry_safe=True)
     payload = {"model": model, "query": query, "documents": list(documents),
                "top_n": top_n or len(documents), "return_documents": False}
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
@@ -79,11 +81,14 @@ def rerank_candidates(
             with httpx.Client(transport=transport) as client:
                 response = client.post(url, headers=headers, json=payload, timeout=timeout)
     except httpx.HTTPError as exc:
-        uncertain = not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
-        raise RerankProviderError("Rerank request failed", uncertain=uncertain) from exc
-    if response.status_code >= 400:
-        raise RerankProviderError(f"Rerank provider returned HTTP {response.status_code}",
-                                  status=response.status_code, uncertain=response.status_code >= 500)
+        # 建连或连接池失败时尚未发送请求；写入、读取和协议错误不能证明未执行。
+        before_send = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+        raise RerankProviderError("Rerank request failed", uncertain=not before_send, retry_safe=before_send) from exc
+    status = response.status_code
+    if status != 200:
+        # 与图片适配器一致：只在明确鉴权失败或限流拒绝时换线，不能绕过 403 策略拒绝。
+        raise RerankProviderError(f"Rerank provider returned HTTP {status}", status=status,
+            uncertain=status not in (400, 401, 403, 404, 422, 429), retry_safe=status in (401, 429))
     try:
         body = response.json()
     except ValueError as exc:
@@ -98,8 +103,11 @@ def rerank_candidates(
             raise RerankProviderError("Rerank result is missing an integer index", uncertain=True)
         index = item["index"]
         score = item.get("relevance_score", item.get("score"))
-        if (index < 0 or index >= len(documents) or index in seen
-                or type(score) not in (int, float) or not math.isfinite(score)):
+        try:
+            finite = type(score) in (int, float) and math.isfinite(score)
+        except OverflowError:
+            finite = False
+        if index < 0 or index >= len(documents) or index in seen or not finite:
             raise RerankProviderError("Rerank response contains an invalid item", uncertain=True)
         seen.add(index)
         parsed.append((index, float(score)))

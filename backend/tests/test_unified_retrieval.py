@@ -368,3 +368,80 @@ def test_rerank_default_never_falls_back_to_another_standard_model(retrieval_cli
     assert search() == (original, None)
     assert requests == ["https://selected.invalid/v1/rerank", "https://higher-priority.invalid/v1/rerank"]
     assert [row.capability for row in db.scalars(select(UsageEvent))] == ["rerank", "rerank"]
+
+
+@pytest.mark.parametrize("failure,backup,attempt_status", [
+    (429, "eligible", "not_executed"),
+    (httpx.ConnectError, "eligible", "not_executed"),
+    (httpx.ReadTimeout, "eligible", "outcome_unknown"),
+    (202, "eligible", "outcome_unknown"),
+    (503, "eligible", "outcome_unknown"),
+    (403, "eligible", "rejected"),
+    (429, "disabled", "not_executed"),
+    (429, "different_sale", "not_executed"),
+])
+def test_rerank_only_switches_after_a_definite_non_execution(retrieval_client, monkeypatch, failure, backup, attempt_status):
+    client, db = retrieval_client
+    library = add_library(db)
+    first = add_document(db, library, "needle needle needle")
+    second = add_document(db, library, "needle")
+    primary, primary_mapping = configure(db, monkeypatch, "rerank", "primary")
+    _, secondary_mapping = configure(db, monkeypatch, "rerank", "secondary")
+    secondary_mapping.model_id = primary.id
+    secondary_mapping.enabled = backup != "disabled"
+    if backup == "different_sale":
+        secondary_mapping.legacy_prices = {"rerank": {"unit": "requests", "unit_size": 1, "credits_per_unit": "2"}}
+    primary_mapping.priority = 200
+    secondary_mapping.priority = 100
+    primary_mapping.legacy_cost_prices = {"rerank": {"unit": "requests", "unit_size": 1, "credits_per_unit": "0.01"}}
+    secondary_mapping.legacy_cost_prices = {"rerank": {"unit": "requests", "unit_size": 1, "credits_per_unit": "0.03"}}
+    select_default(db, "rerank", primary.id)
+    primary_id, primary_mapping_id, secondary_mapping_id = primary.id, primary_mapping.id, secondary_mapping.id
+    original = [str(first.id), str(second.id)]
+    called = []
+    succeeds = attempt_status == "not_executed" and backup == "eligible"
+
+    def fake_post(url, **kwargs):
+        called.append((url, kwargs["json"]["model"]))
+        if "primary" in url:
+            if succeeds:
+                # 首次请求之后调价，备用线路必须继续使用本次冻结的售价与成本。
+                current = db.get(CatalogModel, primary_id)
+                current.prices = {"rerank": {"unit": "requests", "unit_size": 1, "credits_per_unit": "4"}}
+                current.version += 1
+                mapping = db.get(SiteModelProvider, secondary_mapping_id)
+                mapping.legacy_cost_prices = {"rerank": {"unit": "requests", "unit_size": 1, "credits_per_unit": "3"}}
+                mapping.version += 1
+                db.commit()
+            if isinstance(failure, int):
+                return httpx.Response(failure, json={"results": [{"index": 1, "relevance_score": 0.9}]})
+            raise failure("测试供应商连接异常")
+        return httpx.Response(200, json={"results": [{"index": 1, "relevance_score": 0.9}]})
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    response = client.post(f"/knowledge-bases/{library.id}/retrieval", json={"query": "needle"})
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert [row["chunk"]["document_id"] for row in result["results"]] == (original[::-1] if succeeds else original)
+    assert result["trace"]["search_models"]["rerank"] == {
+        "model_id": str(primary_id), "candidate_count": 2, "status": "complete" if succeeds else "unavailable",
+    }
+    assert called == [("https://primary.invalid/v1/rerank", "upstream-primary")] + (
+        [("https://secondary.invalid/v1/rerank", "upstream-secondary")] if succeeds else [])
+    snapshot = db.scalar(select(BillingSnapshot).where(BillingSnapshot.event_key == "rerank"))
+    receipts = snapshot.context["rerank_attempts"]
+    assert [(row["mapping_id"], row["status"]) for row in receipts] == [(str(primary_mapping_id), attempt_status)] + (
+        [(str(secondary_mapping_id), "complete")] if succeeds else [])
+    events = db.scalars(select(UsageEvent)).all()
+    if succeeds:
+        assert snapshot.status == "complete"
+        assert len(events) == 1
+        assert (events[0].capability, events[0].units, events[0].credits) == ("rerank", 1, Decimal("0.1"))
+        price = events[0].policy_snapshot
+        assert price["mapping_id"] == str(secondary_mapping_id)
+        assert price["mapping_version"] == receipts[1]["mapping_version"]
+        assert Decimal(price["cost_credits"]) == Decimal("0.03")
+        assert Decimal(price["gross_margin_credits"]) == Decimal("0.07")
+    else:
+        assert snapshot.status == ("outcome_unknown" if attempt_status == "outcome_unknown" else "rejected")
+        assert events == []

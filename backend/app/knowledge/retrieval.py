@@ -12,21 +12,21 @@ from .ingestion.embedding_space import legacy_space, managed_route, space_key
 from ..models import Chunk, Document, DocumentStatus, EmbeddingStatus, KnowledgeBaseStatus, QueryTrace
 from .schemas import ChunkRead, QueryTraceRead, RetrievalRead, SearchResult
 from .rerank import RerankProviderError, rerank_candidates
-from .search_usage import abort_call, reserve_call, settle_measured
+from .search_usage import abort_call, record_rerank_attempts, reserve_call, reserve_rerank, settle_measured
 
 
-def _rerank_quote(db, account_id):
+def _rerank_quotes(db, account_id):
     from app.model_catalog.routing import resolve_candidates
     from app.models import SearchModelSettings
 
     settings = db.get(SearchModelSettings, 1, populate_existing=True)
     if settings is None or settings.rerank_model_id is None:
-        return None
+        return []
     quotes = resolve_candidates(db, capability="rerank", account_id=account_id, platform=True,
                                 model_id=settings.rerank_model_id)
     if not quotes:
         raise HTTPException(503, "所选 Rerank 标准模型不可用")
-    return quotes[0]
+    return quotes
 
 
 def _check_library(db, access, library_id):
@@ -255,12 +255,14 @@ def retrieve_knowledge_base(
             Chunk.id.in_(list(fused_ranks)))))
         ordered_results = [item for item in ordered_results if item[0] in live]
     if ordered_results:
+        from app.model_catalog.routing import execute_with_fallback
+
         candidate_count = min(40, len(ordered_results))
         candidates = ordered_results[:candidate_count]
+        account_id = knowledge_base.account_id
         try:
-            quote = _rerank_quote(db, knowledge_base.account_id)
-            reservation = reserve_call(db, knowledge_base.account_id, access.user_id, trace_id, "rerank", "rerank",
-                model_id=quote.model_id, mapping_id=quote.mapping_id) if quote else None
+            quotes = _rerank_quotes(db, account_id)
+            reservation, eligible, costs = reserve_rerank(db, account_id, access.user_id, trace_id, quotes) if quotes else (None, [], {})
             if reservation:
                 db.commit()
         except HTTPException:
@@ -268,19 +270,38 @@ def retrieve_knowledge_base(
             reservation = None
             rerank_diagnostics = {"status": "unavailable"}
         if reservation:
-            rerank_diagnostics = {"model_id": str(quote.model_id), "candidate_count": candidate_count,
+            rerank_diagnostics = {"model_id": str(eligible[0].model_id), "candidate_count": candidate_count,
                                   "status": "unavailable"}
+            attempts = []
+            candidate_ids = [identifier for identifier, _ in candidates]
+
+            def invoke(quote):
+                _check_library(db, access, knowledge_base_id)
+                texts = dict(db.execute(select(Chunk.id, Chunk.text).join(Document).where(
+                    *lexical_scope, Chunk.id.in_(candidate_ids))).all())
+                if len(texts) != candidate_count:
+                    raise RerankProviderError("重排候选已不再可检索")
+                attempt = {"mapping_id": str(quote.mapping_id), "mapping_version": quote.mapping_version,
+                           "connection_id": str(quote.connection_id), "connection_version": quote.connection_version}
+                try:
+                    outcome = rerank_candidates(query, [texts[identifier] for identifier in candidate_ids],
+                                                quote, top_n=candidate_count, timeout=quote.timeout_seconds)
+                except RerankProviderError as exc:
+                    attempts.append({**attempt, "status": "outcome_unknown" if exc.uncertain else
+                        "not_executed" if exc.retry_safe else "rejected", "http_status": exc.status})
+                    raise
+                attempts.append({**attempt, "status": "complete"})
+                return outcome, costs[quote.mapping_id]
+
             try:
-                outcome = rerank_candidates(
-                    query, [entry["chunk"].text for _, entry in candidates], quote,
-                    top_n=candidate_count, timeout=quote.timeout_seconds,
-                )
-            except RerankProviderError as exc:
-                abort_call(db, knowledge_base.account_id, reservation, uncertain=exc.uncertain)
+                outcome, actual_cost = execute_with_fallback(eligible, invoke)
+            except (RerankProviderError, HTTPException) as exc:
+                record_rerank_attempts(reservation, attempts)
+                abort_call(db, account_id, reservation, uncertain=getattr(exc, "uncertain", False))
                 db.commit()
-                outcome = None
-            if outcome is not None and outcome.indexes:
-                measured = settle_measured(db, knowledge_base.account_id, access.user_id, trace_id, "rerank",
+            else:
+                record_rerank_attempts(reservation, attempts, actual_cost)
+                measured = settle_measured(db, account_id, access.user_id, trace_id, "rerank",
                     reservation, outcome.input_tokens, "rerank", metadata={"candidate_count": candidate_count})
                 db.commit()
                 rerank_diagnostics["status"] = "complete" if measured else "usage_missing"
