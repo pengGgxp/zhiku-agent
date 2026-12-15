@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
+from app.billing.model_pricing import ModelMultiplier
 from app.billing.pricing import settings_locked
 from app.identity.site_auth import site_admin
 from app.infra.db import get_db
@@ -34,6 +35,7 @@ class SyncSelection(BaseModel):
     capabilities: list[Capability] | None = Field(default=None, max_length=5)
     enabled: bool | None = Field(default=None, strict=True)
     priority: int | None = Field(default=None, ge=-100000, le=100000, strict=True)
+    multiplier_override: ModelMultiplier | None = None
 
 
 class SyncApply(ConnectionVersion):
@@ -70,26 +72,30 @@ def _preview(db, connection, discovered, *, lock=False):
             exact[key][catalog.id] = {"model_id": str(catalog.id), "name": catalog.name, "match": "exact_name"}
     if lookup:
         for row in db.scalars(select(SiteModelProvider).where(SiteModelProvider.model.in_(lookup)).order_by(SiteModelProvider.id)):
+            if row.connection_id == connection.id:
+                continue
             catalog = catalog_by_id[row.model_id]
             aliases[row.model].setdefault(row.model_id, {"model_id": str(row.model_id), "name": catalog.name,
-                "match": "confirmed_alias", "mapping_id": str(row.id)})
+                "match": "cross_connection_alias", "mapping_id": str(row.id)})
     candidates = []
     for alias in sorted(lookup):
         current = current_by_alias.get(alias)
-        matches = list((aliases.get(alias) or exact.get(alias) or {}).values())
+        # 其他连接的同名别名只是线索；合并不同标准 ID，不能遮住精确目录匹配。
+        matches = {**aliases.get(alias, {}), **exact.get(alias, {})}
         model_id, confirmed = None, None
         if current:
             action, model_id = "existing", str(current.model_id)
             confirmed = model_id
-        elif len(matches) == 1:
-            action, model_id = "add", matches[0]["model_id"]
-            if matches[0]["match"] == "confirmed_alias":
-                confirmed = model_id
+            matches.pop(current.model_id, None)
+            matches = {current.model_id: {"model_id": model_id, "name": current.catalog_model.name,
+                "match": "confirmed_alias", "mapping_id": str(current.id)}, **matches}
+        elif len(matches) == 1 and alias in exact:
+            action, model_id = "add", str(next(iter(matches)))
         else:
             action = "ambiguous" if matches else "unmatched"
         candidates.append({"upstream_model": alias, "action": action,
             "mapping_id": str(current.id) if current else None, "model_id": model_id,
-            "confirmed_model_id": confirmed, "matches": matches})
+            "confirmed_model_id": confirmed, "matches": list(matches.values())})
     removals = [{"mapping_id": str(row.id), "upstream_model": row.model, "enabled": row.enabled}
                 for row in mappings if row.model not in lookup]
     body = {"connection_version": connection.version, "candidates": candidates, "removals": removals}
@@ -140,7 +146,7 @@ def apply(connection_id: UUID, payload: SyncApply, db=Depends(get_db), actor=Dep
             continue
         if not candidate and (not row or item.enabled is not False or item.action != "map" or
                               item.model_id not in (None, row.model_id) or
-                              item.model_fields_set & {"name", "capabilities", "priority"}):
+                              item.model_fields_set - {"upstream_model", "action", "model_id", "enabled"}):
             conflicts.append({"upstream_model": alias, "reason": "upstream_unavailable"})
             continue
         if row and (item.action == "add" or item.model_id not in (None, row.model_id)):
@@ -177,6 +183,8 @@ def apply(connection_id: UUID, payload: SyncApply, db=Depends(get_db), actor=Dep
             row.enabled = item.enabled
         if item.priority is not None:
             row.priority = item.priority
+        if "multiplier_override" in item.model_fields_set:
+            row.multiplier_override = item.multiplier_override
         check_mapping_enable(row, connection)
         if new:
             db.add(row)

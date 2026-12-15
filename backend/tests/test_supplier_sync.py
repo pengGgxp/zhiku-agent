@@ -1,3 +1,4 @@
+from decimal import Decimal
 from uuid import UUID, uuid4
 
 import pytest
@@ -146,6 +147,108 @@ def test_supplier_sync_rejects_capabilities_outside_standard_model(accounts, mon
         "upstream_model": "alias", "action": "map", "model_id": str(catalog.id), "capabilities": ["rerank"]})
     assert result.status_code == 422
     assert db.scalars(select(SiteModelProvider)).all() == []
+
+
+def test_cross_connection_alias_is_not_confirmed_and_cannot_hide_exact_conflict(accounts, monkeypatch):
+    client, db, _ = setup_site(accounts, monkeypatch)
+    connection, other = _connection(client), _connection(client)
+    catalog = _catalog(db, "Another standard version", ["chat"])
+    alias = "shared-upstream-id"
+    db.add(SiteModelProvider(connection_id=UUID(other["id"]), catalog_model=catalog,
+        name="Other version", model=alias, key="other-supplier-key", enabled=False))
+    db.commit()
+    monkeypatch.setattr(connections, "discover_models", lambda *args: [alias])
+
+    candidate = _preview(client, connection)["candidates"][0]
+    assert candidate["action"] == "ambiguous"
+    assert candidate["model_id"] is None and candidate["confirmed_model_id"] is None
+    assert [(match["model_id"], match["match"]) for match in candidate["matches"]] == [
+        (str(catalog.id), "cross_connection_alias")]
+
+    catalog.source_metadata = {"source_model_id": alias}
+    db.commit()
+    candidate = _preview(client, connection)["candidates"][0]
+    assert candidate["action"] == "add" and candidate["model_id"] == str(catalog.id)
+    assert candidate["confirmed_model_id"] is None and len(candidate["matches"]) == 1
+    catalog.source_metadata = {}
+    exact = _catalog(db, "Exact directory version", ["chat"])
+    exact.source_metadata = {"canonical_model_id": alias}
+    db.commit()
+    preview = _preview(client, connection)
+    candidate = preview["candidates"][0]
+    assert candidate["action"] == "ambiguous"
+    assert candidate["model_id"] is None and candidate["confirmed_model_id"] is None
+    assert {match["model_id"]: match["match"] for match in candidate["matches"]} == {
+        str(catalog.id): "cross_connection_alias", str(exact.id): "exact_name"}
+
+    selection = {"upstream_model": alias, "action": "map"}
+    result = _apply(client, connection, preview, selection)
+    assert result.status_code == 200 and result.json()["conflicts"][0]["reason"] == "standard_model_required"
+    result = _apply(client, connection, preview, {**selection, "model_id": str(exact.id)})
+    assert result.status_code == 200 and result.json()["created"][0]["model_id"] == str(exact.id)
+
+    preview = _preview(client, connection)
+    candidate = preview["candidates"][0]
+    assert candidate["action"] == "existing"
+    assert candidate["model_id"] == candidate["confirmed_model_id"] == str(exact.id)
+    assert [match["match"] for match in candidate["matches"]] == ["confirmed_alias", "cross_connection_alias"]
+    result = _apply(client, connection, preview, {**selection, "model_id": str(catalog.id)})
+    assert result.status_code == 200 and result.json()["conflicts"][0]["reason"] == "mapping_identity_conflict"
+
+
+def test_sync_and_batch_match_preserve_zero_and_clear_cost_override(accounts, monkeypatch):
+    client, db, _ = setup_site(accounts, monkeypatch)
+    connection = _connection(client)
+    catalog = _catalog(db, capabilities=["chat"])
+    alias = "pricing-alias"
+    monkeypatch.setattr(connections, "discover_models", lambda *args: [alias])
+    selection = {"upstream_model": alias, "action": "map", "model_id": str(catalog.id)}
+
+    response = _apply(client, connection, _preview(client, connection), {**selection, "multiplier_override": "1.25"})
+    assert response.status_code == 200, response.text
+    mapping = db.get(SiteModelProvider, UUID(response.json()["created"][0]["mapping_id"]))
+    assert mapping.multiplier_override == Decimal("1.25")
+    assert _apply(client, connection, _preview(client, connection), selection).status_code == 200
+    db.refresh(mapping)
+    assert mapping.multiplier_override == Decimal("1.25")
+
+    for submitted, saved in (("0", Decimal(0)), (None, None)):
+        preview = _preview(client, connection)
+        response = client.post("/site/admin/model-mappings/batch-match", json={"connection_id": connection["id"],
+            "version": connection["version"], "preview_token": preview["preview_token"],
+            "selections": [{**selection, "multiplier_override": submitted}]})
+        assert response.status_code == 200, response.text
+        db.refresh(mapping)
+        assert mapping.multiplier_override == saved
+        readback = client.get(f"/site/admin/model-mappings/{mapping.id}").json()
+        assert readback["multiplier_override"] == submitted
+        assert readback["effective_multiplier"] == ("1" if submitted is None else "0")
+
+
+def test_missing_upstream_mapping_can_only_be_ignored_or_disabled(accounts, monkeypatch):
+    client, db, _ = setup_site(accounts, monkeypatch)
+    connection = _connection(client)
+    catalog = _catalog(db, capabilities=["chat"])
+    mapping = SiteModelProvider(connection_id=UUID(connection["id"]), catalog_model=catalog,
+        name="Custom name", model="missing", key="saved-key", enabled=True, multiplier_override=Decimal("0.42"))
+    db.add(mapping)
+    db.commit()
+    monkeypatch.setattr(connections, "discover_models", lambda *args: [])
+    selection = {"upstream_model": "missing", "action": "map", "enabled": False}
+    preview = _preview(client, connection)
+    assert preview["removals"] == [{"mapping_id": str(mapping.id), "upstream_model": "missing", "enabled": True}]
+    ignored = _apply(client, connection, preview, {"upstream_model": "missing", "action": "ignore"})
+    assert ignored.status_code == 200 and ignored.json()["ignored"] == ["missing"]
+    for forbidden in ({"multiplier_override": None}, {"multiplier_override": "0"}, {"enabled": True}, {"name": "Replacement"}):
+        result = _apply(client, connection, preview, {**selection, **forbidden})
+        assert result.status_code == 200 and result.json()["conflicts"][0]["reason"] == "upstream_unavailable"
+        db.refresh(mapping)
+        assert mapping.enabled and mapping.multiplier_override == Decimal("0.42")
+    result = _apply(client, connection, preview, selection)
+    assert result.status_code == 200 and result.json()["updated"][0]["mapping_id"] == str(mapping.id)
+    db.refresh(mapping)
+    assert not mapping.enabled and mapping.name == "Custom name" and mapping.key == "saved-key"
+    assert mapping.multiplier_override == Decimal("0.42")
 
 
 def test_connection_test_is_read_only_and_paid_test_is_confirmed_and_deduplicated(accounts, monkeypatch):
