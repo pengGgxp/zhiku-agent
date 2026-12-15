@@ -7,7 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from app.billing.amounts import decimal_string, parse_decimal
 from app.billing.catalog_prices import CHAT, price_for
@@ -15,7 +15,7 @@ from app.billing.model_pricing import ModelMultiplier, get_model
 from app.billing.pricing import settings_locked
 from app.identity.site_auth import site_admin
 from app.infra.db import get_db
-from app.models import CatalogModel, ModelConnection, ModelUsageRequest, SiteModelProvider, UsageEvent
+from app.models import CatalogModel, ModelConnection, ModelUsageRequest, SearchModelSettings, SiteModelProvider, UsageEvent
 from app.operations.site_audit import record
 
 router = APIRouter(prefix="/site/admin/unified-models", tags=["site-admin"])
@@ -26,6 +26,12 @@ UnitSize = Annotated[int, Field(ge=1, le=2_147_483_647, strict=True)]
 
 class Input(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class SearchDefaults(Input):
+    embedding_model_id: UUID | None
+    rerank_model_id: UUID | None
+    version: int = Field(ge=1, strict=True)
 
 
 class Spec(Input):
@@ -202,6 +208,70 @@ def create_model(payload: ModelInput, db=Depends(get_db), actor=Depends(site_adm
     record(db, actor, "models.unified_model_created", "catalog_model", row.id, details={"fields": row.capabilities})
     db.commit()
     return read_model(row)
+
+
+def _read_search_defaults(row) -> SearchDefaults:
+    return SearchDefaults(embedding_model_id=row.embedding_model_id if row else None,
+                          rerank_model_id=row.rerank_model_id if row else None,
+                          version=row.version if row else 1)
+
+
+def _validate_search_default(db, identifier: UUID, capability: Literal["embedding", "rerank"]):
+    from app.model_catalog.providers import _decrypt_api_key, mcp_client, validate_base_url
+    from app.model_catalog.shared_providers import configured_capabilities, mapping_price_configured
+
+    label = "Embedding" if capability == "embedding" else "Rerank"
+    model = db.get(CatalogModel, identifier, populate_existing=True)
+    if model is None or capability not in (model.capabilities or []):
+        raise HTTPException(422, f"请选择支持 {label} 的标准模型")
+    mappings = db.execute(select(SiteModelProvider, ModelConnection).join(ModelConnection)
+                          .where(SiteModelProvider.model_id == identifier, SiteModelProvider.enabled.is_(True),
+                                 ModelConnection.enabled.is_(True)).execution_options(populate_existing=True))
+    for mapping, connection in mappings:
+        if (not mapping.model.strip() or not connection.base_url or not connection.encrypted_api_key
+                or capability not in configured_capabilities(mapping, connection)):
+            continue
+        try:
+            validate_base_url(connection.base_url)
+            if mapping_price_configured(mapping, capability) and _decrypt_api_key(connection.encrypted_api_key):
+                return
+        except (HTTPException, mcp_client.MCPError, TypeError, ValueError):
+            continue
+    raise HTTPException(422, f"{label} 模型没有可用的供应商线路和有效价格")
+
+
+@router.get("/search-defaults", response_model=SearchDefaults)
+def read_search_defaults(db=Depends(get_db), actor=Depends(site_admin)):
+    return _read_search_defaults(db.get(SearchModelSettings, 1, populate_existing=True))
+
+
+@router.put("/search-defaults", response_model=SearchDefaults)
+def update_search_defaults(payload: SearchDefaults, db=Depends(get_db), actor=Depends(site_admin)):
+    # 与目录、定价及供应商写入采用相同锁顺序；测试或初始库无单例时也安全初始化。
+    settings_locked(db)
+    db.execute(text("INSERT INTO search_model_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING"))
+    row = db.get(SearchModelSettings, 1, with_for_update=True, populate_existing=True)
+    if payload.version != row.version:
+        raise HTTPException(409, "检索模型设置已更新，请重新加载后保存")
+    changes = []
+    for capability in ("embedding", "rerank"):
+        field = f"{capability}_model_id"
+        previous, identifier = getattr(row, field), getattr(payload, field)
+        if previous == identifier:
+            continue
+        if identifier is not None:
+            _validate_search_default(db, identifier, capability)
+        changes.append((field, previous, identifier))
+    if changes:
+        row.version += 1
+        for field, previous, identifier in changes:
+            setattr(row, field, identifier)
+            record(db, actor, "models.search_default_updated", "search_model_settings", 1,
+                   details={"fields": [field], "previous_model_id": str(previous) if previous else None,
+                            "model_id": str(identifier) if identifier else None, "version": row.version})
+    result = _read_search_defaults(row)
+    db.commit()
+    return result
 
 
 @router.get("/{identifier}")

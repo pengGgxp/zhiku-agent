@@ -286,6 +286,21 @@ class ThinkingTest(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class SearchModelSettings(Base):
+    __tablename__ = "search_model_settings"
+    __table_args__ = (
+        CheckConstraint("id = 1", name="ck_search_model_settings_singleton"),
+        CheckConstraint("version >= 1", name="ck_search_model_settings_version"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    embedding_model_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("catalog_models.id", name="fk_search_defaults_embedding_model"), nullable=True)
+    rerank_model_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("catalog_models.id", name="fk_search_defaults_rerank_model"), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+
+
 class ImageModelSettings(Base):
     __tablename__ = "image_model_settings"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
