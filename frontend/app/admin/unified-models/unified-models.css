@@ -132,6 +132,19 @@
   margin-bottom: 2px;
 }
 
+/* 用量账单 7 列比目录表多一列，压缩时间与结算列的宽度。 */
+.unified-usage-table .unified-catalog-head,
+.unified-usage-table .unified-catalog-row {
+  grid-template-columns: minmax(180px, 1.2fr) minmax(130px, .9fr) minmax(100px, .8fr)
+    minmax(100px, .8fr) minmax(110px, .9fr) minmax(100px, .8fr) minmax(96px, .7fr);
+}
+
+.unified-usage-time {
+  font-size: var(--form-font-size);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
 /* —— 表单 —— */
 .unified-form {
   display: grid;

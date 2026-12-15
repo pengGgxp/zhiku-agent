@@ -57,7 +57,7 @@ export function ModelUsageBoard({ id }: { id: string }) {
     <AdminLoad loading={loading} error={error} retry={() => setReloadKey((current) => current + 1)}>
       {items.length === 0
         ? <p className="admin-empty">暂无用量记录。</p>
-        : <div className="unified-catalog" role="table" aria-label="用量与毛利明细">
+        : <div className="unified-catalog unified-usage-table" role="table" aria-label="用量与毛利明细">
           <div className="unified-catalog-head" role="row">
             <span role="columnheader">时间</span>
             <span role="columnheader">能力</span>
