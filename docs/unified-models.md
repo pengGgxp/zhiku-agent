@@ -16,7 +16,7 @@
 
 共享 helper：
 
-- `app.billing.workspace.resolve_model_quote(db, account_id, model_id, capability, *, context=None, spec_key=None, mapping_id=None)` 返回仅内部使用的售价报价；`credits_per_unit` 已应用销售倍率、尚未乘账户倍率。`account_multiplier_percent` 另有记录。指定映射仅用于核对过渡期历史售价，无成本、密钥和连接信息。公开 API 使用专用序列化，不返回内部倍率与来源。
+- `app.billing.catalog_prices.resolve_model_quote(db, account_id, model_id, capability, *, context=None, spec_key=None, mapping_id=None)` 返回仅内部使用的售价报价；标准价已应用销售倍率，映射旧售价不再乘销售倍率。`account_multiplier_percent` 另有记录，结算时应用。公开 API 使用专用序列化，不返回内部倍率与来源。
 - `resolve_mapping_cost(db, mapping_id, capability, *, spec_key=None)` 返回实际映射成本、单位与 mapping/connection 版本，仅内部使用。调用可在标准价不变时更换实际成本来源。
 - `operation_snapshot(db, account_id, request_id, event_key, *, capabilities=(), provider_id=None, context=None, model_id=None, mapping_id=None, spec_key=None)` 持久化 `BillingSnapshot`，`row.context["prices"]` 按计价键索引。`provider_id` 专用于旧账务绑定 `LLMProviderConfig.id`；图片和检索使用 `model_id`、`mapping_id`。Chat 首次冻结售价，尝试时另冻结各供应商成本。相同账号、请求和 event key 返回原快照。
 - `settle_catalog_usage(db, account_id, actor_user_id, request_id, capability, units, snapshot, idempotency_key, metadata=None, *, hold=None)` 结算已确认用量。幂等重试不重复扣款；余额不足时记明确的待扣款并保留成功结果。托管检索每次成功调用分别计量；多向量空间可能产生多笔。Token 模式没有实测用量则记录 `usage_missing` 并返回预授权，不猜用量、不扣费；历史检索不走此路径。图片只按成功张数收费。
@@ -25,7 +25,7 @@
 
 ## 管理 API
 
-所有管理路径要求站点管理员。对象写操作使用乐观锁 `version`，缺失或陈旧版本返回 409。金额和倍率用字符串。列表响应形状为 `{items,total,limit,offset}`（默认 limit 50，最大 200）。
+所有管理路径要求站点管理员。更新和删除按各接口要求传 `version`；陈旧版本返回 409，缺失必填字段通常返回 422。标准模型与用量列表分页返回 `{items,total,limit,offset}`（默认 limit 50，最大 200）；供应商连接与映射列表返回数组。金额和倍率用十进制字符串。
 
 - `GET/POST /site/admin/unified-models`：按 `q`、`capability` 筛选或创建标准模型。写入字段 `{name,capabilities,prices?,cost_prices?,sales_multiplier?}`；`source_key` 与 `source_metadata` 由目录导入管理。
 - `GET /site/admin/unified-models/{id}`：返回同字段及 `id,version`。
@@ -34,9 +34,11 @@
 - `POST /site/admin/unified-models/{id}/price-apply`：输入 `{version,prices,sales_multiplier,confirm_price_conflicts,preview_token?}`。有历史异价必须传 `true` 与当前预览 token；版本、映射、关联连接或方案变化使该 token 失效。事务校验仍启用映射的计价完整性，只有成功后才移除旧售价覆盖。
 - `GET /site/admin/unified-models/{id}/usage`：分页查询模型实测账单、成本、毛利和结算状态。无法匹配计量单位或无已知成本的旧记录不推算毛利。普通用户无权读取供应商成本。
 - `GET/POST /site/admin/model-connections`、`GET/PUT/DELETE /site/admin/model-connections/{id}`：供应商配置 CRUD；写字段包含 `name,platform,api_protocol,base_url,api_key?,default_multiplier,enabled`，密钥读回永不返回。
-- `POST /site/admin/model-connections/{id}/test`：连通性检查，返回 `{ok,latency_ms,protocol,capabilities,error_code,error_message}`，不泄露凭据。
-- `GET/POST /site/admin/model-mappings`、`GET/PUT/DELETE /site/admin/model-mappings/{id}`：模型上游映射 CRUD，写字段 `{connection_id,model_id,name,model,capabilities,multiplier_override,priority,enabled,published}`；成本倍率字符串，null 清除覆盖。
-- `POST /site/admin/model-mappings/batch-match`：输入候选与明确选择，返回逐项匹配/冲突结果；不自动覆盖价格或能力。
+- `POST /site/admin/model-connections/{id}/test`：传 `{version}` 检查模型列表，返回 `{ok,latency_ms,protocol,capabilities,error_code,error_message,model_count?}`；不做推理，`capabilities` 不用于判定能力。
+- `GET/POST /site/admin/model-mappings`、`GET/PUT/DELETE /site/admin/model-mappings/{id}`：映射 CRUD；创建或更新包含 `connection_id`、`connection_version` 和映射设置，不写用户售价。`multiplier_override` 为成本倍率，`null` 清除覆盖，`"0"` 为零成本。
+- `POST /site/admin/model-connections/{id}/models/sync/preview`：传 `{version}`，返回候选、缺失映射和 `preview_token`。同连接原映射保留；跨连接同名只作候选，歧义须人工选择。
+- `POST /site/admin/model-connections/{id}/models/sync/apply` 或 `POST /site/admin/model-mappings/batch-match`：传 `{version,preview_token,selections}`；后者还需 `connection_id`。返回 `{created,updated,ignored,conflicts}`。缺失映射只能忽略或显式停用；不会自动删除，也不会覆盖未提交的成本倍率或能力。
+- `POST /site/admin/model-mappings/{id}/test`：传 `{version,connection_version,capability,request_id,confirm_paid:true}`；按请求 ID 去重并审计，不把连通性检查当作能力验证。
 
 ## 既有售价迁移
 
@@ -46,13 +48,14 @@ Alembic `0089_unified_model_contract` 不合并目录模型 ID。Chat 按各映�
 
 ## 用户 API
 
-- `GET /models/available`（兼容目录 `/models`）返回标准模型目录，模型列表字段 `models`，兼容 `items`。公开价格仅含销售价和能力，不含供应商连接、上游别名、成本价、倍率或内部优先级。
+- 登录后 `GET /models` 返回 `{default_model_id,models,items}`；`GET /models/available` 另外返回兼容字段 `providers`（Chat 子集）和 `default_provider_id`，ID 仍是标准模型 ID。模型和能力须在账户权限范围内且有可用线路与价格。公开价为用户销售价，不含供应商连接、上游别名、成本价、倍率或内部优先级。
+- `POST /conversations/{conversation_id}/messages` 和 `POST /knowledge-bases/{knowledge_base_id}/answer` 提交标准 `model_id`；`POST /image-tasks` 可选 `model_id`，省略时使用生成或编辑的站点默认值。默认图片设置通过 `GET/PUT /site/admin/image-models` 管理，使用标准模型 ID。
 - 供应商切换或 failover 不改变 admission 销售价。用户侧返回/错误不得暴露成本和供应商密钥。
 
 ## 向量空间与重建
 
 站点管理员通过 `GET/PUT /site/admin/unified-models/search-defaults` 读取或保存 `{embedding_model_id,rerank_model_id,version}`，两个 ID 都是标准模型 UUID 或 `null`，PUT 必须提供两项。新选择必须声明对应能力、具备可用线路和售价；版本过期返回 409。迁移 `0090_search_model_defaults` 不推断默认模型，初始两项皆为 `null`；存在选择时拒绝降级，管理员可先显式解除选择。
 
-未选择 Embedding 时，新入库沿用环境配置；未选择 Rerank 时，不重排。已选模型不可用时，不得自动切换其他标准模型、价格或环境线路。修改默认值不改写既有文档的向量空间，按已有索引做查询；重建可显式迁移至新的空间。
+未选择 Embedding 时，新入库沿用环境配置；未选择 Rerank 时不重排。已选模型不可用时不自动切换到其他标准模型、价格或环境线路；重排无法完成时保留原 RRF 顺序。修改默认值不改写既有文档的向量空间，按已有索引做查询；重建可显式迁移至新的空间。
 
 旧 `Chunk.embedding` 1024 维列保留为 legacy 专用路径，历史向量没有身份时不推断/回填管理模型身份、不与新模型向量混查。新模型使用 nullable `Chunk.catalog_embedding`，其身份记录于 `Document.embedding_space_key` 与 `Document.embedding_space`。`Document.pending_embedding_space`、`Chunk.pending_embedding` 和 `IngestionJob.embedding_target` 暂存显式重建目标；`embedding_rebuild` 标明显式 reindex。重建期间 READY 旧索引仍可检索；同一 revision 的新批次全部成功后，以事务切换 pending→active；失败、取消保留旧 active 空间并可重试。空间 revision/dimension 独立于 CatalogModel 价格 version，价格修改不会重建索引。`QueryTrace.search_models` 记录实际 embedding/rerank 身份与版本。
