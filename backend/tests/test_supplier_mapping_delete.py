@@ -85,7 +85,9 @@ def test_disabled_mapping_and_connection_delete_preserves_automatic_binding_and_
     response = _delete(client, endpoint, identifier, mapping["version"])
     assert response.status_code == 409 and "请先停用" in response.json()["detail"], response.text
     version = _disable(client, mapping)
-    assert _delete(client, "model-connections", mapping["connection_id"], mapping["connection_version"]).status_code == 409
+    response = _delete(client, "model-connections", mapping["connection_id"], mapping["connection_version"])
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == "此供应商仍有上游模型映射，请先移除这些映射再删除供应商"
     result = _delete(client, endpoint, identifier, version)
     assert result.status_code == 204, result.text
     assert _delete(client, "model-connections", mapping["connection_id"], mapping["connection_version"]).status_code == 204

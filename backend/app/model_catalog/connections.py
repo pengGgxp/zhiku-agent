@@ -183,7 +183,7 @@ def delete_connection(identifier: UUID, payload: ConnectionVersion, db=Depends(g
     settings_locked(db)
     row = lock_connection(db, identifier, payload.version)
     if db.scalar(select(SiteModelProvider.id).where(SiteModelProvider.connection_id == identifier).limit(1)):
-        raise HTTPException(409, "供应商仍有模型，请停用或先移除模型")
+        raise HTTPException(409, "此供应商仍有上游模型映射，请先移除这些映射再删除供应商")
     record(db, actor, "model_connections.deleted", "model_connection", row.id)
     db.delete(row)
     db.commit()
