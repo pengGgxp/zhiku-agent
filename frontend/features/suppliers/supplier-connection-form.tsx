@@ -342,7 +342,8 @@ export function SupplierConnectionEditor({ id }: { id: string }) {
           <p className="supplier-field-hint">
             该供应商还有 {connection.model_count} 个上游模型映射，必须先在
             <Link href={`/admin/model-connections/${connection.id}/models`}>上游模型</Link>
-            页逐个移除后才能删除供应商。
+            页逐个移除后才能删除供应商；仍被历史任务引用的线路只能停用，
+            此时供应商只能保持停用，不能删除。
           </p>
           {connection.enabled
             ? <p className="supplier-field-hint">
