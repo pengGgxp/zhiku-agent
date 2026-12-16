@@ -34,6 +34,16 @@ const {
   imageConfigError,
 } = await import("../features/suppliers/supplier-mapping.ts");
 const {
+  blockerAction,
+  blockerLabel,
+  createRequestOwner,
+  impactEffect,
+  impactLabel,
+  isCurrentRequest,
+  removalReadiness,
+  shouldRepreview,
+} = await import("../features/suppliers/supplier-removal.ts");
+const {
   candidateActionLabel,
   conflictLabel,
   costMultiplierText,
@@ -339,7 +349,6 @@ test("供应商侧文案把内部状态翻译成管理员可执行的说明", ()
   assert.equal(costMultiplierText(null, "1"), "继承默认（1×）");
   assert.equal(costMultiplierText("0", "0"), "自定义 0×");
 });
-
 test("删除文案不把历史引用说成永久无法删除，也不解释内部实现", () => {
   const connectionForm = readFileSync(new URL("../features/suppliers/supplier-connection-form.tsx", import.meta.url), "utf8");
   const models = readFileSync(new URL("../features/suppliers/supplier-models.tsx", import.meta.url), "utf8");
@@ -351,10 +360,91 @@ test("删除文案不把历史引用说成永久无法删除，也不解释内�
   assert.equal(copy.includes("本来就不会承接调用"), false);
   assert.equal(copy.includes("与停用不是同一回事"), false);
   assert.equal(copy.includes("停用不能代替删除"), false);
-  // 仍需保留的正确指引：先移除线路、停用与删除是两条路径。
+  // 依赖不再用「去停用」绕开，而是走预览确认。
+  assert.equal(models.includes("去停用"), false);
+  assert.equal(models.includes("setEditing(target)"), false);
+  // 连接页仍保留「先逐条移除再删空供应商」的指引。
   assert.ok(connectionForm.includes("逐个移除"));
-  assert.ok(models.includes("停用：在「配置」中取消勾选") || models.includes("只想暂停调用可改用停用"));
-  // 停用引导只在该条目确实启用时出现。
-  assert.ok(connectionForm.includes("{connection.enabled && <p className=\"supplier-field-hint\">"));
-  assert.ok(models.includes("{removing.enabled && <button"));
+});
+
+test("移除影响说明不夸大后果，也不承诺自动接管", () => {
+  // 账户有独立策略时默认值不会回落到站点默认（routing.py 只在无策略时用站点默认），
+  // 因此不能承诺“由站点默认接管”。
+  assert.doesNotMatch(impactEffect("account_default"), /站点默认|接管/);
+  assert.match(impactEffect("account_default"), /清空/);
+  // 账户授权只摘掉这一条线路，不承诺整个模型失效。
+  assert.doesNotMatch(impactEffect("account_allowlist"), /不再能选用该模型|无法使用该标准模型/);
+  assert.match(impactEffect("account_allowlist"), /其它线路仍可选用/);
+  // 默认指向只清空，不自动挑选替代。
+  for (const code of ["site_default", "image_generate_default", "image_edit_default"]) {
+    assert.match(impactEffect(code), /清空/);
+    assert.doesNotMatch(impactEffect(code), /自动/);
+  }
+  assert.match(impactEffect("legacy_prices"), /不会被改动/);
+  // legacy_prices 属于「处理」而非「解除」：确认文案不能承诺解除它。
+  const modelsSource = readFileSync(new URL("../features/suppliers/supplier-models.tsx", import.meta.url), "utf8");
+  assert.equal(modelsSource.includes("我确认解除以上"), false);
+  assert.ok(modelsSource.includes("移除会一并处理"));
+  // 未知代码不给具体承诺。
+  assert.equal(impactEffect("brand_new_code"), "相关配置会被一并处理");
+});
+
+test("移除预览按阻断与可解除影响决定可执行性", () => {
+  const clean = { version: 3, preview_token: "t", impacts: [], blockers: [], affected_accounts: 0 };
+  const idle = removalReadiness(clean);
+  assert.equal(idle.blocked, false);
+  assert.equal(idle.needsConfirm, false);
+  assert.equal(idle.impactTotal, 0);
+
+  // 有可解除影响：必须显式确认，且要带令牌。
+  const impacted = removalReadiness({ ...clean,
+    impacts: [{ code: "account_default", count: 2 }, { code: "site_default", count: 1 }],
+    affected_accounts: 2 });
+  assert.equal(impacted.needsConfirm, true);
+  assert.equal(impacted.impactTotal, 3);
+  assert.equal(impacted.impactKinds, 2);
+  assert.equal(impacted.accounts, 2);
+
+  // 有阻断：不可移除，后端此时也不会发令牌。
+  const blocked = removalReadiness({ ...clean, preview_token: null,
+    impacts: [{ code: "workspace_binding", count: 4 }],
+    blockers: [{ code: "ingestion_job", count: 3, library_ids: ["a", "b"] }] });
+  assert.equal(blocked.blocked, true);
+  assert.equal(blocked.needsConfirm, false);
+  assert.equal(blocked.blockerTotal, 3);
+});
+
+test("阻断与影响文案给出可执行下一步而不是绕过入口", () => {
+  assert.match(blockerAction("active_embedding_index"), /重建/);
+  assert.match(blockerAction("ingestion_job"), /等待|取消/);
+  assert.match(blockerAction("unresolved_dependency"), /核实/);
+  assert.doesNotMatch(blockerAction("unresolved_dependency"), /强制|忽略|仍要移除/);
+  for (const code of ["chat_execution", "image_task", "thinking_test", "paid_probe", "title_task", "billing_snapshot"]) {
+    assert.match(blockerAction(code), /等待/);
+    assert.ok(blockerLabel(code).length > 1);
+  }
+  // 未知代码也不能出现「仍要删除」这类绕过话术。
+  assert.doesNotMatch(blockerAction("mystery"), /仍要|强制/);
+  assert.ok(impactLabel("account_allowlist").length > 1);
+});
+
+test("移除请求按代号归属，旧响应不得落地到新线路", () => {
+  const owner = createRequestOwner();
+  const first = owner.begin();
+  assert.equal(owner.owns(first), true);
+  // 重新预览或换线路后，先前请求的响应必须被丢弃。
+  const second = owner.begin();
+  assert.equal(owner.owns(first), false);
+  assert.equal(owner.owns(second), true);
+  // 卸载后一律不落地。
+  owner.dispose();
+  assert.equal(owner.owns(second), false);
+  assert.equal(isCurrentRequest(second, first), false);
+  assert.equal(isCurrentRequest(second, second), true);
+});
+
+test("移除冲突一律要求重新预览而不是沿用旧结果", () => {
+  assert.equal(shouldRepreview(409), true);
+  assert.equal(shouldRepreview(500), false);
+  assert.equal(shouldRepreview(204), false);
 });
