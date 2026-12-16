@@ -4,10 +4,12 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 
 from app.identity.auth import Access, get_access
 from app.infra.db import get_db
+from app.integrations import mcp_client
 from app.model_catalog.providers import _encrypt_api_key, _decrypt_api_key, validate_base_url
 from app.model_catalog.connections import CHAT_PROTOCOLS, connection_for, lock_connection, router as connection_router
 from app.billing.amounts import decimal_string, effective_multiplier
@@ -16,11 +18,24 @@ from app.billing.model_usage import CAPABILITIES
 from app.billing.model_pricing import ModelMultiplier, get_model
 from app.billing.pricing import ModelPrice, complete, settings_locked
 from app.models import (
+    BillingSnapshot,
     CatalogModel,
+    Conversation,
+    ConversationExecution,
+    ConversationTitleTask,
+    Document,
+    DocumentStatus,
+    ImageModelSettings,
+    ImageTask,
+    IngestionJob,
+    JobState,
     LLMProviderConfig,
     ModelBillingSettings,
+    ModelCallUsage,
     ModelConnection,
+    ModelUsageRequest,
     SiteModelProvider,
+    ThinkingTest,
     UsagePolicy,
     UserModelPolicy,
     User,
@@ -372,11 +387,98 @@ def delete_global(identifier: UUID, payload: VersionInput, db=Depends(get_db), a
     settings = settings_locked(db)
     row = lock_provider(db, identifier, payload.version)
     require_legacy_price_confirmation(row)
-    if settings.default_provider_id == row.id or db.scalar(select(LLMProviderConfig.id).where(LLMProviderConfig.site_provider_id == row.id).limit(1)):
-        raise HTTPException(409, "供应商已被引用，请停用而非删除")
+    if settings.default_provider_id == row.id:
+        raise HTTPException(409, "此映射是站点固定默认线路，请先更换默认线路")
+    if db.scalar(select(ImageModelSettings.id).where(or_(ImageModelSettings.generate_legacy_mapping_id == row.id,
+                                                         ImageModelSettings.edit_legacy_mapping_id == row.id)).limit(1)):
+        raise HTTPException(409, "旧图片默认设置仍引用此映射，请先调整图片默认模型")
+    if db.scalar(select(ImageTask.id).where(ImageTask.model_id == row.id).limit(1)):
+        raise HTTPException(409, "图片任务仍引用此映射；为保留历史，请停用而非删除")
+    if db.scalar(select(ThinkingTest.provider_id).where(ThinkingTest.provider_id == row.id).limit(1)):
+        raise HTTPException(409, "思考测试仍引用此映射；为保留历史，请停用而非删除")
+    mapping_id = str(row.id)
+    if any(default == mapping_id or mapping_id in (available or []) for default, available in db.execute(
+            select(UserModelPolicy.default_model, UserModelPolicy.available_models))):
+        raise HTTPException(409, "账户模型策略仍直接引用此映射，请先调整策略")
+    bindings = db.scalars(select(LLMProviderConfig).where(LLMProviderConfig.site_provider_id == row.id)
+                          .with_for_update()).all()
+    if any(binding.active or binding.key != f"shared-{row.id}" or binding.base_url or binding.encrypted_api_key
+           for binding in bindings):
+        raise HTTPException(409, "工作区仍显式绑定此映射，请保留停用状态")
+    if bindings and row.enabled:
+        raise HTTPException(409, "请先停用此映射再删除")
+    if _mapping_in_use(db, mapping_id, bindings):
+        raise HTTPException(409, "此映射仍被在途任务或现有向量索引使用，请保留停用状态")
+    # 保留计量关联行及其 ID；只解除路由引用，永不恢复为可调用的私有配置。
+    for binding in bindings:
+        binding.site_provider_id = None
+        binding.enabled = False
     record(db, actor, "models.deleted", "model_provider", row.id)
     db.delete(row)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        # 外键仍是并发新增直接引用时的最后一道保护。
+        db.rollback()
+        if (getattr(exc.orig, "sqlstate", getattr(exc.orig, "pgcode", None)) != "23503"
+                and getattr(exc.orig, "sqlite_errorname", None) != "SQLITE_CONSTRAINT_FOREIGNKEY"):
+            raise
+        raise HTTPException(409, "此映射仍有引用，请刷新后重试或保留停用状态") from exc
+
+
+def _mapping_in_use(db, mapping_id, bindings):
+    """只检查依赖当前映射的在途任务及可检索的受管向量空间。"""
+    if db.scalar(select(Document.id).where(Document.is_active.is_(True), Document.status == DocumentStatus.READY,
+            Document.embedding_space["mapping_id"].as_string() == mapping_id).limit(1)):
+        return True
+    if db.scalar(select(IngestionJob.id).where(IngestionJob.state.in_((JobState.QUEUED, JobState.RUNNING)),
+            IngestionJob.embedding_target["mapping_id"].as_string() == mapping_id).limit(1)):
+        return True
+    if db.scalar(select(BillingSnapshot.id).where(BillingSnapshot.status == "running", or_(
+            (BillingSnapshot.event_key == "rerank") &
+            (BillingSnapshot.context["prices"]["rerank"]["mapping_id"].as_string() == mapping_id),
+            BillingSnapshot.event_key.startswith("embedding:") &
+            (BillingSnapshot.context["prices"]["embedding"]["mapping_id"].as_string() == mapping_id))).limit(1)):
+        return True
+    if db.scalar(select(ConversationTitleTask.conversation_id).where(ConversationTitleTask.status == "running",
+            ConversationTitleTask.cost_reference["provider_id"].as_string() == mapping_id).limit(1)):
+        return True
+    # 图片任务的主线路有外键，其他在途候选记录在冻结快照中。
+    for snapshot in db.scalars(select(ImageTask.snapshot).where(ImageTask.status.in_(("queued", "running", "saving")))):
+        if any(candidate.get("mapping_id") == mapping_id for candidate in snapshot.get("candidates", [])):
+            return True
+    if not bindings:
+        return False
+    binding_ids = [binding.id for binding in bindings]
+    identifiers = [str(identifier) for identifier in binding_ids]
+    legacy_roots = select(BillingSnapshot.request_id).where(BillingSnapshot.status == "running",
+                                                            BillingSnapshot.event_key == "model")
+    if db.scalar(select(BillingSnapshot.id).where(or_(
+            (BillingSnapshot.event_key == "model") & (BillingSnapshot.status == "running") &
+            BillingSnapshot.context["model_provider_id"].as_string().in_(identifiers),
+            BillingSnapshot.event_key.startswith("model:") & BillingSnapshot.request_id.in_(legacy_roots) &
+            (BillingSnapshot.context["prices"]["llm_input_tokens"]["mapping_id"].as_string() == mapping_id))).limit(1)):
+        return True
+    if db.scalar(select(ModelUsageRequest.request_id).where(ModelUsageRequest.status == "running", or_(
+            ModelUsageRequest.billing_context["model_provider_id"].as_string().in_(identifiers),
+            ModelUsageRequest.request_id.in_(select(ModelCallUsage.request_id).where(
+                ModelCallUsage.provider_id.in_(binding_ids))))).limit(1)):
+        return True
+    # 对话候选保存在加密任务中：只检查有此绑定的账户的在途任务。
+    from app.conversations.jobs import unpack
+
+    executions = db.scalars(select(ConversationExecution).join(Conversation).where(
+        ConversationExecution.status.in_(("queued", "running")),
+        Conversation.account_id.in_({binding.account_id for binding in bindings})))
+    for execution in executions:
+        try:
+            _, _, config, _ = unpack(execution)
+        except (ValueError, TypeError, KeyError, mcp_client.MCPError):
+            # 不能确认冻结线路的在途任务不能当作历史绑定解绑。
+            return True
+        if any(item.site_provider_id == mapping_id for item in (config, *config.fallback_configs)):
+            return True
+    return False
 
 
 def unavailable_reason(db, provider, binding, shared):
