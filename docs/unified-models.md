@@ -40,11 +40,21 @@
 - `POST /site/admin/model-connections/{id}/models/sync/apply` 或 `POST /site/admin/model-mappings/batch-match`：传 `{version,preview_token,selections}`；后者还需 `connection_id`。返回 `{created,updated,ignored,conflicts}`。缺失映射只能忽略或显式停用；不会自动删除，也不会覆盖未提交的成本倍率或能力。
 - `POST /site/admin/model-mappings/{id}/test`：传 `{version,connection_version,capability,request_id,confirm_paid:true}`；按请求 ID 去重并审计，不把连通性检查当作能力验证。
 
+连接和映射的 `DELETE` 是归档，均须提供当前 `{version}`，成功返回 204。仍有未移除的映射、在用依赖或未确认的旧售价时按各入口规则返回 409；已经归档的 ID 在普通管理入口返回 404。停用不是归档。具体步骤见[停用、移除与重建](model-connections.md#停用移除与重建)。
+
 ## 既有售价迁移
 
 Alembic `0089_unified_model_contract` 不合并目录模型 ID。Chat 按各映射原有有效倍率计算旧售价；同价则保留等价标准售价，异价则留在映射 `legacy_prices`。图片按操作与规格搬运原有效售价，只有相同的价目且标准模型倍率为 1 时直接提升为标准价；其余保留映射有效价，不能乘第二次倍率。原独立图片成本保留于 `legacy_cost_prices`，不因确认售价而删除。旧图片默认 ID 从 mapping 转为标准模型 ID，原 mapping 仍记录为异价期间的默认路线；旧图片任务及所有历史账单、快照不改写。从原 Chat 绑定可明确关联的历史消息补标准模型 ID。
 
 管理员可以在同一个模型的价格预览里查看所有遗留操作、规格和原映射价，再一次确认整份精确方案。旧定价编辑、models.dev 更新、映射改接和删除均不能绕开对应冲突保护。回滚前先停止写入并备份；有已生效的新向量、报价、协议或无法还原的默认线路时，迁移拒绝降级，须从备份恢复，不会丢弃数据后继续启动。
+
+## 供应商归档迁移与回退
+
+`0091_supplier_archive` 接在 `0090_search_model_defaults` 之后。它为 `ModelConnection`、`SiteModelProvider` 增加可空的 `deleted_at`；存量值为 `NULL`，不改启停状态、主键和历史外键。原来的连接内上游别名和映射键唯一性只约束未归档的记录。同键重建产生新 ID，不重写历史账本、快照或结果引用。
+
+普通业务查询隐藏归档记录。只有读取历史且确有需要时，才可显式使用 `include_deleted=True` 查询归档行；历史查询不得用来路由、执行或恢复旧凭据。删除连接时会清除保存的连接地址和凭据；移除映射时会清除旧终态图片任务中的上游凭据副本，历史结果和快照引用仍保留。
+
+回退前停止写入。仅当两张表都不存在归档记录、并已核对应用版本和数据库状态时，才可用 `alembic downgrade 0090_search_model_defaults` 回退这一步。任一表已有归档记录时，`0091` 会拒绝降级，即使没有重建同名映射。不要清空归档标记、硬删历史，或直接启动旧代码绕过保护。确需回退时，从升级前的备份恢复并使用匹配的旧版 API/Worker；恢复不会自动保留备份点后的配置、任务或账务数据，须先核对这些变更。
 
 ## 用户 API
 
