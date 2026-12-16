@@ -15,6 +15,7 @@ from ..identity.auth import Access
 from app.billing.amounts import amount, exact_charge
 from app.billing.credits import authorization_hold, ensure_account, release_hold, _entry
 from app.infra.db import SessionLocal
+from app.model_catalog.providers import lock_model_admission
 from app.model_catalog.routing import execute_with_fallback
 from ..models import BillingSnapshot, ImageTask, UsageEvent
 from .selection import CAPABILITIES, current_connection, request_candidates, transport_snapshot
@@ -105,28 +106,44 @@ def create(db, access, payload, key, *, agent_tool_execution_id=None):
     access = access.revalidate(db)
     from ..agent.tool_jobs import validate_owner
     validate_owner(db, agent_tool_execution_id, access)
-    # 通过现有工作区账户串行化准入和幂等检查。
-    ensure_account(db, access.user_id)
     request = payload.model_dump(mode="json", exclude={"model_id"} if payload.model_id is None else set())
     digest = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
-    existing = db.scalar(select(ImageTask).where(ImageTask.account_id == access.user_id,
-        ImageTask.actor_user_id == access.user_id, ImageTask.idempotency_key == key))
-    if existing:
+    lookup = select(ImageTask).where(ImageTask.account_id == access.user_id,
+        ImageTask.actor_user_id == access.user_id, ImageTask.idempotency_key == key)
+
+    def replay(existing):
         if existing.content_hash != digest or existing.agent_tool_execution_id != agent_tool_execution_id:
             raise HTTPException(409, "此图片请求已提交，请勿更换内容重复提交")
         db.commit()
         if existing.status == "queued" and existing.agent_tool_execution_id is None:
             dispatch(existing.id)
         return read(existing)
+
+    if payload.references:
+        existing = db.scalar(lookup)
+        if existing:
+            return replay(existing)
+        from app.files.workspace import resolve_input
+
+        # 元数据刷新可能提交事务或锁住账号，必须在锁定归档前完成。
+        for reference in payload.references:
+            _, version = resolve_input(db, access, reference.model_dump(mode="json"))
+            if version.content_type not in ("image/png", "image/jpeg", "image/webp"):
+                raise HTTPException(422, "参考资源必须为 PNG、JPEG 或 WebP 图片")
+        db.commit()
+        access = access.revalidate(db)
+        validate_owner(db, agent_tool_execution_id, access)
+
+    # 归档持有同一设置行的排他锁，直到图片任务持久化后才能检查在途候选。
+    lock_model_admission(db)
+    ensure_account(db, access.user_id)
+    existing = db.scalar(lookup.execution_options(populate_existing=True))
+    if existing:
+        return replay(existing)
     size, quality, options = request_candidates(db, access.user_id, payload)
     primary, _ = options[0]
     from app.files.quotas import check_capacity
-    from app.files.workspace import resolve_input
     check_capacity(db, access.user_id, 1)
-    for reference in payload.references:
-        resource, version = resolve_input(db, access, reference.model_dump(mode="json"))
-        if version.content_type not in ("image/png", "image/jpeg", "image/webp"):
-            raise HTTPException(422, "参考资源必须为 PNG、JPEG 或 WebP 图片")
     from app.billing.workspace import multiplier, operation_snapshot, resolve_mapping_cost
     capability = CAPABILITIES[payload.operation]
     spec_key = f"{size}:{quality}"

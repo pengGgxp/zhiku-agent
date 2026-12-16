@@ -5,7 +5,7 @@
 // 事实边界：
 // - 密钥只写不读；已保存时留空保留，界面从不回显。
 // - 连通性测试只读取上游模型列表，不发起任何推理，因此不产生上游费用。
-// - 删除只在没有任何上游模型映射时可用；有映射时只能停用，避免误删计费来源。
+// - 删除供应商前必须先移除其全部上游模型映射；历史账单与用量记录不受影响。
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
@@ -328,8 +328,7 @@ export function SupplierConnectionEditor({ id }: { id: string }) {
         <div className="supplier-section-heading">
           <h2>删除供应商</h2>
           <p>
-            删除会永久移除该供应商保存的密钥与地址。
-            只要还有上游模型映射挂在它下面，删除就会被拒绝；停用不能代替删除。
+            删除会一并清除该供应商保存的密钥与接口地址，且无法恢复。
           </p>
         </div>
         <div className="supplier-footer-actions">
@@ -340,20 +339,13 @@ export function SupplierConnectionEditor({ id }: { id: string }) {
         </div>
         {(connection.model_count ?? 0) > 0 && <>
           <p className="supplier-field-hint">
-            该供应商还有 {connection.model_count} 个上游模型映射，必须先在
+            还有 {connection.model_count} 个上游模型，请先在
             <Link href={`/admin/model-connections/${connection.id}/models`}>上游模型</Link>
-            页逐个移除后才能删除供应商；仍被历史任务引用的线路只能停用，
-            此时供应商只能保持停用，不能删除。
+            页逐个移除。
           </p>
-          {connection.enabled
-            ? <p className="supplier-field-hint">
-                若只是想暂停调用，请在上方取消勾选「启用此供应商」并保存；
-                停用后映射仍然保留，随时可以重新启用，这不等于移除。
-              </p>
-            : <p className="supplier-field-hint">
-                该供应商当前已是停用状态，本来就不会承接调用；
-                删除会连密钥与地址一起移除，与停用不是同一回事。
-              </p>}
+          {connection.enabled && <p className="supplier-field-hint">
+            只想暂停调用可改用停用：取消勾选「启用此供应商」并保存，配置全部保留。
+          </p>}
         </>}
       </section>}
     </AdminLoad>
@@ -379,8 +371,8 @@ export function SupplierConnectionEditor({ id }: { id: string }) {
         <div className="supplier-confirm">
           <strong>将删除「{connection.name}」</strong>
           <ul>
-            <li>删除后该连接保存的密钥与地址一并移除，无法恢复。</li>
-            <li>此操作只影响供应商接入，不删除标准模型或历史账单。</li>
+            <li>该供应商的密钥与接口地址一并清除，无法恢复。</li>
+            <li>标准模型、定价与历史账单不受影响。</li>
             <li>其它供应商的模型不受影响。</li>
           </ul>
         </div>

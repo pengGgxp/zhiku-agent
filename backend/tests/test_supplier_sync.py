@@ -1,15 +1,15 @@
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
-from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app import main
 from app.identity import auth
-from app.infra.db import Base
+from app.infra.db import Base, Session
 from app.model_catalog import connections, supplier_sync
 from app.models import CatalogModel, SiteAuditEvent, SiteModelProvider, UsageEvent
 from test_shared_providers import setup_site
@@ -251,6 +251,40 @@ def test_missing_upstream_mapping_can_only_be_ignored_or_disabled(accounts, monk
     assert mapping.multiplier_override == Decimal("0.42")
 
 
+def test_sync_does_not_reuse_archived_mapping_or_connection(accounts, monkeypatch):
+    client, db, _ = setup_site(accounts, monkeypatch)
+    connection = _connection(client)
+    catalog = _catalog(db, "upstream", capabilities=["chat"])
+    monkeypatch.setattr(connections, "discover_models", lambda *args: ["upstream"])
+    selection = {"upstream_model": "upstream", "action": "map", "model_id": str(catalog.id)}
+    created = _apply(client, connection, _preview(client, connection), selection)
+    assert created.status_code == 200, created.text
+    old_id = created.json()["created"][0]["mapping_id"]
+    stale = _preview(client, connection)
+    assert stale["candidates"][0]["mapping_id"] == old_id
+    detail = f"/site/admin/model-mappings/{old_id}"
+    assert client.request("DELETE", detail, json={"version": 1}).status_code == 204
+    assert client.get(detail).status_code == 404
+    assert _apply(client, connection, stale, selection).status_code == 409
+    fresh = _preview(client, connection)
+    assert fresh["candidates"][0]["mapping_id"] is None and fresh["removals"] == []
+    assert all(match.get("mapping_id") != old_id for match in fresh["candidates"][0]["matches"])
+    recreated = _apply(client, connection, fresh, selection)
+    assert recreated.status_code == 200, recreated.text
+    new_id = recreated.json()["created"][0]["mapping_id"]
+    assert new_id != old_id
+    assert client.request("DELETE", f"/site/admin/model-mappings/{new_id}", json={"version": 1}).status_code == 204
+    endpoint = f"/site/admin/model-connections/{connection['id']}"
+    assert client.request("DELETE", endpoint, json={"version": connection["version"]}).status_code == 204
+    # 已归档连接不能发现或同步；同名连接仍可按原流程建立独立线路。
+    monkeypatch.setattr(connections, "discover_models", lambda *_: pytest.fail("归档连接发起了上游请求"))
+    response = client.post(f"{_paths(connection)}/preview", json={"version": connection["version"]})
+    assert response.status_code == 404, response.text
+    assert _apply(client, connection, fresh, selection).status_code == 404
+    replacement = _connection(client)
+    assert replacement["id"] != connection["id"] and replacement["name"] == connection["name"]
+
+
 def test_connection_test_is_read_only_and_paid_test_is_confirmed_and_deduplicated(accounts, monkeypatch):
     client, db, _ = setup_site(accounts, monkeypatch)
     connection = _connection(client)
@@ -276,3 +310,35 @@ def test_connection_test_is_read_only_and_paid_test_is_confirmed_and_deduplicate
     assert network == ["discovery", "paid"]
     audits = db.scalars(select(SiteAuditEvent).where(SiteAuditEvent.target_id == fields["request_id"])).all()
     assert {event.action for event in audits} == {"models.probe_started", "models.probe_finished"}
+
+
+@pytest.mark.parametrize("recovered", [False, True])
+def test_running_probe_blocks_archive_until_finished_or_stale(accounts, monkeypatch, recovered):
+    client, db, _ = setup_site(accounts, monkeypatch)
+    connection = _connection(client)
+    catalog = _catalog(db, capabilities=["chat"])
+    mapping = SiteModelProvider(connection_id=UUID(connection["id"]), catalog_model=catalog,
+        name="Draft", model="draft", key="draft-key", enabled=False)
+    db.add(mapping)
+    db.commit()
+    path = f"/site/admin/model-mappings/{mapping.id}"
+    target = str(uuid4())
+    details = {"resource_id": str(mapping.id)}
+    started = SiteAuditEvent(action="models.probe_started", target_type="model_probe", target_id=target,
+                             result="pending", details=details)
+    db.add(started)
+    db.add(SiteAuditEvent(action="models.probe_finished", target_type="model_probe", target_id=str(uuid4()),
+                          details=details))
+    db.commit()
+    assert client.request("DELETE", path, json={"version": 1}).status_code == 409
+    if recovered:
+        started.created_at = datetime.now(timezone.utc) - timedelta(hours=1)
+    else:
+        db.add(SiteAuditEvent(action="models.probe_finished", target_type="model_probe", target_id=target,
+                              details=details))
+    db.commit()
+    assert client.request("DELETE", path, json={"version": 1}).status_code == 204
+    monkeypatch.setattr(supplier_sync, "_model_probe", lambda *_: pytest.fail("归档映射发起了付费测试"))
+    response = client.post(f"{path}/test", json={"version": 2, "connection_version": 1,
+                           "capability": "chat", "request_id": str(uuid4()), "confirm_paid": True})
+    assert response.status_code == 404, response.text

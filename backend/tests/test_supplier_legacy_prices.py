@@ -66,7 +66,9 @@ def test_legacy_sale_requires_confirmation_before_relink_or_delete(accounts, mon
     assert changed.json()["model_id"] == str(target_id) and changed.json()["effective_capabilities"] == ["chat"]
     payload["version"] = changed.json()["version"]
     assert delete().status_code == 204
-    assert db.get(SiteModelProvider, mapping_id) is None
+    assert client.get(path).status_code == 404
+    archived = db.get(SiteModelProvider, mapping_id, execution_options={"include_deleted": True})
+    assert archived.deleted_at is not None and archived.model_id == target_id and archived.legacy_prices == {}
 
 
 def test_mapping_availability_uses_per_key_legacy_and_catalog_prices(accounts, monkeypatch):

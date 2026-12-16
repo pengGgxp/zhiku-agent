@@ -59,6 +59,9 @@ def reserve_rerank(db, account_id, actor_id, request_id, quotes):
         )}
     if not eligible or eligible[0] is not primary:
         raise HTTPException(503, "重排主线路配置已变化")
+    # 与在途状态一并提交，只保留真正通过报价和版本核对的主备线路。
+    snapshot.context = {**snapshot.context,
+                        "rerank_candidate_mapping_ids": [str(quote.mapping_id) for quote in eligible]}
     return reservation, eligible, costs
 
 

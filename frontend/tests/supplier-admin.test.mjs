@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import test from "node:test";
 
@@ -337,4 +338,23 @@ test("供应商侧文案把内部状态翻译成管理员可执行的说明", ()
   assert.equal(trimDecimal("1000"), "1000");
   assert.equal(costMultiplierText(null, "1"), "继承默认（1×）");
   assert.equal(costMultiplierText("0", "0"), "自定义 0×");
+});
+
+test("删除文案不把历史引用说成永久无法删除，也不解释内部实现", () => {
+  const connectionForm = readFileSync(new URL("../features/suppliers/supplier-connection-form.tsx", import.meta.url), "utf8");
+  const models = readFileSync(new URL("../features/suppliers/supplier-models.tsx", import.meta.url), "utf8");
+  const copy = `${connectionForm}\n${models}`;
+  // 已终止的图片/思考记录不再拦截移除，不能再说供应商永远删不掉。
+  assert.equal(copy.includes("仍被历史任务引用"), false);
+  assert.equal(copy.includes("此时供应商只能保持停用"), false);
+  // 面向管理员只给事实与下一步，不解释后端内部语义。
+  assert.equal(copy.includes("本来就不会承接调用"), false);
+  assert.equal(copy.includes("与停用不是同一回事"), false);
+  assert.equal(copy.includes("停用不能代替删除"), false);
+  // 仍需保留的正确指引：先移除线路、停用与删除是两条路径。
+  assert.ok(connectionForm.includes("逐个移除"));
+  assert.ok(models.includes("停用：在「配置」中取消勾选") || models.includes("只想暂停调用可改用停用"));
+  // 停用引导只在该条目确实启用时出现。
+  assert.ok(connectionForm.includes("{connection.enabled && <p className=\"supplier-field-hint\">"));
+  assert.ok(models.includes("{removing.enabled && <button"));
 });

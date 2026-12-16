@@ -231,9 +231,11 @@ def run(identifier, factory=SessionLocal, retrieve=None):
 
 
 def title_run(identifier, factory=SessionLocal):
+    from app.model_catalog.providers import lock_model_admission
     from ..model_runtime.client import OpenAICompatibleChatProvider, measured_usage
     identifier = UUID(str(identifier))
     with factory() as db:
+        lock_model_admission(db)
         task = db.get(ConversationTitleTask, identifier, with_for_update=True)
         if not task or task.status != "queued":
             return

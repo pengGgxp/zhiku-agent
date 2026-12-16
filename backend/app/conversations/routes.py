@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 
 from app.billing import model_usage as model_billing
 from app.files import mentions as resource_references
@@ -14,7 +14,7 @@ from app.operations.audit_log import record_audit
 from ..identity.auth import Access, get_access
 from ..agent.conversation_context import HISTORY_TOOL, build_messages
 from app.billing.credits import CreditError, authorization_hold, authorization_hold_amount
-from app.infra.db import get_db
+from app.infra.db import get_db, sessionmaker
 from app.integrations.runtime import ExtensionRuntime, defaults as extension_defaults, validate_selection
 from app.model_catalog.providers import request_chat_config
 from ..models import ChatMessage, ContextOperation, Conversation, Document, DocumentStatus, KnowledgeBase, KnowledgeBaseStatus, ThinkingTest

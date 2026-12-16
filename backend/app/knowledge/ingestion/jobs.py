@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.operations.audit_log import record_audit
 from ...identity.auth import Access
 from app.billing.credits import release_embedding_hold
+from app.model_catalog.providers import lock_model_admission
 from ...models import Document, DocumentStatus, EmbeddingStatus, IngestionJob, JobState, KnowledgeBaseStatus
 from . import failures as document_failures
 
@@ -107,6 +108,8 @@ def retry_job(
     db: Session,
     access: Access,
 ):
+    # 重试可能重新登记旧空间，先与归档互斥，再锁文档和任务。
+    lock_model_admission(db)
     old_job, document = lock_ingestion_job(db, job_id, access)
     if document.status == DocumentStatus.DELETED:
         raise HTTPException(status_code=409, detail="请先恢复文档，再重试处理")

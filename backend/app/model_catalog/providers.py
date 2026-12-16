@@ -3,6 +3,7 @@ from urllib.parse import urlparse
 from uuid import UUID
 
 from fastapi import HTTPException
+from sqlalchemy import select
 from app.integrations import mcp_client
 from app.model_runtime.client import ChatProviderConfig
 
@@ -23,6 +24,13 @@ def _encrypt_api_key(value):
 
 def _decrypt_api_key(value):
     return mcp_client.decrypt_headers(value).get("api_key", "")
+
+
+def lock_model_admission(db):
+    """在冻结线路和提交在途记录前，与管理员归档事务互斥。"""
+    from app.models import ModelBillingSettings
+
+    db.scalar(select(ModelBillingSettings.id).where(ModelBillingSettings.id == 1).with_for_update(read=True))
 
 
 def refresh_chat_credentials(db, config):
@@ -81,15 +89,13 @@ def request_chat_config(db, account_id, model_id, thinking_option_id=None, think
     from dataclasses import replace
     from types import SimpleNamespace
 
-    from sqlalchemy import select
-
     from app.model_catalog.routing import resolve_candidates
     from app.model_catalog.thinking import select_thinking
     from app.model_runtime.responses import validate_thinking
-    from app.models import LLMProviderConfig, ModelBillingSettings, SiteModelProvider, User
+    from app.models import LLMProviderConfig, SiteModelProvider, User
 
     if bind:
-        db.get(ModelBillingSettings, 1, with_for_update={"read": True})
+        lock_model_admission(db)
         db.get(User, account_id, with_for_update=True)
     candidates = resolve_candidates(db, account_id=account_id, model_id=model_id, capability="chat")
     configs = []

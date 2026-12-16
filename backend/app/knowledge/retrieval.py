@@ -6,6 +6,7 @@ from fastapi import HTTPException
 from sqlalchemy import String, func, or_, select
 from sqlalchemy.orm import Session
 
+from app.model_catalog.providers import lock_model_admission
 from ..identity.auth import Access
 from .ingestion.embedding import EmbeddingConfigurationError, EmbeddingProviderError, OpenAICompatibleEmbeddingProvider
 from .ingestion.embedding_space import legacy_space, managed_route, space_key
@@ -22,6 +23,8 @@ def _rerank_quotes(db, account_id):
     settings = db.get(SearchModelSettings, 1, populate_existing=True)
     if settings is None or settings.rerank_model_id is None:
         return []
+    # 只保护会登记在途快照的受管调用，不给纯词法检索加锁。
+    lock_model_admission(db)
     quotes = resolve_candidates(db, capability="rerank", account_id=account_id, platform=True,
                                 model_id=settings.rerank_model_id)
     if not quotes:
@@ -95,8 +98,10 @@ def _scoped_vectors(db, scope, library, access, trace_id, query, limit, legacy):
             event_key = f"embedding:{key}"
             _check_library(db, access, library_id)
             try:
+                lock_model_admission(db)
                 quote, _ = managed_route(db, account_id, descriptor)
                 if not quote:
+                    db.rollback()
                     continue
                 provider = OpenAICompatibleEmbeddingProvider(quote=quote)
                 reservation = reserve_call(db, account_id, actor_id, trace_id, "embedding", event_key,

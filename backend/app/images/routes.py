@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 
 from ..identity.auth import aware, get_access
-from app.infra.db import get_db
+from app.infra.db import get_db, sessionmaker
 from ..models import ImageModelSettings, ImageTask
 from ..identity.site_auth import site_admin
 from .schemas import CreateInput, ImageInput, Resolution, SettingsInput
@@ -70,7 +70,6 @@ def retry_save(identifier: UUID, db=Depends(get_db), access=Depends(get_access))
     db.commit()
     if row.agent_tool_execution_id:
         # 保存重试只恢复文件交付，不会再次提交可能计费的生成请求。
-        from sqlalchemy.orm import sessionmaker
         save_outputs(identifier, sessionmaker(bind=db.get_bind()))
         db.refresh(row)
     else:
