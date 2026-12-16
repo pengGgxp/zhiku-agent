@@ -4,7 +4,7 @@
 //
 // 事实边界（与 backend/app/model_catalog 一致）：
 // - 发现只读取上游模型列表，不调用任何模型；同步只应用管理员勾选的行。
-// - 上游已移除的映射只能停用或忽略，绝不自动删除。
+// - 上游已下架的映射不会被自动删除，只能由管理员停用或移除。
 // - 歧义候选必须人工指定标准模型，不按同名推测。
 // - 映射写入是整体覆盖，必须带回读到的连接版本、协议与图片/思考配置。
 // - 能力测试会真实调用一次上游，可能产生费用；只在管理员显式确认后发出，
@@ -133,9 +133,7 @@ export function SupplierModels({ id }: { id: string }) {
       setRemoving(null);
       setRemoveError("");
       setRemoveConflict(false);
-      // 后端在仅剩未启用的无凭据自动绑定时会改为停用解绑并同样返回成功，
-      // 因此这里不宣称“已彻底删除”，只说明线路已不可用且历史保留。
-      setNotice(`已移除上游线路 ${model}，历史用量记录保留`);
+      setNotice(`已移除上游模型 ${model}`);
       await mappings.reload();
       await connection.reload();
     } catch (caught: unknown) {
@@ -237,19 +235,13 @@ export function SupplierModels({ id }: { id: string }) {
         <div className="supplier-confirm">
           <strong>将移除「{removing.name}」（{removing.model}）</strong>
           <ul>
-            <li>移除后这条上游线路不再存在，需要重新添加才能恢复。</li>
-            <li>标准模型、定价与历史账单不受影响，已产生的用量记录保留。</li>
-            <li>若这是该标准模型唯一可用的线路，用户将暂时无法选择它。</li>
+            <li>移除后需要重新添加才能继续使用。</li>
+            <li>标准模型、定价与历史账单不变，已有用量记录保留。</li>
+            <li>若该标准模型没有其他可用线路，用户将暂时无法选择它。</li>
           </ul>
-          {removing.enabled
-            ? <p>
-                只想暂停调用请改用停用：在「配置」中取消勾选“启用此上游模型”，
-                线路与配置都会保留，随时可以重新启用。停用不等于移除。
-              </p>
-            : <p>
-                该线路当前已是停用状态，本来就不会承接调用；
-                移除会连线路与配置一起删除，与停用不是同一回事。
-              </p>}
+          {removing.enabled && <p>
+            只想暂停调用可改用停用：在「配置」中取消勾选“启用此上游模型”，线路与配置都会保留。
+          </p>}
         </div>
         <div className="supplier-dialog-footer">
           <button type="button" className="secondary" disabled={busy}
