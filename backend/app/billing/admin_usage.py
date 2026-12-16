@@ -10,7 +10,7 @@ import re
 from uuid import UUID, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, or_, select, tuple_
+from sqlalchemy import func, select, tuple_
 
 from app.billing.amounts import parse_decimal
 from app.billing.catalog_prices import CAPABILITIES, CHAT
@@ -87,12 +87,14 @@ def model_events(model_id=None, start=None, end=None):
         # 保留旧模型用量 API 的冻结 ID 查询范围。
         scope = frozen_model == str(model_id)
     else:
-        scope = or_(frozen_model.is_not(None), UsageEvent.capability.in_(MODEL_CAPABILITIES))
+        scope = UsageEvent.capability.in_(MODEL_CAPABILITIES)
     return select(UsageEvent).where(scope, *within(UsageEvent.created_at, start, end))
 
 
 def event_model(event):
-    return as_uuid(obj(event.policy_snapshot).get("model_id"))
+    raw = obj(event.policy_snapshot).get("model_id")
+    model_id = as_uuid(raw)
+    return model_id if model_id is not None and raw == str(model_id) else None
 
 
 def event_cost(event):
@@ -104,6 +106,15 @@ def event_cost(event):
     except (ValueError, ArithmeticError):
         pass
     return None
+
+
+def event_measurement(event):
+    frozen = obj(event.policy_snapshot)
+    unit, spec = frozen.get("unit"), frozen.get("spec_key")
+    unit = unit if isinstance(unit, str) and unit in UNITS else None
+    spec = (spec if unit == "spec" and isinstance(spec, str) and len(spec) <= 120
+            and re.fullmatch(r"[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+", spec) else None)
+    return public_capability(event.capability), unit, spec
 
 
 @dataclass(frozen=True)
@@ -159,18 +170,24 @@ def chat_group(event, charge):
 def fetch_request_events(db, pairs):
     if not pairs:
         return ()
-    return db.scalars(select(UsageEvent).where(tuple_(UsageEvent.account_id, UsageEvent.request_id).in_(pairs)))
+    stmt = select(UsageEvent).where(tuple_(UsageEvent.account_id, UsageEvent.request_id).in_(pairs))
+    return db.scalars(stmt.execution_options(yield_per=BATCH_SIZE))
 
 
 def reconcile(db, events):
     """对账使用整个原结算组，而非当前分页、模型或时间窗口的部分事件。"""
     charges = {event.id: charge_for(event) for event in events}
     groups = {chat_group(event, charge) for event in events if (charge := charges[event.id]) and charge.grouped}
-    contributions = defaultdict(list)
+    contributions = defaultdict(lambda: (Decimal(0), True))
+    possible_groups = defaultdict(set)
     for sibling in fetch_request_events(db, {(account, request) for account, request, _ in groups}):
         charge = charge_for(sibling)
         if charge and charge.grouped:
-            contributions[chat_group(sibling, charge)].append(sibling.credits)
+            group = chat_group(sibling, charge)
+            subtotal, valid = contributions[group]
+            contributions[group] = (subtotal + sibling.credits, valid and sibling.credits >= 0)
+            for key in charge.keys:
+                possible_groups[(sibling.account_id, key)].add(group)
 
     debt_ids = {c.debt_id for c in charges.values() if c and c.debt_id is not None}
     debt = {row.request_id: row for row in db.scalars(select(ModelUsageRequest).where(
@@ -184,18 +201,19 @@ def reconcile(db, events):
         charge = charges[event.id]
         result = ("unknown", "unknown", None)
         if charge:
-            parts = contributions[chat_group(event, charge)] if charge.grouped else [event.credits]
-            total = sum(parts, Decimal(0))
+            total, valid = (contributions.get(chat_group(event, charge), (Decimal(0), False)) if charge.grouped
+                            else (event.credits, event.credits >= 0))
             row = debt.get(charge.debt_id)
             if row and not valid_debt(row, event, charge, total):
                 results[event.id] = result
                 continue
             entries = [ledger[key] for key in charge.keys if key in ledger]
-            if (parts and min(parts) >= 0 and len(entries) == 1 and total > 0
+            if (valid and len(entries) == 1 and total > 0
                     and entries[0].kind == "usage_settlement" and entries[0].account_id == event.account_id
-                    and entries[0].amount == -total and (row is None or row.status == "settled")):
+                    and entries[0].amount == -total and (row is None or row.status == "settled")
+                    and (not charge.grouped or len(possible_groups[(event.account_id, entries[0].idempotency_key)]) == 1)):
                 result = ("settled", "ledger", entries[0].id)
-            elif parts and min(parts) >= 0 and not entries:
+            elif valid and not entries:
                 if total > 0 and row and row.status == "pending":
                     result = ("pending", "pending_request", None)
                 elif total == 0 and (row and row.status == "settled" or row is None and not charge.requires_debt):
@@ -218,7 +236,8 @@ def read_usage_events(db, *, model_id=None, start=None, end=None, limit=50, offs
     """读取用量明细，也供旧模型详情端点复用。"""
     stmt = model_events(model_id, start, end)
     total = db.scalar(select(func.count()).select_from(stmt.subquery()))
-    events = db.scalars(stmt.order_by(UsageEvent.created_at.desc(), UsageEvent.id.desc()).limit(limit).offset(offset)).all()
+    events = (db.scalars(stmt.order_by(UsageEvent.created_at.desc(), UsageEvent.id.desc()).limit(limit).offset(offset)).all()
+              if offset < total else [])
     settlements = reconcile(db, events)
     mapping_ids = {line_id(event) for event in events} - {None}
     # 历史事件限定 ID 才可识别归档；只读归档标志，不跨用当前连接或价目。
@@ -232,13 +251,11 @@ def read_usage_events(db, *, model_id=None, start=None, end=None, limit=50, offs
         mapping_id = line_id(event)
         line_status = ("unknown" if mapping_id not in archived_at else
                        "archived" if archived_at[mapping_id] is not None else "active")
-        unit, spec = frozen.get("unit"), frozen.get("spec_key")
+        capability, unit, spec = event_measurement(event)
         items.append({
             "id": str(event.id), "account_id": str(event.account_id), "request_id": str_id(event.request_id),
-            "model_id": str_id(event_model(event)), "capability": public_capability(event.capability),
-            "units": event.units, "unit": unit if isinstance(unit, str) and unit in UNITS else None,
-            "spec_key": spec if isinstance(spec, str) and re.fullmatch(r"[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+", spec)
-            and len(spec) <= 120 else None,
+            "model_id": str_id(event_model(event)), "capability": capability,
+            "units": event.units, "unit": unit, "spec_key": spec,
             "credits": credit_string(event.credits), "cost_credits": credit_string(cost),
             "gross_margin_credits": credit_string(event.credits - cost) if status == "settled" and cost is not None else None,
             "mapping_id": str_id(mapping_id), "connection_id": str_id(as_uuid(frozen.get("connection_id"))),
@@ -273,6 +290,7 @@ class Totals:
         self.calls = 0
         self.counts = dict.fromkeys(("settled", "pending", "unknown"), 0)
         self.credits = dict.fromkeys(self.counts, Decimal(0))
+        self.units = defaultdict(int)
         self.covered = 0
         self.covered_cost = Decimal(0)
         self.covered_revenue = Decimal(0)
@@ -282,6 +300,7 @@ class Totals:
         self.calls += new_call
         self.counts[status] += 1
         self.credits[status] += event.credits
+        self.units[event_measurement(event)] += event.units
         if status == "settled" and (cost := event_cost(event)) is not None:
             self.covered += 1
             self.covered_cost += cost
@@ -289,6 +308,8 @@ class Totals:
 
     def read(self):
         return {"events": self.events, "model_calls": self.calls,
+                "usage_units": [{"capability": key[0], "unit": key[1], "spec_key": key[2], "units": self.units[key]}
+                                for key in sorted(self.units, key=lambda parts: tuple(part or "" for part in parts))],
                 **{f"{key}_events": value for key, value in self.counts.items()},
                 **{f"{key}_credits": credit_string(value) for key, value in self.credits.items()},
                 "cost_covered_events": self.covered, "settled_without_cost_events": self.counts["settled"] - self.covered,
@@ -423,7 +444,7 @@ def list_consumption(model_id: UUID | None = None, account_id: UUID | None = Non
     if model_id is None:
         scope = stmt.subquery()
         total, consumed = db.execute(select(func.count(), func.sum(-scope.c.amount))).one()
-        entries = db.scalars(ordered.limit(limit).offset(offset)).all()
+        entries = db.scalars(ordered.limit(limit).offset(offset)).all() if offset < total else []
         models = ledger_models(db, entries)
         items = [read_ledger_row(row, models) for row in entries]
     else:
