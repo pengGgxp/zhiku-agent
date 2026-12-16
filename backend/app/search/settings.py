@@ -130,7 +130,7 @@ class SearchTestInput(BaseModel):
 @admin_router.post("/site/admin/search/test")
 def test_settings(payload: SearchTestInput, request: Request, db=Depends(get_db),
         actor=Depends(site_admin), access=Depends(get_access)):
-    from sqlalchemy.orm import sessionmaker
+    from app.infra.db import sessionmaker
     from app.billing import model_usage as model_billing
     from app.models import ModelUsageRequest
     from app.search.billing import SearchRuntime

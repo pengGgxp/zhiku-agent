@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.infra.db import Base
+from app.infra.db import Base, SupplierArchive
 
 
 chat_message_resources = Table(
@@ -195,7 +195,7 @@ class CreditLedgerEntry(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
 
 
-class ModelConnection(Base):
+class ModelConnection(SupplierArchive, Base):
     __tablename__ = "model_connections"
     __table_args__ = (CheckConstraint("api_protocol IN ('chat_completions', 'responses', 'anthropic', 'gemini', "
                                      "'openai_images', 'openai_responses_images', 'gemini_images', "
@@ -234,10 +234,13 @@ class CatalogModel(Base):
     source_metadata: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
 
 
-class SiteModelProvider(Base):
+class SiteModelProvider(SupplierArchive, Base):
     __tablename__ = "site_model_providers"
     __table_args__ = (
-        UniqueConstraint("connection_id", "model", name="uq_connection_model"),
+        Index("uq_active_connection_model", "connection_id", "model", unique=True,
+              postgresql_where=text("deleted_at IS NULL"), sqlite_where=text("deleted_at IS NULL")),
+        Index("uq_active_site_model_provider_key", "key", unique=True,
+              postgresql_where=text("deleted_at IS NULL"), sqlite_where=text("deleted_at IS NULL")),
         CheckConstraint("multiplier_override BETWEEN 0 AND 1000", name="ck_model_mapping_multiplier"),
         CheckConstraint("embedding_dimension IS NULL OR embedding_dimension > 0",
                         name="ck_site_model_provider_embedding_dimension"),
@@ -256,7 +259,7 @@ class SiteModelProvider(Base):
     chat_protocol: Mapped[str] = mapped_column(String(30), default="chat_completions", server_default="chat_completions")
     supports_chat: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     image_config: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
-    key: Mapped[str] = mapped_column(String(100), unique=True)
+    key: Mapped[str] = mapped_column(String(100))
     name: Mapped[str] = mapped_column(String(120))
     model: Mapped[str] = mapped_column(String(200))
     enabled: Mapped[bool] = mapped_column(Boolean, default=False)

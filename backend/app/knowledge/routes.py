@@ -416,12 +416,12 @@ def answer_knowledge_base(
         db.commit()
     try:
         if metered:
-            from sqlalchemy.orm import sessionmaker
+            from app.infra.db import sessionmaker
             meter = model_billing.ModelMeter(sessionmaker(bind=db.get_bind()), reservation_id)
             invoke = lambda: meter.invoke(provider, lambda: provider.complete(messages), messages)
         else:
             from app.billing.workspace import LegacyPriceMeter
-            from sqlalchemy.orm import sessionmaker
+            from app.infra.db import sessionmaker
             legacy_meter = LegacyPriceMeter(sessionmaker(bind=db.get_bind()), access.user_id, reservation_id)
             invoke = lambda: legacy_meter.invoke(provider, lambda: provider.complete(messages), messages)
         answer = provider.invoke_routed(invoke, messages) if hasattr(provider, "invoke_routed") else invoke()
