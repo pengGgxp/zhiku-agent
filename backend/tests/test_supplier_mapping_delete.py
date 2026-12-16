@@ -140,12 +140,12 @@ def test_mapping_and_connection_archive_preserves_history(site, endpoint, disabl
     assert image.snapshot == {"historical_price": "4"} and image.outputs == [{"encrypted_data": "old-output"}]
 
 
-@pytest.mark.parametrize(("dependency", "reason"), [
-    ("site_default", "站点固定默认"), ("legacy_image_default", "旧图片默认"),
-    ("account_policy", "账户模型策略"), ("legacy_price", "旧售价"),
-    ("active_binding", "显式绑定"),
+@pytest.mark.parametrize(("dependency", "code"), [
+    ("site_default", "site_default"), ("legacy_image_default", "image_generate_default"),
+    ("account_policy", "account_allowlist"), ("legacy_price", "legacy_prices"),
+    ("active_binding", "workspace_binding"),
 ])
-def test_delete_preserves_protected_reference(site, dependency, reason):
+def test_delete_preserves_unconfirmed_reference(site, dependency, code):
     client, db, _ = site
     mapping, row, account, config = _bound_mapping(site)
     identifier = row.id
@@ -163,7 +163,11 @@ def test_delete_preserves_protected_reference(site, dependency, reason):
         binding.active = True
     db.commit()
     response = _delete(client, "model-mappings", identifier, version)
-    assert response.status_code == 409 and reason in response.json()["detail"], response.text
+    assert response.status_code == 409 and "预览" in response.json()["detail"], response.text
+    preview = client.post(f"/site/admin/model-mappings/{identifier}/removal-preview", json={"version": version})
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["impacts"] == [{"code": code, "count": 1}]
+    assert not preview.json()["blockers"] and preview.json()["preview_token"]
     db.refresh(binding)
     assert binding.site_provider_id == identifier and binding.enabled
     assert db.get(SiteModelProvider, identifier) is not None
@@ -233,7 +237,8 @@ def test_delete_blocks_actual_in_flight_or_vector_reference_until_it_is_released
     elif dependency == "embedding_job":
         reference.state = JobState.SUCCEEDED
     else:
-        reference.status = {"metered": "pending", "legacy_meter": "complete"}.get(dependency, "completed")
+        reference.status = {"metered": "pending", "legacy_meter": "complete", "rerank": "complete",
+                            "rerank_fallback": "complete"}.get(dependency, "completed")
     db.commit()
     response = _delete(client, "model-mappings", identifier, version)
     assert response.status_code == 204, response.text
@@ -330,7 +335,7 @@ def test_postgres_image_admission_serializes_with_archive():
                     db.execute(text("SET LOCAL lock_timeout = '5s'"))
                     archiver_pid.put(db.scalar(text("SELECT pg_backend_pid()")))
                     try:
-                        shared_providers.delete_global(mapping_id, shared_providers.VersionInput(version=version),
+                        shared_providers.delete_global(mapping_id, shared_providers.RemovalInput(version=version),
                                                        db, db.get(User, user_id))
                     except HTTPException as exc:
                         return exc.status_code

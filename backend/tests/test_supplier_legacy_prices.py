@@ -39,8 +39,12 @@ def test_legacy_sale_requires_confirmation_before_relink_or_delete(accounts, mon
     def delete():
         return client.request("DELETE", path, json={"version": payload["version"]})
 
-    for result in (relink(), delete()):
-        assert result.status_code == 409 and "预览并确认统一售价" in result.json()["detail"]
+    result = relink()
+    assert result.status_code == 409 and "预览并确认统一售价" in result.json()["detail"]
+    result = delete()
+    assert result.status_code == 409 and "预览并确认移除影响" in result.json()["detail"]
+    removal = client.post(f"{path}/removal-preview", json={"version": payload["version"]})
+    assert removal.status_code == 200 and removal.json()["impacts"] == [{"code": "legacy_prices", "count": 1}]
     assert mapping.model_id == original_id and mapping.enabled and mapping.legacy_prices == legacy
 
     disabled = client.put(path, json={**payload, "model_id": str(original_id)})
@@ -65,6 +69,9 @@ def test_legacy_sale_requires_confirmation_before_relink_or_delete(accounts, mon
     assert changed.status_code == 200, changed.text
     assert changed.json()["model_id"] == str(target_id) and changed.json()["effective_capabilities"] == ["chat"]
     payload["version"] = changed.json()["version"]
+    stale = client.request("DELETE", path, json={"version": payload["version"],
+                           "preview_token": removal.json()["preview_token"]})
+    assert stale.status_code == 409
     assert delete().status_code == 204
     assert client.get(path).status_code == 404
     archived = db.get(SiteModelProvider, mapping_id, execution_options={"include_deleted": True})
