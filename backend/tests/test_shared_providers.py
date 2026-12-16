@@ -128,10 +128,14 @@ def test_permissions_universal_visibility_versions_and_secrets(accounts, monkeyp
     assert owner.put("/auth/members", json={"email": "viewer@example.com", "role": "viewer"}).status_code == 404
     assert other.post("/auth/workspace", json={"workspace_id": session["user"]["id"]}).status_code == 404
     assert other.put("/settings/models", json={"provider_id": p["id"], "version": 0}).status_code != 200
-    choose(owner, p["id"])
+    binding = choose(owner, p["id"])
     assert owner.put("/settings/models", json={"provider_id": p["id"], "version": 0}).status_code == 404
     assert owner.post("/settings/llm-providers", json={}).status_code == 404
-    assert owner.request("DELETE", f"/site/admin/llm-providers/{p['id']}", json={"version": p["version"]}).status_code == 409
+    path = f"/site/admin/llm-providers/{p['id']}"
+    assert owner.request("DELETE", path, json={"version": p["version"]}).status_code == 204
+    assert owner.get(path).status_code == 404
+    assert p["model_id"] not in other.get("/models/available").text
+    assert binding.site_provider_id == UUID(p["id"])
 
 
 def test_template_documents_drafts_default_and_no_backfill(accounts, monkeypatch):

@@ -1,16 +1,17 @@
 """Site connections and request-scoped accounting associations with shared prices."""
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import func, or_, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.orm import aliased
 
 from app.identity.auth import Access, get_access
 from app.infra.db import get_db
 from app.integrations import mcp_client
-from app.model_catalog.providers import _encrypt_api_key, _decrypt_api_key, validate_base_url
+from app.model_catalog.providers import _encrypt_api_key, _decrypt_api_key, lock_model_admission, validate_base_url
 from app.model_catalog.connections import CHAT_PROTOCOLS, connection_for, lock_connection, router as connection_router
 from app.billing.amounts import decimal_string, effective_multiplier
 from app.billing.catalog_prices import price_for, rate
@@ -34,6 +35,7 @@ from app.models import (
     ModelCallUsage,
     ModelConnection,
     ModelUsageRequest,
+    SiteAuditEvent,
     SiteModelProvider,
     ThinkingTest,
     UsagePolicy,
@@ -50,6 +52,10 @@ mapping_router = APIRouter(prefix="/site/admin/model-mappings", tags=["site-admi
 selection_router = APIRouter(tags=["models"])
 Capability = Literal["chat", "image_generation", "image_edit", "embedding", "rerank"]
 IMAGE_PROTOCOLS = {"openai_images": "openai_images", "openai_responses_images": "responses", "gemini_images": "gemini"}
+FINISHED_IMAGE_TASKS = ("completed", "partial", "failed", "cancelled", "uncertain", "save_failed")
+FINISHED_THINKING_TESTS = ("completed", "failed", "interrupted")
+# 付费探测单次网络超时最多 60 秒，给连接与读取各阶段留出恢复余量。
+PROBE_RECOVERY_WINDOW = timedelta(minutes=5)
 
 
 def provider_writer(request: Request, db=Depends(get_db), actor=Depends(site_admin)):
@@ -108,7 +114,7 @@ class BatchModels(BaseModel):
 
 def lock_provider(db, identifier, version=None):
     row = db.get(SiteModelProvider, identifier, with_for_update=True, populate_existing=True)
-    if row is None:
+    if row is None or row.deleted_at is not None:
         raise HTTPException(404, "模型供应商不存在")
     if version is not None and row.version != version:
         raise HTTPException(409, "供应商已更新，请重新加载后保存")
@@ -301,7 +307,7 @@ def list_global(db=Depends(get_db), actor=Depends(site_admin)):
 @router.get("/{identifier}")
 def read_global(identifier: UUID, db=Depends(get_db), actor=Depends(site_admin)):
     row = db.get(SiteModelProvider, identifier)
-    if row is None:
+    if row is None or row.deleted_at is not None:
         raise HTTPException(404, "模型配置不存在")
     return read_provider(db, row)
 
@@ -392,47 +398,51 @@ def delete_global(identifier: UUID, payload: VersionInput, db=Depends(get_db), a
     if db.scalar(select(ImageModelSettings.id).where(or_(ImageModelSettings.generate_legacy_mapping_id == row.id,
                                                          ImageModelSettings.edit_legacy_mapping_id == row.id)).limit(1)):
         raise HTTPException(409, "旧图片默认设置仍引用此映射，请先调整图片默认模型")
-    if db.scalar(select(ImageTask.id).where(ImageTask.model_id == row.id).limit(1)):
-        raise HTTPException(409, "图片任务仍引用此映射；为保留历史，请停用而非删除")
-    if db.scalar(select(ThinkingTest.provider_id).where(ThinkingTest.provider_id == row.id).limit(1)):
-        raise HTTPException(409, "思考测试仍引用此映射；为保留历史，请停用而非删除")
     mapping_id = str(row.id)
     if any(default == mapping_id or mapping_id in (available or []) for default, available in db.execute(
             select(UserModelPolicy.default_model, UserModelPolicy.available_models))):
         raise HTTPException(409, "账户模型策略仍直接引用此映射，请先调整策略")
     bindings = db.scalars(select(LLMProviderConfig).where(LLMProviderConfig.site_provider_id == row.id)
                           .with_for_update()).all()
-    if any(binding.active or binding.key != f"shared-{row.id}" or binding.base_url or binding.encrypted_api_key
-           for binding in bindings):
+    if any(binding.active and binding.enabled for binding in bindings):
         raise HTTPException(409, "工作区仍显式绑定此映射，请保留停用状态")
-    if bindings and row.enabled:
-        raise HTTPException(409, "请先停用此映射再删除")
-    if _mapping_in_use(db, mapping_id, bindings):
+    if _mapping_in_use(db, row.id, bindings):
         raise HTTPException(409, "此映射仍被在途任务或现有向量索引使用，请保留停用状态")
-    # 保留计量关联行及其 ID；只解除路由引用，永不恢复为可调用的私有配置。
-    for binding in bindings:
-        binding.site_provider_id = None
-        binding.enabled = False
+    # 归档保留映射身份和所有历史关系；旧终态任务不再需要用于上游执行的凭据。
+    db.execute(update(ImageTask).where(ImageTask.model_id == row.id, ImageTask.status.in_(FINISHED_IMAGE_TASKS),
+                                       ImageTask.encrypted_credentials != "").values(encrypted_credentials=""))
+    row.deleted_at = datetime.now(timezone.utc)
+    row.enabled = False
+    row.version += 1
     record(db, actor, "models.deleted", "model_provider", row.id)
-    db.delete(row)
-    try:
-        db.commit()
-    except IntegrityError as exc:
-        # 外键仍是并发新增直接引用时的最后一道保护。
-        db.rollback()
-        if (getattr(exc.orig, "sqlstate", getattr(exc.orig, "pgcode", None)) != "23503"
-                and getattr(exc.orig, "sqlite_errorname", None) != "SQLITE_CONSTRAINT_FOREIGNKEY"):
-            raise
-        raise HTTPException(409, "此映射仍有引用，请刷新后重试或保留停用状态") from exc
+    db.commit()
 
 
-def _mapping_in_use(db, mapping_id, bindings):
+def _mapping_in_use(db, identifier, bindings):
     """只检查依赖当前映射的在途任务及可检索的受管向量空间。"""
-    if db.scalar(select(Document.id).where(Document.is_active.is_(True), Document.status == DocumentStatus.READY,
-            Document.embedding_space["mapping_id"].as_string() == mapping_id).limit(1)):
+    mapping_id = str(identifier)
+    if db.scalar(select(ThinkingTest.request_id).where(ThinkingTest.provider_id == identifier,
+            ThinkingTest.status.notin_(FINISHED_THINKING_TESTS)).limit(1)):
         return True
+    if db.scalar(select(ImageTask.id).where(ImageTask.model_id == identifier,
+            ImageTask.status.notin_(FINISHED_IMAGE_TASKS)).limit(1)):
+        return True
+    finished_probe = aliased(SiteAuditEvent)
+    if db.scalar(select(SiteAuditEvent.id).where(
+        SiteAuditEvent.target_type == "model_probe", SiteAuditEvent.action == "models.probe_started",
+        SiteAuditEvent.details["resource_id"].as_string() == mapping_id,
+        SiteAuditEvent.created_at >= datetime.now(timezone.utc) - PROBE_RECOVERY_WINDOW,
+        ~select(finished_probe.id).where(finished_probe.target_type == "model_probe",
+            finished_probe.action == "models.probe_finished", finished_probe.target_id == SiteAuditEvent.target_id
+        ).exists(),
+    ).limit(1)):
+        return True
+    # 先查任务再查索引，避免并发完成任务并发布新空间时跨两个读快照漏检。
     if db.scalar(select(IngestionJob.id).where(IngestionJob.state.in_((JobState.QUEUED, JobState.RUNNING)),
             IngestionJob.embedding_target["mapping_id"].as_string() == mapping_id).limit(1)):
+        return True
+    if db.scalar(select(Document.id).where(Document.is_active.is_(True), Document.status == DocumentStatus.READY,
+            Document.embedding_space["mapping_id"].as_string() == mapping_id).limit(1)):
         return True
     if db.scalar(select(BillingSnapshot.id).where(BillingSnapshot.status == "running", or_(
             (BillingSnapshot.event_key == "rerank") &
@@ -440,11 +450,15 @@ def _mapping_in_use(db, mapping_id, bindings):
             BillingSnapshot.event_key.startswith("embedding:") &
             (BillingSnapshot.context["prices"]["embedding"]["mapping_id"].as_string() == mapping_id))).limit(1)):
         return True
+    for context in db.scalars(select(BillingSnapshot.context).where(BillingSnapshot.status == "running",
+                                                                    BillingSnapshot.event_key == "rerank")):
+        if mapping_id in context.get("rerank_candidate_mapping_ids", ()):
+            return True
     if db.scalar(select(ConversationTitleTask.conversation_id).where(ConversationTitleTask.status == "running",
             ConversationTitleTask.cost_reference["provider_id"].as_string() == mapping_id).limit(1)):
         return True
-    # 图片任务的主线路有外键，其他在途候选记录在冻结快照中。
-    for snapshot in db.scalars(select(ImageTask.snapshot).where(ImageTask.status.in_(("queued", "running", "saving")))):
+    # 图片主线路有外键，其他在途候选记录在冻结快照中。
+    for snapshot in db.scalars(select(ImageTask.snapshot).where(ImageTask.status.notin_(FINISHED_IMAGE_TASKS))):
         if any(candidate.get("mapping_id") == mapping_id for candidate in snapshot.get("candidates", [])):
             return True
     if not bindings:
@@ -474,7 +488,7 @@ def _mapping_in_use(db, mapping_id, bindings):
         try:
             _, _, config, _ = unpack(execution)
         except (ValueError, TypeError, KeyError, mcp_client.MCPError):
-            # 不能确认冻结线路的在途任务不能当作历史绑定解绑。
+            # 无法确认冻结线路时，不归档可能仍在使用的映射。
             return True
         if any(item.site_provider_id == mapping_id for item in (config, *config.fallback_configs)):
             return True
@@ -537,8 +551,7 @@ def available_models(db=Depends(get_db), access: Access = Depends(get_access)):
 
 
 def request_binding(db, account_id, identifier):
-    # Match administrator writes: settings before account/provider locks.
-    db.scalar(select(ModelBillingSettings).where(ModelBillingSettings.id == 1).with_for_update(read=True))
+    lock_model_admission(db)
     db.get(User, account_id, with_for_update=True, populate_existing=True)
     row = lock_provider(db, identifier)
     policy = db.get(UserModelPolicy, account_id, populate_existing=True)

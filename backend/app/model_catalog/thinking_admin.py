@@ -6,14 +6,13 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
-from sqlalchemy.orm import sessionmaker
 
 from app.billing import model_usage as model_billing
 from app.identity.auth import Access, get_access
 from app.billing.credits import authorization_hold, authorization_hold_amount, settle_model_usage
-from app.infra.db import get_db
+from app.infra.db import get_db, sessionmaker
 from app.model_runtime.client import ChatProviderConfig, LLMConfigurationError, LLMProviderError, OpenAICompatibleChatProvider
-from app.model_catalog.providers import request_provider_config
+from app.model_catalog.providers import lock_model_admission, request_provider_config
 from app.models import ModelUsageRequest, ThinkingTest, User
 from app.model_catalog.shared_providers import lock_provider
 from app.operations.site_audit import record
@@ -60,9 +59,11 @@ def parameter_preview(config):
 
 @router.post("/{identifier}/thinking/preview")
 def preview(identifier: UUID, payload: PreviewInput, db=Depends(get_db), actor=Depends(site_admin)):
-    row = lock_provider(db, identifier, payload.version)
     from app.model_catalog.connections import lock_connection
-    connection = lock_connection(db, payload.connection_id or row.connection_id, payload.connection_version)
+
+    lock_model_admission(db)
+    row = lock_provider(db, identifier, payload.version)
+    lock_connection(db, payload.connection_id or row.connection_id, payload.connection_version)
     config = ChatProviderConfig("", "", row.model,
         thinking=select_thinking(payload.thinking.model_dump(), row.thinking_version, payload.option_id),
         max_output_tokens=payload.max_output_tokens, api_protocol=row.chat_protocol)
@@ -73,6 +74,7 @@ def preview(identifier: UUID, payload: PreviewInput, db=Depends(get_db), actor=D
 @router.post("/{identifier}/thinking/test")
 def test_configuration(identifier: UUID, payload: TestInput, request: Request,
         db=Depends(get_db), actor=Depends(site_admin), access: Access = Depends(get_access)):
+    lock_model_admission(db)
     db.get(User, actor.id, with_for_update=True)
     existing = db.get(ThinkingTest, payload.request_id, populate_existing=True)
     if existing:

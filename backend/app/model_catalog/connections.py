@@ -1,4 +1,5 @@
 """管理供应商连接、只读模型发现及连接诊断。"""
+from datetime import datetime, timezone
 import json
 from time import monotonic
 from typing import Literal
@@ -70,7 +71,7 @@ def connection_for(db, row, *, refresh=False):
 
 def lock_connection(db, identifier, version=None):
     row = db.get(ModelConnection, identifier, with_for_update=True, populate_existing=True)
-    if row is None:
+    if row is None or row.deleted_at is not None:
         raise HTTPException(404, "供应商连接不存在")
     if version is not None and row.version != version:
         raise HTTPException(409, "供应商连接已更新，请重新加载后保存")
@@ -122,7 +123,7 @@ def list_connections(db=Depends(get_db), actor=Depends(site_admin)):
 @router.get("/{identifier}")
 def get_connection(identifier: UUID, db=Depends(get_db), actor=Depends(site_admin)):
     row = db.get(ModelConnection, identifier)
-    if row is None:
+    if row is None or row.deleted_at is not None:
         raise HTTPException(404, "供应商连接不存在")
     return read_connection(db, row)
 
@@ -182,10 +183,15 @@ def update_connection(identifier: UUID, payload: ConnectionInput, db=Depends(get
 def delete_connection(identifier: UUID, payload: ConnectionVersion, db=Depends(get_db), actor=Depends(connection_writer)):
     settings_locked(db)
     row = lock_connection(db, identifier, payload.version)
-    if db.scalar(select(SiteModelProvider.id).where(SiteModelProvider.connection_id == identifier).limit(1)):
+    if db.scalar(select(SiteModelProvider.id).where(SiteModelProvider.connection_id == identifier,
+                                                  SiteModelProvider.deleted_at.is_(None)).limit(1)):
         raise HTTPException(409, "此供应商仍有上游模型映射，请先移除这些映射再删除供应商")
+    # 保留关联身份，不保留能访问上游的地址或凭据。
+    row.deleted_at = datetime.now(timezone.utc)
+    row.enabled = False
+    row.base_url = row.website_url = row.encrypted_api_key = ""
+    row.version += 1
     record(db, actor, "model_connections.deleted", "model_connection", row.id)
-    db.delete(row)
     db.commit()
 
 
