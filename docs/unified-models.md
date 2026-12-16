@@ -40,13 +40,19 @@
 - `POST /site/admin/model-connections/{id}/models/sync/apply` 或 `POST /site/admin/model-mappings/batch-match`：传 `{version,preview_token,selections}`；后者还需 `connection_id`。返回 `{created,updated,ignored,conflicts}`。缺失映射只能忽略或显式停用；不会自动删除，也不会覆盖未提交的成本倍率或能力。
 - `POST /site/admin/model-mappings/{id}/test`：传 `{version,connection_version,capability,request_id,confirm_paid:true}`；按请求 ID 去重并审计，不把连通性检查当作能力验证。
 
-连接和映射的 `DELETE` 是归档，均须提供当前 `{version}`，成功返回 204。仍有未移除的映射、在用依赖或未确认的旧售价时按各入口规则返回 409；已经归档的 ID 在普通管理入口返回 404。停用不是归档。具体步骤见[停用、移除与重建](model-connections.md#停用移除与重建)。
+连接和映射的 `DELETE` 是归档，成功返回 204；已经归档的 ID 在普通管理入口返回 404。连接下仍有未移除映射（包括停用映射）时不能删除连接。停用不是归档。具体步骤见[停用、移除与重建](model-connections.md#停用移除与重建)。
+
+## 移除预览与确认
+
+- 管理员以 `{version}` 调用 `POST /site/admin/model-mappings/{id}/removal-preview`（兼容 `/site/admin/llm-providers/{id}/removal-preview`）。预览只读，返回 `{version,preview_token,impacts,blockers,affected_accounts}`；影响项为 `{code,count}`，`affected_accounts` 按账户去重。阻断项还可能带操作者所属的 `library_ids`，其他账户只计数。真实在途调用或依赖该映射的现用向量索引属于阻断，不是可以确认后自动解除的配置；有阻断时 `preview_token` 为 `null`。
+- `DELETE /site/admin/model-mappings/{id}`（或兼容前缀）传 `{version,preview_token?}`。有影响时须带当前管理员取得的有效令牌确认。版本或预览后的状态变化、缺少有效确认、存在阻断返回 409；重新获取预览，不重用旧令牌。非管理员返回 403；非法请求结构返回 422；不存在或已归档的映射返回 404。成功返回 204，无响应体。删除连接仍使用 `{version}`，不走映射预览。
+- 确认后，在同一事务中解除直接指向该映射的站点或旧图片默认设置、账户策略和旧版活跃绑定，再归档映射。不会自动选择一个替代标准模型，也不会把已有的空账户授权策略变成全开放。旧绑定行及其 ID 和历史引用、旧售价记录、历史快照和账本都保留。成功审计 `models.deleted` 的 `details` 只记录 `{count,fields}`：`count` 是受影响账户数，`fields` 是影响类型到数量的映射；不记录受影响账户 ID、确认令牌或凭据。
 
 ## 既有售价迁移
 
 Alembic `0089_unified_model_contract` 不合并目录模型 ID。Chat 按各映射原有有效倍率计算旧售价；同价则保留等价标准售价，异价则留在映射 `legacy_prices`。图片按操作与规格搬运原有效售价，只有相同的价目且标准模型倍率为 1 时直接提升为标准价；其余保留映射有效价，不能乘第二次倍率。原独立图片成本保留于 `legacy_cost_prices`，不因确认售价而删除。旧图片默认 ID 从 mapping 转为标准模型 ID，原 mapping 仍记录为异价期间的默认路线；旧图片任务及所有历史账单、快照不改写。从原 Chat 绑定可明确关联的历史消息补标准模型 ID。
 
-管理员可以在同一个模型的价格预览里查看所有遗留操作、规格和原映射价，再一次确认整份精确方案。旧定价编辑、models.dev 更新、映射改接和删除均不能绕开对应冲突保护。回滚前先停止写入并备份；有已生效的新向量、报价、协议或无法还原的默认线路时，迁移拒绝降级，须从备份恢复，不会丢弃数据后继续启动。
+管理员可以在同一个模型的价格预览里查看所有遗留操作、规格和原映射价，再一次确认整份精确方案。旧定价编辑、models.dev 更新、映射改接均不能绕开对应冲突保护。移除带有待确认旧价的映射须通过移除预览确认影响；这不是确认统一售价，也不会删除旧价记录。回滚前先停止写入并备份；有已生效的新向量、报价、协议或无法还原的默认线路时，迁移拒绝降级，须从备份恢复，不会丢弃数据后继续启动。
 
 ## 供应商归档迁移与回退
 
