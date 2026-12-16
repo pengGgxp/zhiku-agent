@@ -389,6 +389,15 @@ test("移除影响说明不夸大后果，也不承诺自动接管", () => {
   assert.equal(impactEffect("brand_new_code"), "相关配置会被一并处理");
 });
 
+test("移除弹窗的可点控件满足窄屏触控尺寸", () => {
+  const css = readFileSync(new URL("../features/suppliers/supplier-admin.css", import.meta.url), "utf8");
+  const summaryRule = css.match(/\.supplier-removal-clues summary\s*\{[^}]*\}/)?.[0] ?? "";
+  // ui-ux-spec 第 99 行：移动端触控目标至少 44px。
+  assert.match(summaryRule, /min-height:\s*44px/);
+  // 折叠线索是交互控件，必须保留可点提示。
+  assert.match(summaryRule, /cursor:\s*pointer/);
+});
+
 test("移除预览按阻断与可解除影响决定可执行性", () => {
   const clean = { version: 3, preview_token: "t", impacts: [], blockers: [], affected_accounts: 0 };
   const idle = removalReadiness(clean);

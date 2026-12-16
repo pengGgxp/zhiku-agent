@@ -597,13 +597,16 @@
   margin-top: 4px;
 }
 
+/* 折叠线索是可点控件，窄屏触控目标至少 44px（ui-ux-spec 第 99 行）。 */
 .supplier-removal-clues summary {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  min-height: 28px;
+  gap: 6px;
+  min-height: 44px;
   color: var(--muted);
   font-size: var(--form-label-size);
   cursor: pointer;
+  border-radius: var(--form-radius);
 }
 
 .supplier-removal-clues summary:hover {
