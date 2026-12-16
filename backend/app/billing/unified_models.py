@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 from sqlalchemy import func, select, text
 
+from app.billing.admin_usage import read_usage_events
 from app.billing.amounts import decimal_string, parse_decimal
 from app.billing.catalog_prices import CHAT, price_for
 from app.billing.model_pricing import ModelMultiplier, get_model
@@ -17,7 +18,7 @@ from app.billing.model_readiness import (ReadinessFilter, describe_lines, load_m
 from app.billing.pricing import settings_locked
 from app.identity.site_auth import site_admin
 from app.infra.db import get_db
-from app.models import CatalogModel, ModelConnection, ModelUsageRequest, SearchModelSettings, SiteModelProvider, UsageEvent
+from app.models import CatalogModel, ModelConnection, SearchModelSettings, SiteModelProvider
 from app.operations.site_audit import record
 
 router = APIRouter(prefix="/site/admin/unified-models", tags=["site-admin"])
@@ -398,17 +399,4 @@ def apply_prices(identifier: UUID, payload: PriceDraft, db=Depends(get_db), acto
 def read_usage(identifier: UUID, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
                db=Depends(get_db), actor=Depends(site_admin)):
     get_model(db, identifier)
-    stmt = select(UsageEvent).where(UsageEvent.policy_snapshot["model_id"].as_string() == str(identifier))
-    total = db.scalar(select(func.count()).select_from(stmt.subquery()))
-    items = []
-    for event in db.scalars(stmt.order_by(UsageEvent.created_at.desc(), UsageEvent.id.desc()).limit(limit).offset(offset)):
-        frozen = event.policy_snapshot
-        debt_id = event.metadata_json.get("settlement_id")
-        debt = db.get(ModelUsageRequest, UUID(debt_id) if debt_id else event.request_id) if event.request_id else None
-        items.append({"id": str(event.id), "request_id": str(event.request_id) if event.request_id else None,
-                      "capability": event.capability, "units": event.units, "unit": frozen.get("unit"),
-                      "credits": decimal_string(event.credits), "cost_credits": frozen.get("cost_credits"),
-                      "gross_margin_credits": frozen.get("gross_margin_credits"), "mapping_id": frozen.get("mapping_id"),
-                      "settlement_status": "pending" if debt and debt.status == "pending" else "settled",
-                      "created_at": event.created_at.isoformat()})
-    return {"items": items, "total": total, "limit": limit, "offset": offset}
+    return read_usage_events(db, model_id=identifier, limit=limit, offset=offset)
