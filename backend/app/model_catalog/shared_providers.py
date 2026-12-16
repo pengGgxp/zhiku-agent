@@ -1,43 +1,31 @@
 """Site connections and request-scoped accounting associations with shared prices."""
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
+from hmac import compare_digest
 from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import func, or_, select, update
-from sqlalchemy.orm import aliased
 
 from app.identity.auth import Access, get_access
 from app.infra.db import get_db
-from app.integrations import mcp_client
 from app.model_catalog.providers import _encrypt_api_key, _decrypt_api_key, lock_model_admission, validate_base_url
 from app.model_catalog.connections import CHAT_PROTOCOLS, connection_for, lock_connection, router as connection_router
+from app.model_catalog.removal import load_removal_impact
+from app.model_catalog.removal_blockers import FINISHED_IMAGE_TASKS, image_is_storage_only, mapping_removal_blockers
 from app.billing.amounts import decimal_string, effective_multiplier
 from app.billing.catalog_prices import price_for, rate
 from app.billing.model_usage import CAPABILITIES
 from app.billing.model_pricing import ModelMultiplier, get_model
 from app.billing.pricing import ModelPrice, complete, settings_locked
 from app.models import (
-    BillingSnapshot,
     CatalogModel,
-    Conversation,
-    ConversationExecution,
-    ConversationTitleTask,
-    Document,
-    DocumentStatus,
-    ImageModelSettings,
     ImageTask,
-    IngestionJob,
-    JobState,
     LLMProviderConfig,
     ModelBillingSettings,
-    ModelCallUsage,
     ModelConnection,
-    ModelUsageRequest,
-    SiteAuditEvent,
     SiteModelProvider,
-    ThinkingTest,
     UsagePolicy,
     UserModelPolicy,
     User,
@@ -52,10 +40,6 @@ mapping_router = APIRouter(prefix="/site/admin/model-mappings", tags=["site-admi
 selection_router = APIRouter(tags=["models"])
 Capability = Literal["chat", "image_generation", "image_edit", "embedding", "rerank"]
 IMAGE_PROTOCOLS = {"openai_images": "openai_images", "openai_responses_images": "responses", "gemini_images": "gemini"}
-FINISHED_IMAGE_TASKS = ("completed", "partial", "failed", "cancelled", "uncertain", "save_failed")
-FINISHED_THINKING_TESTS = ("completed", "failed", "interrupted")
-# 付费探测单次网络超时最多 60 秒，给连接与读取各阶段留出恢复余量。
-PROBE_RECOVERY_WINDOW = timedelta(minutes=5)
 
 
 def provider_writer(request: Request, db=Depends(get_db), actor=Depends(site_admin)):
@@ -104,6 +88,10 @@ class SiteProviderInput(BaseModel):
 class VersionInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     version: int = Field(ge=1)
+
+
+class RemovalInput(VersionInput):
+    preview_token: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
 class BatchModels(BaseModel):
@@ -387,114 +375,55 @@ def set_default(identifier: UUID, payload: VersionInput, db=Depends(get_db), act
     return read_provider(db, row)
 
 
+def _removal_state(db, identifier, version, actor):
+    settings = settings_locked(db)
+    row = lock_provider(db, identifier, version)
+    impact = load_removal_impact(db, settings, row)
+    return impact, mapping_removal_blockers(db, row.id, viewer_id=actor.id if actor is not None else None)
+
+
+@mapping_router.post("/{identifier}/removal-preview")
+@router.post("/{identifier}/removal-preview")
+def removal_preview(identifier: UUID, payload: VersionInput, db=Depends(get_db), actor=Depends(site_admin)):
+    impact, blockers = _removal_state(db, identifier, payload.version, actor)
+    result = {"version": impact.mapping.version, "preview_token": None if blockers else impact.token(actor.id),
+              **impact.details, "blockers": blockers}
+    db.rollback()
+    return result
+
+
 @mapping_router.delete("/{identifier}", status_code=204)
 @router.delete("/{identifier}", status_code=204)
-def delete_global(identifier: UUID, payload: VersionInput, db=Depends(get_db), actor=Depends(provider_writer)):
-    settings = settings_locked(db)
-    row = lock_provider(db, identifier, payload.version)
-    require_legacy_price_confirmation(row)
-    if settings.default_provider_id == row.id:
-        raise HTTPException(409, "此映射是站点固定默认线路，请先更换默认线路")
-    if db.scalar(select(ImageModelSettings.id).where(or_(ImageModelSettings.generate_legacy_mapping_id == row.id,
-                                                         ImageModelSettings.edit_legacy_mapping_id == row.id)).limit(1)):
-        raise HTTPException(409, "旧图片默认设置仍引用此映射，请先调整图片默认模型")
-    mapping_id = str(row.id)
-    if any(default == mapping_id or mapping_id in (available or []) for default, available in db.execute(
-            select(UserModelPolicy.default_model, UserModelPolicy.available_models))):
-        raise HTTPException(409, "账户模型策略仍直接引用此映射，请先调整策略")
-    bindings = db.scalars(select(LLMProviderConfig).where(LLMProviderConfig.site_provider_id == row.id)
-                          .with_for_update()).all()
-    if any(binding.active and binding.enabled for binding in bindings):
-        raise HTTPException(409, "工作区仍显式绑定此映射，请保留停用状态")
-    if _mapping_in_use(db, row.id, bindings):
+def delete_global(identifier: UUID, payload: RemovalInput, db=Depends(get_db), actor=Depends(provider_writer)):
+    impact, blockers = _removal_state(db, identifier, payload.version, actor)
+    if blockers:
         raise HTTPException(409, "此映射仍被在途任务或现有向量索引使用，请保留停用状态")
+    details = impact.details
+    token = getattr(payload, "preview_token", None)
+    if token is not None:
+        if not compare_digest(token, impact.token(actor.id)):
+            raise HTTPException(409, "移除影响已变化，请重新预览后确认")
+    elif details["impacts"]:
+        raise HTTPException(409, "请先预览并确认移除影响")
+    impact.clear()
+    row = impact.mapping
     # 归档保留映射身份和所有历史关系；旧终态任务不再需要用于上游执行的凭据。
     # 清理凭据不属于任务进度变更，不触发 updated_at 的自动更新时间。
-    db.execute(update(ImageTask).where(ImageTask.model_id == row.id, ImageTask.status.in_(FINISHED_IMAGE_TASKS),
+    saving = [identifier for identifier, outputs in db.execute(select(ImageTask.id, ImageTask.outputs).where(
+        ImageTask.model_id == row.id, ImageTask.status == "saving", ImageTask.settled.is_(True),
+        ImageTask.encrypted_credentials != "")) if image_is_storage_only("saving", True, outputs)]
+    db.execute(update(ImageTask).where(ImageTask.model_id == row.id,
+                                       or_(ImageTask.status.in_(FINISHED_IMAGE_TASKS),
+                                           (ImageTask.status == "saving") & ImageTask.id.in_(saving)),
                                        ImageTask.encrypted_credentials != "").values(
                                            encrypted_credentials="", updated_at=ImageTask.updated_at))
     row.deleted_at = datetime.now(timezone.utc)
     row.enabled = False
     row.version += 1
-    record(db, actor, "models.deleted", "model_provider", row.id)
+    record(db, actor, "models.deleted", "model_provider", row.id, details={
+        "count": details["affected_accounts"], "fields": {item["code"]: item["count"] for item in details["impacts"]},
+    })
     db.commit()
-
-
-def _mapping_in_use(db, identifier, bindings):
-    """只检查依赖当前映射的在途任务及可检索的受管向量空间。"""
-    mapping_id = str(identifier)
-    if db.scalar(select(ThinkingTest.request_id).where(ThinkingTest.provider_id == identifier,
-            ThinkingTest.status.notin_(FINISHED_THINKING_TESTS)).limit(1)):
-        return True
-    if db.scalar(select(ImageTask.id).where(ImageTask.model_id == identifier,
-            ImageTask.status.notin_(FINISHED_IMAGE_TASKS)).limit(1)):
-        return True
-    finished_probe = aliased(SiteAuditEvent)
-    if db.scalar(select(SiteAuditEvent.id).where(
-        SiteAuditEvent.target_type == "model_probe", SiteAuditEvent.action == "models.probe_started",
-        SiteAuditEvent.details["resource_id"].as_string() == mapping_id,
-        SiteAuditEvent.created_at >= datetime.now(timezone.utc) - PROBE_RECOVERY_WINDOW,
-        ~select(finished_probe.id).where(finished_probe.target_type == "model_probe",
-            finished_probe.action == "models.probe_finished", finished_probe.target_id == SiteAuditEvent.target_id
-        ).exists(),
-    ).limit(1)):
-        return True
-    # 先查任务再查索引，避免并发完成任务并发布新空间时跨两个读快照漏检。
-    if db.scalar(select(IngestionJob.id).where(IngestionJob.state.in_((JobState.QUEUED, JobState.RUNNING)),
-            IngestionJob.embedding_target["mapping_id"].as_string() == mapping_id).limit(1)):
-        return True
-    if db.scalar(select(Document.id).where(Document.is_active.is_(True), Document.status == DocumentStatus.READY,
-            Document.embedding_space["mapping_id"].as_string() == mapping_id).limit(1)):
-        return True
-    if db.scalar(select(BillingSnapshot.id).where(BillingSnapshot.status == "running", or_(
-            (BillingSnapshot.event_key == "rerank") &
-            (BillingSnapshot.context["prices"]["rerank"]["mapping_id"].as_string() == mapping_id),
-            BillingSnapshot.event_key.startswith("embedding:") &
-            (BillingSnapshot.context["prices"]["embedding"]["mapping_id"].as_string() == mapping_id))).limit(1)):
-        return True
-    for context in db.scalars(select(BillingSnapshot.context).where(BillingSnapshot.status == "running",
-                                                                    BillingSnapshot.event_key == "rerank")):
-        if mapping_id in context.get("rerank_candidate_mapping_ids", ()):
-            return True
-    if db.scalar(select(ConversationTitleTask.conversation_id).where(ConversationTitleTask.status == "running",
-            ConversationTitleTask.cost_reference["provider_id"].as_string() == mapping_id).limit(1)):
-        return True
-    # 图片主线路有外键，其他在途候选记录在冻结快照中。
-    for snapshot in db.scalars(select(ImageTask.snapshot).where(ImageTask.status.notin_(FINISHED_IMAGE_TASKS))):
-        if any(candidate.get("mapping_id") == mapping_id for candidate in snapshot.get("candidates", [])):
-            return True
-    if not bindings:
-        return False
-    binding_ids = [binding.id for binding in bindings]
-    identifiers = [str(identifier) for identifier in binding_ids]
-    legacy_roots = select(BillingSnapshot.request_id).where(BillingSnapshot.status == "running",
-                                                            BillingSnapshot.event_key == "model")
-    if db.scalar(select(BillingSnapshot.id).where(or_(
-            (BillingSnapshot.event_key == "model") & (BillingSnapshot.status == "running") &
-            BillingSnapshot.context["model_provider_id"].as_string().in_(identifiers),
-            BillingSnapshot.event_key.startswith("model:") & BillingSnapshot.request_id.in_(legacy_roots) &
-            (BillingSnapshot.context["prices"]["llm_input_tokens"]["mapping_id"].as_string() == mapping_id))).limit(1)):
-        return True
-    if db.scalar(select(ModelUsageRequest.request_id).where(ModelUsageRequest.status == "running", or_(
-            ModelUsageRequest.billing_context["model_provider_id"].as_string().in_(identifiers),
-            ModelUsageRequest.request_id.in_(select(ModelCallUsage.request_id).where(
-                ModelCallUsage.provider_id.in_(binding_ids))))).limit(1)):
-        return True
-    # 对话候选保存在加密任务中：只检查有此绑定的账户的在途任务。
-    from app.conversations.jobs import unpack
-
-    executions = db.scalars(select(ConversationExecution).join(Conversation).where(
-        ConversationExecution.status.in_(("queued", "running")),
-        Conversation.account_id.in_({binding.account_id for binding in bindings})))
-    for execution in executions:
-        try:
-            _, _, config, _ = unpack(execution)
-        except (ValueError, TypeError, KeyError, mcp_client.MCPError):
-            # 无法确认冻结线路时，不归档可能仍在使用的映射。
-            return True
-        if any(item.site_provider_id == mapping_id for item in (config, *config.fallback_configs)):
-            return True
-    return False
 
 
 def unavailable_reason(db, provider, binding, shared):

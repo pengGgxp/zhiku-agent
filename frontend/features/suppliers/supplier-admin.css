@@ -550,6 +550,80 @@
   font-size: var(--form-label-size);
 }
 
+/* 移除预览：影响与阻断的计数清单。 */
+.supplier-removal-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.supplier-removal-list li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+
+.supplier-removal-count {
+  min-width: 28px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.supplier-removal-list strong {
+  display: block;
+  font-size: var(--form-label-size);
+  font-weight: 600;
+}
+
+.supplier-removal-list p {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: var(--form-label-size);
+  line-height: 1.7;
+}
+
+/* 阻断项的知识库线索：默认折叠，展开后逐条列出编号。 */
+.supplier-removal-clues {
+  margin-top: 4px;
+}
+
+/* 折叠线索是可点控件，窄屏触控目标至少 44px（ui-ux-spec 第 99 行）。 */
+.supplier-removal-clues summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  color: var(--muted);
+  font-size: var(--form-label-size);
+  cursor: pointer;
+  border-radius: var(--form-radius);
+}
+
+.supplier-removal-clues summary:hover {
+  color: var(--ink);
+}
+
+.supplier-removal-clues ul {
+  display: grid;
+  gap: 4px;
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
 /* —— 弹窗内容 —— */
 .supplier-dialog {
   display: grid;
