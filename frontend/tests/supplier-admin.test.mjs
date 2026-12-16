@@ -445,11 +445,41 @@ test("移除请求按代号归属，旧响应不得落地到新线路", () => {
   const second = owner.begin();
   assert.equal(owner.owns(first), false);
   assert.equal(owner.owns(second), true);
-  // 卸载后一律不落地。
+  // 卸载后在途响应不落地。
   owner.dispose();
   assert.equal(owner.owns(second), false);
   assert.equal(isCurrentRequest(second, first), false);
   assert.equal(isCurrentRequest(second, second), true);
+});
+
+test("StrictMode 重复挂载后新预览仍能完成，旧响应不会串线", () => {
+  // React StrictMode 与热更新会对同一实例先 setup 再 cleanup 再 setup；
+  // 若 dispose 把守卫永久置死，重挂载后的预览会永远停在加载态。
+  const owner = createRequestOwner();
+
+  // 第一次挂载：发出预览 A，随后被模拟卸载清理。
+  const previewA = owner.begin();
+  owner.dispose();
+  assert.equal(owner.owns(previewA), false, "卸载后旧预览响应必须作废");
+
+  // 第二次挂载：同一实例必须还能登记并完成新请求。
+  const previewB = owner.begin();
+  assert.equal(owner.owns(previewB), true, "重挂载后的新预览必须能落地");
+
+  // 期间返回的旧响应不得覆盖新请求。
+  assert.equal(owner.owns(previewA), false);
+
+  // 再次重新预览：只有最新一次有效。
+  const previewC = owner.begin();
+  assert.equal(owner.owns(previewB), false);
+  assert.equal(owner.owns(previewC), true);
+
+  // 反复卸载/挂载不会让守卫失去工作能力。
+  for (let round = 0; round < 3; round += 1) {
+    owner.dispose();
+    const next = owner.begin();
+    assert.equal(owner.owns(next), true, `第 ${round + 1} 轮重挂载后仍可完成请求`);
+  }
 });
 
 test("移除冲突一律要求重新预览而不是沿用旧结果", () => {

@@ -209,7 +209,8 @@ export function SupplierModels({ id }: { id: string }) {
       close={() => setEditing(null)}
       done={async (message) => { setEditing(null); setNotice(message); await mappings.reload(); }} />}
 
-    {removing && <RemovalDialog mapping={removing}
+    {/* 按映射 id 重建实例：换线路时不沿用上一条的预览、确认勾选与错误。 */}
+    {removing && <RemovalDialog key={removing.id} mapping={removing}
       close={() => setRemoving(null)}
       done={async (message) => {
         setRemoving(null);

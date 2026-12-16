@@ -177,13 +177,13 @@ export function isCurrentRequest(current: number, started: number): boolean {
   return current === started;
 }
 
-/** 只允许最新一次、且组件仍存活时的响应落地。 */
+/** 只允许最新一次请求的响应落地。 */
 export type RequestOwner = {
   /** 登记一次新请求，返回它的代号。 */
   begin: () => number;
   /** 该代号的响应是否仍应被采纳。 */
   owns: (started: number) => boolean;
-  /** 组件卸载后一律拒绝落地。 */
+  /** 作废在途请求：卸载或重挂载后，先前发出的响应不再落地。 */
   dispose: () => void;
 };
 
@@ -192,14 +192,17 @@ export type RequestOwner = {
  *
  * 弹窗关闭或换线路后，先前发出的预览/删除仍可能返回；若照单落地，
  * 就会出现「上一线路的提示出现在这一线路上」这类串线。守卫同时看代号与存活标记。
+ *
+ * dispose 只推进代号、不设永久开关：StrictMode 与热更新会先 cleanup 再 setup
+ * 同一个实例，若把存活标记置为 false 并复用，重挂载后的新请求会被自己判为过期，
+ * 预览永远停在加载态。推进代号既能作废在途响应，又不影响后续新请求。
  */
 export function createRequestOwner(): RequestOwner {
   let current = 0;
-  let active = true;
   return {
     begin: () => { current += 1; return current; },
-    owns: (started: number) => active && started === current,
-    dispose: () => { active = false; },
+    owns: (started: number) => started === current,
+    dispose: () => { current += 1; },
   };
 }
 
