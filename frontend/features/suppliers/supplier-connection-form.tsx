@@ -73,10 +73,14 @@ export function SupplierConnectionEditor({ id }: { id: string }) {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // 删除失败只在确认框内呈现：弹窗遮挡页面顶部，页面级提示此时不可见。
+  const [deleteError, setDeleteError] = useState("");
+  const [deleteConflict, setDeleteConflict] = useState(false);
 
   useEffect(() => {
     setConnection(null); setForm(blank); setOriginal(JSON.stringify(blank));
     setError(""); setNotice(""); setConflict(false); setTestResult(null); setConfirmDelete(false);
+    setDeleteError(""); setDeleteConflict(false);
   }, [id]);
 
   useEffect(() => {
@@ -158,14 +162,15 @@ export function SupplierConnectionEditor({ id }: { id: string }) {
 
   async function remove() {
     if (!connection) return;
-    setBusy(true); setError(""); setConflict(false);
+    setBusy(true); setDeleteError(""); setDeleteConflict(false);
     try {
       await deleteConnection(connection.id, connection.version);
       router.replace("/admin/model-connections");
     } catch (caught: unknown) {
-      setError(caught instanceof Error ? caught.message : "删除失败，请重试");
-      setConflict(isVersionConflict(caught));
-      setConfirmDelete(false);
+      // 保留确认框并把后端的实际拒绝原因就地显示：
+      // 页面顶部的提示会被弹窗遮挡，且此时视口停在页面底部，管理员看不到任何反馈。
+      setDeleteError(caught instanceof Error ? caught.message : "删除失败，请稍后重试");
+      setDeleteConflict(isVersionConflict(caught));
     } finally { setBusy(false); }
   }
 
@@ -323,24 +328,54 @@ export function SupplierConnectionEditor({ id }: { id: string }) {
         <div className="supplier-section-heading">
           <h2>删除供应商</h2>
           <p>
-            只有在该供应商没有任何上游模型映射时才可删除。
-            已有模型请先停用，避免正在使用的计费来源被直接移除。
+            删除会永久移除该供应商保存的密钥与地址。
+            只要还有上游模型映射挂在它下面，删除就会被拒绝；停用不能代替删除。
           </p>
         </div>
         <div className="supplier-footer-actions">
           <button type="button" className="secondary" disabled={busy || (connection.model_count ?? 0) > 0}
-            onClick={() => setConfirmDelete(true)}>
+            onClick={() => { setConfirmDelete(true); setDeleteError(""); setDeleteConflict(false); }}>
             <Trash2 size={16} />删除供应商
           </button>
         </div>
-        {(connection.model_count ?? 0) > 0 && <p className="supplier-field-hint">
-          该供应商还有 {connection.model_count} 个上游模型映射，删除前请先移除或停用。
-        </p>}
+        {(connection.model_count ?? 0) > 0 && <>
+          <p className="supplier-field-hint">
+            该供应商还有 {connection.model_count} 个上游模型映射，必须先在
+            <Link href={`/admin/model-connections/${connection.id}/models`}>上游模型</Link>
+            页逐个移除后才能删除供应商；仍被历史任务引用的线路只能停用，
+            此时供应商只能保持停用，不能删除。
+          </p>
+          {connection.enabled
+            ? <p className="supplier-field-hint">
+                若只是想暂停调用，请在上方取消勾选「启用此供应商」并保存；
+                停用后映射仍然保留，随时可以重新启用，这不等于移除。
+              </p>
+            : <p className="supplier-field-hint">
+                该供应商当前已是停用状态，本来就不会承接调用；
+                删除会连密钥与地址一起移除，与停用不是同一回事。
+              </p>}
+        </>}
       </section>}
     </AdminLoad>
 
     {confirmDelete && connection && <Dialog title="删除供应商" busy={busy} onClose={() => setConfirmDelete(false)}>
       <div className="supplier-dialog">
+        {deleteError && <div className="admin-error" role="alert">
+          <span>{deleteError}</span>
+          {deleteConflict && <button type="button" className="secondary" disabled={busy}
+            onClick={() => { setConfirmDelete(false); setDeleteError(""); setDeleteConflict(false); void resource.reload(); }}>
+            重新加载
+          </button>}
+          {!deleteConflict && !dirty && <button type="button" className="secondary" disabled={busy}
+            onClick={() => {
+              // 表单已保存时才直接跳转；有未保存修改时留在本页，
+              // 由页面自身的「上游模型」入口走离开确认，避免静默丢弃编辑。
+              setConfirmDelete(false); setDeleteError("");
+              router.push(`/admin/model-connections/${connection.id}/models`);
+            }}>
+            去移除上游模型
+          </button>}
+        </div>}
         <div className="supplier-confirm">
           <strong>将删除「{connection.name}」</strong>
           <ul>
@@ -351,7 +386,7 @@ export function SupplierConnectionEditor({ id }: { id: string }) {
         </div>
         <div className="supplier-dialog-footer">
           <button type="button" className="secondary" disabled={busy}
-            onClick={() => setConfirmDelete(false)}>取消</button>
+            onClick={() => { setConfirmDelete(false); setDeleteError(""); setDeleteConflict(false); }}>取消</button>
           <button type="button" className="danger" disabled={busy} onClick={() => void remove()}>
             {busy ? <Loader2 size={16} className="spin" /> : <Trash2 size={16} />}确认删除
           </button>

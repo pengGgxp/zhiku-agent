@@ -113,6 +113,9 @@ export function SupplierModels({ id }: { id: string }) {
   const [syncOpen, setSyncOpen] = useState(false);
   const [editing, setEditing] = useState<SupplierMapping | "new" | null>(null);
   const [removing, setRemoving] = useState<SupplierMapping | null>(null);
+  // 移除失败只在确认框内呈现，避免被弹窗遮挡的页面级提示。
+  const [removeError, setRemoveError] = useState("");
+  const [removeConflict, setRemoveConflict] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -123,15 +126,23 @@ export function SupplierModels({ id }: { id: string }) {
 
   async function remove() {
     if (!removing) return;
-    setBusy(true); setError("");
+    setBusy(true); setRemoveError("");
     try {
       await deleteMapping(removing.id, removing.version);
+      const model = removing.model;
       setRemoving(null);
-      setNotice(`已移除上游模型 ${removing.model}`);
+      setRemoveError("");
+      setRemoveConflict(false);
+      // 后端在仅剩未启用的无凭据自动绑定时会改为停用解绑并同样返回成功，
+      // 因此这里不宣称“已彻底删除”，只说明线路已不可用且历史保留。
+      setNotice(`已移除上游线路 ${model}，历史用量记录保留`);
       await mappings.reload();
+      await connection.reload();
     } catch (caught: unknown) {
-      setError(caught instanceof Error ? caught.message : "移除失败，请重试");
-      setRemoving(null);
+      // 保留确认框并就地显示后端的实际拒绝原因：
+      // 页面顶部的提示会被弹窗遮挡，管理员会以为点击没有生效。
+      setRemoveError(caught instanceof Error ? caught.message : "移除失败，请稍后重试");
+      setRemoveConflict(isVersionConflict(caught));
     } finally { setBusy(false); }
   }
 
@@ -193,7 +204,7 @@ export function SupplierModels({ id }: { id: string }) {
               </div>
               {own.map((mapping) => <MappingRow key={mapping.id} mapping={mapping} disabled={busy}
                 edit={() => { setEditing(mapping); setError(""); }}
-                remove={() => setRemoving(mapping)} />)}
+                remove={() => { setRemoving(mapping); setRemoveError(""); setRemoveConflict(false); }} />)}
             </div>}
       </>}
     </AdminLoad>
@@ -213,18 +224,41 @@ export function SupplierModels({ id }: { id: string }) {
       close={() => setEditing(null)}
       done={async (message) => { setEditing(null); setNotice(message); await mappings.reload(); }} />}
 
-    {removing && <Dialog title="移除上游模型" busy={busy} onClose={() => setRemoving(null)}>
+    {removing && <Dialog title="移除上游模型" busy={busy}
+      onClose={() => { setRemoving(null); setRemoveError(""); }}>
       <div className="supplier-dialog">
+        {removeError && <div className="admin-error" role="alert">
+          <span>{removeError}</span>
+          {removeConflict && <button type="button" className="secondary" disabled={busy}
+            onClick={() => { setRemoving(null); setRemoveError(""); void mappings.reload(); }}>
+            重新加载
+          </button>}
+        </div>}
         <div className="supplier-confirm">
-          <strong>将移除「{removing.model}」</strong>
+          <strong>将移除「{removing.name}」（{removing.model}）</strong>
           <ul>
-            <li>该上游模型不再能承接任何调用。</li>
-            <li>标准模型、价格与历史账单不受影响。</li>
-            <li>若这是标准模型唯一的线路，用户将暂时无法选择该模型。</li>
+            <li>移除后这条上游线路不再存在，需要重新添加才能恢复。</li>
+            <li>标准模型、定价与历史账单不受影响，已产生的用量记录保留。</li>
+            <li>若这是该标准模型唯一可用的线路，用户将暂时无法选择它。</li>
           </ul>
+          {removing.enabled
+            ? <p>
+                只想暂停调用请改用停用：在「配置」中取消勾选“启用此上游模型”，
+                线路与配置都会保留，随时可以重新启用。停用不等于移除。
+              </p>
+            : <p>
+                该线路当前已是停用状态，本来就不会承接调用；
+                移除会连线路与配置一起删除，与停用不是同一回事。
+              </p>}
         </div>
         <div className="supplier-dialog-footer">
-          <button type="button" className="secondary" disabled={busy} onClick={() => setRemoving(null)}>取消</button>
+          <button type="button" className="secondary" disabled={busy}
+            onClick={() => { setRemoving(null); setRemoveError(""); }}>取消</button>
+          {removing.enabled && <button type="button" className="secondary" disabled={busy} onClick={() => {
+            const target = removing;
+            setRemoving(null); setRemoveError("");
+            setEditing(target);
+          }}>去停用</button>}
           <button type="button" className="danger" disabled={busy} onClick={() => void remove()}>
             {busy ? <Loader2 size={16} className="spin" /> : <Trash2 size={16} />}确认移除
           </button>
