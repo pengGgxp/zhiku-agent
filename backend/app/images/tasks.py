@@ -15,8 +15,9 @@ from ..identity.auth import Access
 from app.billing.amounts import amount, exact_charge
 from app.billing.credits import authorization_hold, ensure_account, release_hold, _entry
 from app.infra.db import SessionLocal
+from app.model_catalog.providers import lock_model_admission
 from app.model_catalog.routing import execute_with_fallback
-from ..models import BillingSnapshot, ImageTask, ModelBillingSettings, UsageEvent
+from ..models import BillingSnapshot, ImageTask, UsageEvent
 from .selection import CAPABILITIES, current_connection, request_candidates, transport_snapshot
 
 TERMINAL = {"completed", "partial", "failed", "cancelled", "uncertain", "save_failed"}
@@ -134,7 +135,7 @@ def create(db, access, payload, key, *, agent_tool_execution_id=None):
         validate_owner(db, agent_tool_execution_id, access)
 
     # 归档持有同一设置行的排他锁，直到图片任务持久化后才能检查在途候选。
-    db.execute(select(ModelBillingSettings.id).where(ModelBillingSettings.id == 1).with_for_update(read=True))
+    lock_model_admission(db)
     ensure_account(db, access.user_id)
     existing = db.scalar(lookup.execution_options(populate_existing=True))
     if existing:
