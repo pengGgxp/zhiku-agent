@@ -409,8 +409,10 @@ def delete_global(identifier: UUID, payload: VersionInput, db=Depends(get_db), a
     if _mapping_in_use(db, row.id, bindings):
         raise HTTPException(409, "此映射仍被在途任务或现有向量索引使用，请保留停用状态")
     # 归档保留映射身份和所有历史关系；旧终态任务不再需要用于上游执行的凭据。
+    # 清理凭据不属于任务进度变更，不触发 updated_at 的自动更新时间。
     db.execute(update(ImageTask).where(ImageTask.model_id == row.id, ImageTask.status.in_(FINISHED_IMAGE_TASKS),
-                                       ImageTask.encrypted_credentials != "").values(encrypted_credentials=""))
+                                       ImageTask.encrypted_credentials != "").values(
+                                           encrypted_credentials="", updated_at=ImageTask.updated_at))
     row.deleted_at = datetime.now(timezone.utc)
     row.enabled = False
     row.version += 1

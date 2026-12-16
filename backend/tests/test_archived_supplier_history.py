@@ -4,6 +4,7 @@ import io
 import json
 from contextlib import contextmanager
 from copy import deepcopy
+from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import UUID, uuid4
 
@@ -143,9 +144,14 @@ def test_archived_images_preserve_receipt_download_and_storage_retry(accounts, m
         identifier = UUID(accepted.json()["task_id"])
         tasks.run(identifier, factory)
 
+    row = db.get(ImageTask, identifier)
+    # 固定终态回执时间，避免归档与任务完成落在同一秒而掩盖时间被重写。
+    row.updated_at = datetime(2020, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    db.commit()
+    db.refresh(row)
+    updated_at = row.updated_at
     before = billing_records(db, uid, identifier)
     receipt = client.get(f"/image-tasks/{identifier}").json()
-    row = db.get(ImageTask, identifier)
     snapshot, outputs = deepcopy(row.snapshot), deepcopy(row.outputs)
     assert len(attempts) == 1 and row.charged_credits == Decimal("3.25")
     assert row.status == ("save_failed" if legacy_save_failed else "completed"), row.error
@@ -163,6 +169,7 @@ def test_archived_images_preserve_receipt_download_and_storage_retry(accounts, m
     row = db.get(ImageTask, identifier)
     assert row.model_id == mapping_id and row.upstream_request_id == "fixture-upstream"
     assert row.snapshot == snapshot and row.outputs == outputs and not row.encrypted_credentials
+    assert row.updated_at == updated_at
     assert client.get(f"/image-tasks/{identifier}").json() == receipt
     assert client.get(f"/image-tasks/by-request/{key}").json() == receipt
     assert client.post("/image-tasks", json=request).json() == receipt
