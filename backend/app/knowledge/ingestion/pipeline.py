@@ -18,6 +18,7 @@ from ...models import Chunk, Document, DocumentStatus, EmbeddingStatus, Ingestio
 from app.infra.storage import download_fileobj
 from app.infra.upstream_retries import TRANSIENT_STATUS, retry_scope
 from app.billing.workspace import document_snapshot
+from app.model_catalog.providers import lock_model_admission
 from .docmind import (
     AliyunDocMind, DocMindError, PARSER_NAME, ParsingCancelled,
     MAX_SUBMISSION_BYTES, pdf_part, submission_ranges,
@@ -497,6 +498,9 @@ def _embed_document(session, document_id, job_id):
 
         def set_batch_submitting(value):
             nonlocal batch_snapshot
+            if managed and value and batch_snapshot is None:
+                # 此分支会创建计费快照，须先于文档、任务和余额锁获取准入锁。
+                lock_model_admission(session)
             _, job = require_active(lock=True)
             if managed and value and batch_snapshot is None:
                 from ..search_usage import reserve_call
@@ -583,6 +587,8 @@ def _embed_document(session, document_id, job_id):
             session.commit()
             claimed = True
 
+            # 先锁准入再锁文档和任务；提交目标空间后才允许向上游发送请求。
+            lock_model_admission(session)
             document, job = require_active(lock=True)
             target_space = job.embedding_target or document.pending_embedding_space
             # 改版前未完成的初次入库，若已经落了旧向量，则只能沿用旧路径。
