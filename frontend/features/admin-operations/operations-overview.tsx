@@ -11,7 +11,7 @@
 import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 import { AdminHeading, AdminLoad, number, useAdminResource } from "../../app/admin/admin-ui";
-import type { ConfigurationStatus, OverviewData, OverviewTodo } from "./operations-types";
+import type { ConfigurationStatus, ModelUsageSummary, OverviewData, OverviewTodo } from "./operations-types";
 import "./operations.css";
 
 /** 待办标题，按后端 key 映射为管理员任务语义。 */
@@ -94,6 +94,7 @@ export function AdminOverviewContent() {
 /** 今日指标：计量活跃账号、模型调用、今日消费积分，附准确口径。 */
 function TodayMetrics({ data }: { data: OverviewData }) {
   const today = data.today;
+  const usage: ModelUsageSummary = today.model_usage;
   return (
     <section className="admin-operations-section">
       <h2>今日指标</h2>
@@ -119,7 +120,33 @@ function TodayMetrics({ data }: { data: OverviewData }) {
           <dd>{today.consumed_credits}</dd>
           <small className="admin-metric-hint">今日账本实际消费，不含充值、赠送与待扣。</small>
         </div>
+        <div>
+          <dt>已结算覆盖收入</dt>
+          <dd>{usage.covered_settled_credits ?? "—"}</dd>
+          <small className="admin-metric-hint">同批已结算且有冻结成本的事件收入；无覆盖时不报零。</small>
+        </div>
+        <div>
+          <dt>已结算覆盖成本</dt>
+          <dd>{usage.covered_cost_credits ?? "—"}</dd>
+          <small className="admin-metric-hint">仅取实测冻结成本，不从当前价回算；无覆盖时不报零。</small>
+        </div>
+        <div>
+          <dt>已结算覆盖毛利</dt>
+          <dd>{usage.covered_gross_margin_credits ?? "—"}</dd>
+          <small className="admin-metric-hint">覆盖收入减覆盖成本；缺成本或无覆盖不推算毛利。</small>
+        </div>
+        <div>
+          <dt>会计覆盖率</dt>
+          <dd>{usage.cost_covered_events} / {usage.settled_events}</dd>
+          <small className="admin-metric-hint">已结算且有冻结成本的事件数 / 已结算事件数；未知或缺成本不计入分子。</small>
+        </div>
       </dl>
+      {usage.settled_without_cost_events > 0 && (
+        <p className="admin-operations-pending">
+          今日有 {usage.settled_without_cost_events} 笔已结算事件缺少冻结成本，未计入覆盖成本与毛利；
+          缺数据不等于零成本。
+        </p>
+      )}
     </section>
   );
 }

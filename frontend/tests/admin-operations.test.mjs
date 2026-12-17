@@ -126,6 +126,23 @@ test("服务运行状态 unknown 如实标注，不虚构健康", () => {
   assert.equal(/运行状态.*正常|运行状态.*健康/.test(overview), false);
 });
 
+test("概览今日结算成本毛利取自 today.model_usage，缺数据不报零", () => {
+  const overview = feature("operations-overview.tsx");
+  // 四类指标均取自 today.model_usage 的 covered_* 字段。
+  assert.ok(overview.includes("today.model_usage"));
+  // 覆盖指标为 null 时显示占位符，不显示 0。
+  assert.match(overview, /usage\.covered_settled_credits \?\? "—"/);
+  assert.match(overview, /usage\.covered_cost_credits \?\? "—"/);
+  assert.match(overview, /usage\.covered_gross_margin_credits \?\? "—"/);
+  // 会计覆盖率按已结算且有成本的事件数 / 已结算事件数。
+  assert.ok(overview.includes("usage.cost_covered_events} / {usage.settled_events"));
+  // 缺冻结成本的已结算事件单独提示，不当作零成本。
+  assert.ok(overview.includes("usage.settled_without_cost_events"));
+  assert.match(overview, /缺数据不等于零成本/);
+  // 覆盖指标为 null 时显示占位符，不显示 0。
+  assert.equal(overview.includes("covered_cost_credits ?? 0"), false);
+});
+
 test("模型用量页缺成本与无覆盖不报零，待扣只给汇总", () => {
   const modelUsage = feature("model-usage-board.tsx");
   // 覆盖指标为空时显示占位符，不报零。
