@@ -21,8 +21,13 @@ import {
   FEEDBACK_STATUSES,
   saveFeedback,
   type AdminFeedback,
-  type AdminFeedbackFilter,
 } from "./api";
+import {
+  buildFeedbackQuery,
+  normalizeFeedbackFilter,
+  readFeedbackFilter,
+  type FeedbackFilter,
+} from "./feedback-filters";
 import "./admin-people.css";
 
 const categoryLabel = (value: string) =>
@@ -33,26 +38,18 @@ const statusLabel = (value: string) =>
 export function AdminFeedbackContent() {
   const params = useSearchParams();
   const router = useRouter();
-  const filter: AdminFeedbackFilter = {
-    q: params.get("q") || undefined,
-    category: params.get("category") || undefined,
-    status: params.get("status") || undefined,
-    page: Number(params.get("page") || "1") || 1,
-  };
+  // 规范化筛选：剔除 "all"、空值与旧链接中的非法值，只保留后端接受的有效参数。
+  const filter = readFeedbackFilter(params.toString());
   const resource = useAdminResource<import("./api").AdminFeedbackPage>(
-    `/site/admin/suggestions?${new URLSearchParams(params.toString())}`,
+    `/site/admin/suggestions?${buildFeedbackQuery(filter)}`,
   );
   const [selected, setSelected] = useState<string | null>(null);
   const [search, setSearch] = useState(filter.q || "");
   // URL 变化（后退、前进、深链）后同步搜索框内容。
   useEffect(() => { setSearch(filter.q || ""); }, [filter.q]);
 
-  function applyFilter(next: AdminFeedbackFilter) {
-    const query = new URLSearchParams();
-    if (next.q) query.set("q", next.q);
-    if (next.category) query.set("category", next.category);
-    if (next.status) query.set("status", next.status);
-    router.push(`/admin/feedback?${query}`);
+  function applyFilter(next: FeedbackFilter) {
+    router.push(`/admin/feedback?${buildFeedbackQuery(normalizeFeedbackFilter(next))}`);
   }
 
   return (
@@ -64,10 +61,11 @@ export function AdminFeedbackContent() {
         onSubmit={(event) => {
           event.preventDefault();
           const form = new FormData(event.currentTarget);
+          // 表单值可能为 "all" 或空串，交给规范化剔除，不把无效参数写入 URL。
           applyFilter({
-            q: String(form.get("q") || "").trim() || undefined,
-            category: String(form.get("category") || "") || undefined,
-            status: String(form.get("status") || "") || undefined,
+            q: String(form.get("q") || ""),
+            category: String(form.get("category") || ""),
+            status: String(form.get("status") || ""),
           });
         }}
       >
@@ -132,9 +130,10 @@ export function AdminFeedbackContent() {
             page={resource.data.page}
             pageSize={resource.data.page_size}
             change={(page) => {
-              const next = new URLSearchParams(params.toString());
-              next.set("page", String(page));
-              router.push(`/admin/feedback?${next}`);
+              // 分页只改变页码，保留当前有效筛选；不回传 "all" 或非法值。
+              router.push(
+                `/admin/feedback?${buildFeedbackQuery({ ...filter, page })}`,
+              );
             }}
           />
         )}

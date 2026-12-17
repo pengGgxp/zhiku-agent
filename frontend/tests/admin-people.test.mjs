@@ -18,8 +18,66 @@ const hooks = registerHooks({
 
 test.after(() => hooks.deregister());
 
+const {
+  buildFeedbackQuery,
+  normalizeFeedbackFilter,
+  readFeedbackFilter,
+} = await import("../features/admin-people/feedback-filters.ts");
+
 const feature = (name) => readFileSync(new URL(`../features/admin-people/${name}`, import.meta.url), "utf8");
 const page = (name) => readFileSync(new URL(`../app/admin/${name}`, import.meta.url), "utf8");
+
+test("反馈默认项与非法值不写入查询参数，避免后端 422", () => {
+  // 默认 all 与空串都被剔除。
+  assert.deepEqual(normalizeFeedbackFilter({ category: "all", status: "all" }), {});
+  assert.deepEqual(normalizeFeedbackFilter({ category: "", status: "" }), {});
+  assert.deepEqual(normalizeFeedbackFilter({ category: null, status: null }), {});
+  // 非法值同样剔除，不冒充有效筛选。
+  assert.deepEqual(normalizeFeedbackFilter({ category: "bogus", status: "unknown" }), {});
+  // 空搜索不写入。
+  assert.deepEqual(normalizeFeedbackFilter({ q: "   " }), {});
+});
+
+test("反馈有效筛选被正确保留", () => {
+  assert.deepEqual(normalizeFeedbackFilter({ q: " 功能 ", category: "feature" }),
+    { q: "功能", category: "feature" });
+  assert.deepEqual(normalizeFeedbackFilter({ status: "pending", page: "2" }),
+    { status: "pending", page: 2 });
+  assert.deepEqual(normalizeFeedbackFilter({ category: "problem", status: "resolved", page: 3 }),
+    { category: "problem", status: "resolved", page: 3 });
+});
+
+test("从旧 URL 读取时剔除 all 并规范化分页", () => {
+  assert.deepEqual(readFeedbackFilter("category=all&status=all"), {});
+  assert.deepEqual(readFeedbackFilter("category=feature&status=all&page=1"),
+    { category: "feature", page: 1 });
+  assert.deepEqual(readFeedbackFilter("q=abc&category=other&status=processing&page=4"),
+    { q: "abc", category: "other", status: "processing", page: 4 });
+  // 旧链接中的非法值与缺页归一。
+  assert.deepEqual(readFeedbackFilter("category=all&page=0"), {});
+});
+
+test("查询串构建只带有效筛选，all 不出现", () => {
+  assert.equal(buildFeedbackQuery(normalizeFeedbackFilter({ category: "all", status: "all" })), "");
+  const query = buildFeedbackQuery({ q: "a", category: "feature", status: "pending", page: 2 });
+  assert.ok(query.includes("q=a"));
+  assert.ok(query.includes("category=feature"));
+  assert.ok(query.includes("status=pending"));
+  assert.ok(query.includes("page=2"));
+  assert.equal(query.includes("all"), false);
+});
+
+test("反馈页用规范化筛选构造请求与导航 URL", () => {
+  const feedback = feature("feedback.tsx");
+  // 请求 URL 由规范化后的筛选构建，不直接透传原始 params。
+  assert.ok(feedback.includes("readFeedbackFilter(params.toString())"));
+  assert.ok(feedback.includes("buildFeedbackQuery(filter)"));
+  // 提交与分页都走规范化，不回传 all。
+  assert.ok(feedback.includes("normalizeFeedbackFilter(next)"));
+  assert.ok(feedback.includes("buildFeedbackQuery({ ...filter, page })"));
+  // 不再直接拼接原始 params 到接口。
+  assert.equal(feedback.includes("/site/admin/suggestions?${new URLSearchParams"), false);
+});
 
 test("用户、反馈、公告、站点设置页面只做装配，业务实现在 features/admin-people", () => {
   const users = page("users/page.tsx");
@@ -184,7 +242,7 @@ test("反馈列表筛选写入 URL，详情保存携带版本并保留草稿", (
   const feedback = feature("feedback.tsx");
   assert.ok(feedback.includes("/site/admin/suggestions"));
   // 搜索、类型、状态筛选都写入查询串，刷新可恢复。
-  assert.ok(feedback.includes("router.push(`/admin/feedback?${query}`)"));
+  assert.ok(feedback.includes("buildFeedbackQuery(normalizeFeedbackFilter(next))"));
   assert.ok(feedback.includes('name="category"'));
   assert.ok(feedback.includes('name="status"'));
   // 详情保存携带版本，409 时给出重新加载入口。
