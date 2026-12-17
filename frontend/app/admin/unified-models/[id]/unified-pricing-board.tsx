@@ -1,22 +1,26 @@
 "use client";
 
-// 标准模型定价（#175）：基准价、销售倍率与保存前冲突预览。
+// 标准模型价格与成本（#175）：单一标准模型编辑器 + 服务端预览。
 //
 // 这一页承担两层职责：
-// 1. 配置各能力基准价（对话三段、图片张数/规格、Embedding、Rerank，可免费），
-//    包括为供应商同步新增的空价模型补齐价格；
-// 2. 调整销售倍率，实时预览用户售价。
-// 用户售价 = 基准价 × 销售倍率；内部成本在供应商入口维护，两者独立。
-// 保存前必须预览：逐项旧价 → 新价、受影响映射、旧售价冲突；确认后回传 preview_token 写入。
+// 1. 配置各能力基准价（对话三段、图片张数/规格、Embedding、Rerank，可免费）
+//    与销售倍率，用户售价 = 基准价 × 销售倍率；
+// 2. 在同一页面对照每条关联线路的内部成本、换算到售价单位的成本与预计毛利，
+//    并独立维护标准模型的独立基础成本。
+// 内部成本最终来自供应商线路；此处的成本与毛利是按当前配置的试算，
+// 不代表历史毛利，不可比较时不报零、不虚构毛利。
+//
+// 保存前必须预览：逐项旧价 → 新价、受影响映射、旧售价冲突；确认后回传
+// preview_token 写入。独立成本是与售价分开的写入，分步回执，不伪装成一次原子成功。
 
 import { useEffect, useMemo, useState } from "react";
-import Link from "next/link";
-import { ArrowLeft, Check, CircleAlert, Loader2, Plus, Save, Trash2 } from "lucide-react";
+import { Calculator, Check, CircleAlert, Loader2, Plus, Save, Trash2 } from "lucide-react";
 import {
   applyModelPrices,
   getModel,
   isVersionConflict,
   previewModelPrices,
+  updateModel,
   type CatalogModel,
   type ModelPrice,
   type ModelPriceApply,
@@ -24,7 +28,10 @@ import {
   type PricePreview,
   type PriceUnit,
 } from "../../../../lib/unified-models";
-import { AdminHeading, AdminLoad } from "../../admin-ui";
+import { ComparisonView } from "../../../../features/admin-pricing/pricing-comparison";
+import { ChatCostCalculator } from "../../../../features/admin-pricing/chat-cost-calculator";
+import { calculableSegment } from "../../../../features/admin-pricing/cost-calculator-mapping";
+import { AdminLoad } from "../../admin-ui";
 import { useAdminChanges } from "../../admin-changes";
 import {
   capabilityHints,
@@ -40,9 +47,12 @@ import {
   unitLabel,
   validMultiplier,
   type ChatPrices,
+  type ChatSegmentKey,
   type ModelCapability,
 } from "../../../../features/models/unified-types";
 import "../unified-models.css";
+// 复用既有按成本计算弹窗与触发按钮样式，不另发明一套。
+import "../../../billing.css";
 
 type Draft = {
   prices: ModelPrices;
@@ -52,18 +62,24 @@ type Draft = {
 export function UnifiedPricingBoard({ id }: { id: string }) {
   const [model, setModel] = useState<CatalogModel | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [costDraft, setCostDraft] = useState<ModelPrices | null>(null);
   const [original, setOriginal] = useState("");
+  const [costOriginal, setCostOriginal] = useState("");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
   const [preview, setPreview] = useState<PricePreview | null>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [costError, setCostError] = useState("");
   const [notice, setNotice] = useState("");
+  const [costNotice, setCostNotice] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [conflict, setConflict] = useState(false);
   /** 本次预览所对应的草稿快照；草稿再变动即作废。 */
   const [previewedDraft, setPreviewedDraft] = useState("");
+  /** 正在按成本计算的对话计价段；只回填草稿，不直接保存。 */
+  const [calculating, setCalculating] = useState<ChatSegmentKey | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -73,10 +89,15 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
       const next: Draft = { prices: structuredClone(data.prices ?? {}), sales_multiplier: data.sales_multiplier || "1" };
       // 有能力但缺价格行的模型（例如供应商同步新建）先补齐空行，便于直接补价。
       for (const capability of data.capabilities) ensureRows(next.prices, capability);
+      const cost = structuredClone(data.cost_prices ?? {});
+      for (const capability of data.capabilities) ensureRows(cost, capability);
       setModel(data);
       setDraft(next);
+      setCostDraft(cost);
       setOriginal(JSON.stringify(next));
+      setCostOriginal(JSON.stringify(cost));
       setPreview(null); setConfirmed(false); setConflict(false);
+      setCostNotice(""); setCostError("");
       setLoading(false);
     }).catch((caught: unknown) => {
       if (!alive) return;
@@ -87,8 +108,9 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
   }, [id, reloadKey]);
 
   const dirty = draft !== null && JSON.stringify(draft) !== original;
+  const costDirty = costDraft !== null && JSON.stringify(costDraft) !== costOriginal;
   const valid = validMultiplier(draft?.sales_multiplier ?? "");
-  useAdminChanges(dirty, Boolean(busy));
+  useAdminChanges(dirty || costDirty, Boolean(busy));
 
   const model2 = model;
   const rows = useMemo(() => {
@@ -102,6 +124,17 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
         sale: salePrice(item.price, draft.sales_multiplier),
       })));
   }, [model2, draft]);
+
+  const costRows = useMemo(() => {
+    if (!model2 || !costDraft) return [];
+    return model2.capabilities.flatMap((capability) =>
+      pricesOfCapability(costDraft, capability).map((item) => ({
+        capability,
+        key: item.key,
+        label: item.label,
+        price: item.price,
+      })));
+  }, [model2, costDraft]);
 
   function patchNonChat(capability: Exclude<ModelCapability, "chat">, patch: Partial<ModelPrice>) {
     setDraft((current) => current && ({
@@ -128,7 +161,40 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
     setPreviewedDraft("");
   }
 
-  /** 保存前预览：提交拟变更，得到旧售价差异、受影响映射与冲突。 */
+  /**
+   * 按成本计算的结果只回填对应对话段的草稿，不直接保存。
+   *
+   * 换算可能同时调整计价用量，两者一起写入同一段；随后必须重新预览并确认才会写入服务端。
+   *
+   * Args:
+   *   segment: 目标对话计价段。
+   *   value: 换算得到的单位量与基准积分。
+   */
+  function applyCalculated(segment: ChatSegmentKey, value: { unit_size: number; credits_per_unit: string }) {
+    patchChat(segment, { unit_size: value.unit_size, credits_per_unit: value.credits_per_unit });
+    setCalculating(null);
+  }
+
+  function patchCostNonChat(capability: Exclude<ModelCapability, "chat">, patch: Partial<ModelPrice>) {
+    setCostDraft((current) => current && ({
+      ...current,
+      [capability]: { ...current[capability], ...patch } as ModelPrice,
+    }));
+    setCostError(""); setCostNotice("");
+    // 成本是独立写入；它的变化同样让此前售价预览失效，需重新预览。
+    invalidatePreview();
+  }
+
+  function patchCostChat(segment: keyof ChatPrices, patch: Partial<ModelPrice>) {
+    setCostDraft((current) => current && ({
+      ...current,
+      chat: { ...current.chat, [segment]: { ...current.chat?.[segment], ...patch } as ModelPrice },
+    }));
+    setCostError(""); setCostNotice("");
+    invalidatePreview();
+  }
+
+  /** 保存前预览：提交拟变更，得到旧售价差异、受影响映射、冲突与售价成本试算。 */
   async function runPreview() {
     if (!model || !draft) return;
     setBusy("preview"); setError(""); setNotice("");
@@ -162,34 +228,87 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
       await applyModelPrices(model.id, {
         version: model.version, prices: draft.prices,
         sales_multiplier: draft.sales_multiplier, confirm_price_conflicts: confirmed,
-        // requires_confirmation 时后端要求回传本次预览令牌，缺省会 409。
-        ...(preview.requires_confirmation ? { preview_token: preview.preview_token } : {}),
+        // 预览后应用一律回传本次预览令牌；后端对任何字符串令牌（含空串）都会校验，
+        // 令牌不透明，草稿或版本变化后以 409 拒绝。
+        preview_token: preview.preview_token,
       });
+      // 成功提示以服务端回读为准：重新 GET 详情同步版本与试算，再显示已保存。
+      await refreshAfterSave("prices");
       setNotice("价格已保存，用户售价按新配置生效；历史请求仍按下单时冻结的售价结算。");
       setPreview(null);
-      setReloadKey((current) => current + 1);
     } catch (caught: unknown) {
+      // 409（令牌失效或版本冲突）后旧预览作废，保留两份草稿让用户重新预览再应用，
+      // 不把失败显示为成功。
       setError(caught instanceof Error ? caught.message : "保存失败，请重试");
       setConflict(isVersionConflict(caught));
+      invalidatePreview();
+    } finally { setBusy(""); }
+  }
+
+  /**
+   * 保存成功后重新读取服务端事实，只重建本次保存的一侧，保留另一侧未提交的草稿。
+   *
+   * 售价与独立成本是两次独立写入，互不改对方基线：保存售价不会动服务端成本，
+   * 反之亦然。因此重读后只把已保存侧的草稿与基线对齐服务端，另一侧的草稿与
+   * 其基线（dirty 判定）原样保留，不会因刷新丢失未提交修改。
+   *
+   * Args:
+   *   side: 本次保存的一侧（"prices" 或 "cost"）。
+   */
+  async function refreshAfterSave(side: "prices" | "cost") {
+    if (!model) return;
+    const data = await getModel(model.id);
+    setModel(data);
+    if (side === "prices") {
+      const priceDraft: Draft = {
+        prices: structuredClone(data.prices ?? {}),
+        sales_multiplier: data.sales_multiplier || "1",
+      };
+      for (const capability of data.capabilities) ensureRows(priceDraft.prices, capability);
+      setDraft(priceDraft);
+      setOriginal(JSON.stringify(priceDraft));
+    } else {
+      const cost = structuredClone(data.cost_prices ?? {});
+      for (const capability of data.capabilities) ensureRows(cost, capability);
+      setCostDraft(cost);
+      setCostOriginal(JSON.stringify(cost));
+    }
+  }
+
+  /** 独立基础成本：与售价分开的写入，成功后带最新版本重读，不伪装成与售价一同成功。 */
+  async function saveCost() {
+    if (!model || !costDraft) return;
+    setBusy("cost"); setCostError(""); setCostNotice("");
+    try {
+      await updateModel(model.id, {
+        version: model.version, name: model.name, capabilities: model.capabilities,
+        cost_prices: costDraft,
+      });
+      // 成功提示以服务端回读为准；只重建成本侧，保留售价侧未提交的草稿。
+      await refreshAfterSave("cost");
+      setCostNotice("独立基础成本已保存；供应商与线路的覆盖/继承倍率不受影响，历史结算不变。");
+      setCostError("");
+    } catch (caught: unknown) {
+      setCostError(caught instanceof Error ? caught.message : "成本保存失败，请重试");
     } finally { setBusy(""); }
   }
 
   const conflicts = preview?.legacy_conflicts ?? [];
   const needsConfirm = preview?.requires_confirmation === true;
   const ready = model && draft ? modelReady({ capabilities: model.capabilities, prices: draft.prices }) : false;
+  // 预览时用草稿试算的售价成本；未预览时用当前已保存的详情试算。
+  const comparison = preview?.pricing_comparison ?? model?.pricing_comparison ?? [];
 
   return <>
-    <Link href="/admin/unified-models" className="admin-back"><ArrowLeft size={15} />标准模型</Link>
-    <AdminHeading title={model ? `${model.name} 定价` : "模型定价"}>
-      {model && <Link className="secondary" href={`/admin/unified-models/${model.id}`}>返回编辑</Link>}
-    </AdminHeading>
-
     {notice && <p className="billing-notice" role="status"><Check size={16} />{notice}</p>}
+    {costNotice && <p className="billing-notice" role="status"><Check size={16} />{costNotice}</p>}
     {error && <div className="admin-error" role="alert"><span>{error}</span>
       {conflict && <button className="secondary" onClick={() => setReloadKey((current) => current + 1)}>重新加载</button>}</div>}
+    {costError && <div className="admin-error" role="alert"><span>{costError}</span>
+      <button className="secondary" onClick={() => setReloadKey((current) => current + 1)}>重新加载</button></div>}
 
     <AdminLoad loading={loading} error={loadError} retry={() => setReloadKey((current) => current + 1)}>
-      {model && draft && <div className="unified-form">
+      {model && draft && costDraft && <div className="unified-form">
         <section className="unified-section">
           <div className="unified-section-heading">
             <h2>基准价</h2>
@@ -201,6 +320,8 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
               <p>{capabilityHints.chat}</p>
               {chatSegments.map((segment) => <PriceRow key={segment.key} label={segment.label}
                 price={draft.prices.chat?.[segment.key]} busy={Boolean(busy)} units={capabilityUnits.chat}
+                calculate={calculableSegment(draft.prices.chat?.[segment.key])
+                  ? { segment: segment.key, onClick: () => setCalculating(segment.key) } : undefined}
                 patch={(patch) => patchChat(segment.key, patch)} />)}
             </section>}
             {model.capabilities.filter((capability) => capability !== "chat").map((capability) =>
@@ -238,7 +359,7 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
         <section className="unified-section">
           <div className="unified-section-heading">
             <h2>用户售价</h2>
-            <p>按当前基准价与销售倍率换算的对外价格。</p>
+            <p>按当前基准价与销售倍率换算的对外价格。内部成本与毛利在下方「成本与毛利」逐条对照，不在此维护。</p>
           </div>
           <div className="unified-price-table">
             {rows.map((row) => <div className="unified-price-row" key={`${row.capability}-${row.key}`}>
@@ -254,11 +375,49 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
                   {(row.sale ?? "—")}
                 </strong>
               </div>
-              <div className="unified-margin">毛利
-                <strong data-unhealthy="false">—</strong>
-                <small>成本由供应商映射决定，在「供应商」入口维护。</small>
+              <div className="unified-margin">单位
+                <strong data-unhealthy="false">{row.price ? unitLabel(row.price.unit, row.price.unit_size) : "—"}</strong>
               </div>
             </div>)}
+          </div>
+        </section>
+
+        <section className="unified-section">
+          <div className="unified-section-heading">
+            <h2>成本与毛利（按当前已保存配置）</h2>
+            <p>成本来自各关联线路的当前已保存配置，按相同单位换算到售价单位；不可比较时显示「—」，不报零、不虚构毛利。此区不做草稿应用后试算，后者见下方预览。</p>
+          </div>
+          <ComparisonView rows={comparison} />
+          <p className="unified-comparison-note">
+            毛利为按当前已保存配置的试算，不代表历史毛利或该线路旧售价的实际毛利。线路成本存在不等于可调用，请结合线路状态与原因判断。
+          </p>
+        </section>
+
+        <section className="unified-section">
+          <div className="unified-section-heading">
+            <h2>独立基础成本</h2>
+            <p>与售价分开维护：留空的成本项按既有规则回退销售基准价。供应商与线路各自维护其默认/覆盖成本倍率，此处不重复写。</p>
+          </div>
+          <div className="unified-price-table">
+            {model.capabilities.includes("chat") && <section className="unified-chat-prices">
+              <h3>对话</h3>
+              {chatSegments.map((segment) => <PriceRow key={segment.key} label={segment.label}
+                price={costDraft.chat?.[segment.key]} busy={Boolean(busy)} units={capabilityUnits.chat}
+                patch={(patch) => patchCostChat(segment.key, patch)} />)}
+            </section>}
+            {model.capabilities.filter((capability) => capability !== "chat").map((capability) =>
+              <PriceRow key={capability} label={capabilityLabels[capability]}
+                price={costDraft[capability]} busy={Boolean(busy)} units={capabilityUnits[capability]}
+                hint={capabilityHints[capability]}
+                patch={(patch) => patchCostNonChat(capability, patch)} />)}
+            {model.capabilities.length === 0 && <p className="admin-empty">该模型未选择能力，请先在编辑页选择。</p>}
+          </div>
+          <div className="unified-footer">
+            <span>{costDirty ? "有未保存的成本修改；保存成本会使此前售价预览失效。" : "独立成本未改动。"}</span>
+            <div className="unified-footer-actions">
+              <button className="primary" disabled={Boolean(busy) || !costDirty} onClick={() => void saveCost()}>
+                {busy === "cost" ? <Loader2 size={16} className="spin" /> : <Save size={16} />}保存独立成本</button>
+            </div>
           </div>
         </section>
 
@@ -277,7 +436,7 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
         {preview && <section className="unified-section unified-preview">
           <div className="unified-section-heading">
             <h2>保存前预览</h2>
-            <p>逐项展示旧售价到新售价的变化、受影响映射与旧售价冲突；确认后才会写入。</p>
+            <p>逐项展示旧售价到新售价的变化、受影响映射、旧售价冲突及草稿下的试算；确认后才会写入。</p>
           </div>
           <div className="unified-price-table">
             {preview.items.length === 0 && <p className="admin-empty">没有受影响的价格；首次配置价格时可能没有旧价可比。</p>}
@@ -296,6 +455,12 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
               </div>
             </div>)}
           </div>
+          <ComparisonView rows={preview.pricing_comparison} />
+          <p className="unified-comparison-note">
+            以下为草稿拟售下的试算。线路成本来自当前已保存配置，但当草稿会改变成本回退基准时，
+            后端另附同单位的「应用后」成本（after_cost）与毛利（after_gross_margin_credits）：
+            这一列反映草稿应用后成本试算的真实影响，仅为试算，不是回执；未变化的行显示「不变」。
+          </p>
           {conflicts.length > 0 && <div className="admin-error" role="alert">
             <span><CircleAlert size={15} />检测到 {conflicts.length} 条旧售价冲突；请逐项核对后勾选确认覆盖。</span>
           </div>}
@@ -333,6 +498,11 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
         </section>}
         {!ready && <p className="unified-noscript">
           价格未配齐前该模型不会开放给用户；这里可补齐各能力基准价。</p>}
+        {calculating && <ChatCostCalculator segment={calculating} version={model.version}
+          price={draft.prices.chat?.[calculating]} busy={Boolean(busy)}
+          restoreFocusSelector={`#cost-calculate-${calculating}`}
+          onApply={(value) => applyCalculated(calculating, value)}
+          onClose={() => setCalculating(null)} />}
       </div>}
     </AdminLoad>
   </>;
@@ -352,12 +522,14 @@ function ensureRows(prices: ModelPrices, capability: ModelCapability) {
 }
 
 /** 单个价格项编辑行。 */
-function PriceRow({ label, price, busy, units, hint, patch }: {
+function PriceRow({ label, price, busy, units, hint, calculate, patch }: {
   label: string;
   price: ModelPrice | undefined;
   busy: boolean;
   units: readonly PriceUnit[];
   hint?: string;
+  /** 对话段提供按成本计算入口；缺省表示该段不可换算。 */
+  calculate?: { segment: string; onClick: () => void };
   patch: (patch: Partial<ModelPrice>) => void;
 }) {
   const current: ModelPrice = price ?? { ...defaultPriceUnit("chat"), credits_per_unit: null };
@@ -366,6 +538,8 @@ function PriceRow({ label, price, busy, units, hint, patch }: {
     <div className="unified-price-name">
       <strong>{label}</strong>
       {hint && <small>{hint}</small>}
+      {calculate && <button type="button" id={`cost-calculate-${calculate.segment}`} className="policy-calculate"
+        disabled={busy} onClick={calculate.onClick} aria-label={`按成本计算${label}`}><Calculator size={14} />按成本计算</button>}
     </div>
     <label className="unified-field">计价单位
       <select value={current.unit} disabled={busy}

@@ -157,3 +157,63 @@ export const capabilityLabels: Record<string, string> = {
 export function capabilityLabel(value: string) {
   return capabilityLabels[value] ?? value;
 }
+
+/**
+ * 旧「供应商连接详情」子页的迁移目标。
+ *
+ * 基线 `ConnectionDetail` 的默认页签是模型列表，只有显式 `tab=connection` 才切到连接设置，
+ * `add=1` 在模型页签内进入添加流程。迁移后仍按这三种真实语义分别落地，
+ * 不能把无参数也当成连接设置，否则旧深链会落到错误的编辑面。
+ *
+ * Args:
+ *   tab: 旧 `?tab=` 值，允许 null 或数组（重复参数）。
+ *   add: 旧 `?add=` 值，`"1"` 表示进入添加流程。
+ *
+ * Returns:
+ *   `"connection"` 进连接设置；`"models"` 进上游模型列表；`"add"` 进列表并打开添加流程。
+ */
+export function legacyConnectionTarget(
+  tab: string | string[] | null | undefined,
+  add: string | string[] | null | undefined,
+): "connection" | "models" | "add" {
+  const first = (value: string | string[] | null | undefined) => (Array.isArray(value) ? value[0] : value);
+  if (first(tab) === "connection") return "connection";
+  // 无参数与 tab=models 都落在基线默认页签（模型列表）。
+  return first(add) === "1" ? "add" : "models";
+}
+
+/**
+ * 按迁移目标拼出新路由，集中管理路径，避免调用点各写一套。
+ *
+ * Args:
+ *   connectionId: 旧连接 ID（不是映射 ID）。
+ *   target: `legacyConnectionTarget` 的结果。
+ */
+export function legacyConnectionHref(
+  connectionId: string,
+  target: ReturnType<typeof legacyConnectionTarget>,
+) {
+  const id = encodeURIComponent(connectionId);
+  if (target === "connection") return `/admin/model-connections/${id}`;
+  if (target === "add") return `/admin/model-connections/${id}/models?add=1`;
+  return `/admin/model-connections/${id}/models`;
+}
+
+/**
+ * 选出可作为站点问答默认的候选线路。
+ *
+ * 只纳入声明了对话能力的线路，按优先级降序、名称排序，保证站点默认候选的稳定顺序。
+ *
+ * Args:
+ *   mappings: 供应商侧全部映射。
+ *
+ * Returns:
+ *   按优先级降序排列、具备对话能力的映射数组。
+ */
+export function chatDefaultCandidates<T extends { effective_capabilities?: string[] | null; priority: number; name: string }>(
+  mappings: T[],
+): T[] {
+  return mappings
+    .filter((item) => (item.effective_capabilities ?? []).includes("chat"))
+    .sort((a, b) => b.priority - a.priority || a.name.localeCompare(b.name, "zh-CN"));
+}

@@ -5,13 +5,12 @@
 // 这里刻意不展示用户售价：售价属于标准模型与定价入口，
 // 供应商页只维护接入来源、凭据、成本倍率与模型映射。
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight, Plus, Search } from "lucide-react";
 import { AdminHeading, AdminLoad, useAdminResource } from "../../app/admin/admin-ui";
 import { useAdminChanges } from "../../app/admin/admin-changes";
-import { ImageModelSettings } from "../../app/image-model-settings";
 import {
   costMultiplierText,
   platformLabel,
@@ -32,10 +31,7 @@ export function SupplierCatalog() {
   useEffect(() => setQuery(search), [search]);
 
   const resource = useAdminResource<SupplierConnection[]>("/site/admin/model-connections");
-  // 站点默认图片模型是同一批供应商线路的对外选择，附在这里保证有可达入口。
-  const [imageState, setImageState] = useState({ dirty: false, busy: false });
-  const imageStateChanged = useCallback((dirty: boolean, busy: boolean) => setImageState({ dirty, busy }), []);
-  useAdminChanges(imageState.dirty, resource.loading || imageState.busy);
+  useAdminChanges(false, resource.loading);
 
   function filter(nextQuery: string, nextStatus: Status) {
     const next = new URLSearchParams();
@@ -99,11 +95,14 @@ export function SupplierCatalog() {
       <div className="supplier-section-heading">
         <h2>站点默认图片模型</h2>
         <p>
-          为全站的图片生成与编辑指定默认标准模型；用户不指定模型时按此执行。
-          这里依赖已启用的供应商与图片能力配置，价格在「模型定价」维护。
+          为全站的图片生成与编辑指定默认标准模型，依赖已启用的供应商与图片能力配置；
+          图片价格在「标准模型定价」维护。
         </p>
       </div>
-      <ImageModelSettings state={imageStateChanged} />
+      <p className="supplier-description">
+        图片默认模型、图片付费测试与待核对图片任务的人工核对，统一在
+        <Link href="/admin/default-models">默认模型</Link>页维护。
+      </p>
     </section>
   </>;
 }

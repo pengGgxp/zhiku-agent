@@ -22,11 +22,62 @@
   padding: 24px 16px;
   display: flex;
   flex-direction: column;
-  gap: 32px;
+  gap: 20px;
   position: sticky;
   top: 0;
   height: 100dvh;
   min-width: 0;
+}
+.admin-sidebar-wrap {
+  display: contents;
+}
+.admin-sidebar-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.admin-nav-group {
+  display: grid;
+  gap: 2px;
+}
+.admin-nav-group + .admin-nav-group {
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+.admin-nav-title {
+  margin: 0 0 6px;
+  padding: 0 12px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.admin-drawer-close,
+.admin-drawer-scrim,
+.admin-mobile-bar {
+  display: none;
+}
+.admin-skip-link {
+  position: absolute;
+  left: 12px;
+  top: -48px;
+  z-index: 70;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--form-control-height);
+  padding: 0 14px;
+  border-radius: var(--form-radius);
+  background: var(--surface);
+  border: 1px solid var(--brand-border);
+  color: var(--brand);
+  transition: top 0.16s ease;
+}
+.admin-skip-link:focus-visible {
+  top: 12px;
+}
+.admin-main:focus-visible {
+  outline: none;
 }
 .admin-shell a {
   text-decoration: none;
@@ -47,7 +98,7 @@
 }
 .admin-sidebar nav {
   display: grid;
-  gap: 6px;
+  gap: 0;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
@@ -362,38 +413,86 @@
   .admin-shell {
     grid-template-columns: minmax(0, 1fr);
   }
-  .admin-sidebar {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    position: static;
-    height: auto;
-    padding: 16px 16px 0;
-    gap: 12px;
-    border-right: 0;
+  .admin-mobile-bar {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    background: var(--surface);
     border-bottom: 1px solid var(--line);
   }
+  .admin-mobile-title {
+    display: grid;
+    gap: 1px;
+    min-width: 0;
+    font-size: 14px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .admin-mobile-title small {
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 400;
+  }
+  .admin-drawer-trigger {
+    width: var(--form-touch-height);
+    height: var(--form-touch-height);
+    flex-shrink: 0;
+  }
+  .admin-sidebar-wrap {
+    display: block;
+    position: fixed;
+    z-index: 60;
+    inset: 0 auto 0 0;
+    width: min(300px, 86vw);
+    transform: translateX(-100%);
+    visibility: hidden;
+    /* visibility 为离散属性：关闭时延后到动画结束才隐藏，避免抽屉还没滑出就消失，
+       同时保证收起后不会被 Tab 聚焦到。 */
+    transition: transform 0.2s ease, visibility 0s linear 0.2s;
+  }
+  .admin-shell[data-drawer-open="true"] .admin-sidebar-wrap {
+    transform: none;
+    visibility: visible;
+    transition: transform 0.2s ease, visibility 0s;
+  }
+  .admin-drawer-scrim {
+    display: block;
+    position: fixed;
+    z-index: 50;
+    inset: 0;
+    background: var(--overlay-soft);
+  }
+  .admin-drawer-close {
+    display: inline-flex;
+    width: var(--form-touch-height);
+    height: var(--form-touch-height);
+    flex-shrink: 0;
+  }
+  .admin-sidebar {
+    height: 100%;
+    padding: 16px;
+    gap: 16px;
+    background: var(--surface);
+    border-right: 1px solid var(--line);
+    box-shadow: var(--selection-shadow);
+  }
   .admin-sidebar nav {
-    display: flex;
-    grid-column: 1 / -1;
-    grid-row: 2;
-    gap: 4px;
-    flex: none;
-    min-height: auto;
-    overflow-x: auto;
-    overflow-y: hidden;
-    margin: 0 -16px;
-    padding: 0 16px 12px;
-    scrollbar-width: thin;
+    gap: 0;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
   }
   .admin-sidebar nav a {
     min-height: var(--form-touch-height);
-    flex: 0 0 auto;
   }
   .admin-sidebar footer {
     display: flex;
     align-items: center;
-    grid-column: 2;
-    grid-row: 1;
     margin: 0;
     font-size: 12px;
   }

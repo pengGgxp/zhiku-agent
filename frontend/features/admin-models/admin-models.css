@@ -1,0 +1,248 @@
+/* 模型中心（task-96）的页内样式：详情框架、概览区、供应线路区与列表导入区。
+   列表与表单共用的类名仍在 `app/admin/unified-models/unified-models.css`，
+   这里只放本任务新增的区块，避免与既有样式重复。 */
+
+/* —— 详情框架（标题 + 五分区导航，模型详情唯一来源） —— */
+.admin-model-detail {
+  margin-bottom: var(--form-section-gap);
+}
+
+.admin-model-detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-bottom: 12px;
+}
+
+.admin-model-detail-head .admin-back {
+  min-height: var(--form-control-height);
+}
+
+.admin-model-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.4;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* 标题尚未从服务端取回时用骨架表达加载，不猜测名称、不显示假标题。 */
+.admin-model-title-skeleton {
+  display: inline-block;
+  width: 14em;
+  max-width: 100%;
+  height: 0.9em;
+  border-radius: var(--form-radius);
+  background: var(--surface-muted);
+}
+
+.admin-model-detail .admin-section-nav {
+  margin-bottom: var(--form-section-gap);
+}
+
+/* —— 概览区 —— */
+.unified-overview {
+  max-width: none;
+}
+
+.unified-identity-block {
+  display: grid;
+  gap: var(--form-gap);
+  padding: var(--form-gap) 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.unified-identity-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 16px;
+  min-width: 0;
+}
+
+/* 概览的身份行是「标签 + 值」结构，桌面也要保留标签，
+   与列表单元格里窄屏才显形的 .unified-cell-label 用途不同。 */
+.unified-identity-row .unified-cell-label {
+  display: block;
+  flex: 0 0 5.5em;
+  color: var(--muted);
+  font-size: var(--form-label-size);
+  margin-bottom: 0;
+}
+
+.unified-identity-row .unified-chips {
+  flex: 1 1 auto;
+}
+
+.unified-tabular {
+  font-variant-numeric: tabular-nums;
+  font-size: var(--form-font-size);
+}
+
+/* 就绪徽章：状态除颜色外带文字与图标。 */
+.unified-readiness-badge {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--success);
+  border-radius: var(--form-radius);
+  background: var(--surface);
+}
+
+.unified-readiness-badge[data-ready="false"] {
+  border-left-color: var(--warning);
+}
+
+.unified-readiness-badge strong {
+  font-size: var(--form-font-size);
+}
+
+.unified-readiness-badge small {
+  color: var(--muted);
+  font-size: var(--form-label-size);
+}
+
+/* 阻断项：给出可执行的中文提示与直达入口。 */
+.unified-blockers {
+  display: grid;
+  gap: var(--form-gap);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.unified-blocker {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(0, 2fr) auto;
+  gap: 10px var(--form-gap);
+  align-items: center;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+
+.unified-blocker-name {
+  font-size: var(--form-font-size);
+  font-weight: 600;
+}
+
+.unified-blocker-reason {
+  color: var(--muted);
+  font-size: var(--form-label-size);
+  overflow-wrap: anywhere;
+}
+
+.unified-blocker-link {
+  justify-self: end;
+}
+
+.unified-readiness-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: var(--form-label-size);
+  line-height: 1.7;
+}
+
+/* —— 供应线路区 —— */
+.unified-lines {
+  max-width: none;
+}
+
+/* 供应线路表比目录表多一列，桌面压缩供应商与优先级宽度。 */
+.unified-lines .unified-catalog-head,
+.unified-lines .unified-catalog-row {
+  grid-template-columns: minmax(150px, 1.1fr) minmax(120px, 1fr) minmax(150px, 1.2fr)
+    minmax(70px, .5fr) minmax(150px, 1.1fr) minmax(170px, 1.4fr) 150px;
+}
+
+.unified-lines-summary {
+  display: grid;
+  gap: 6px;
+  padding: var(--form-gap) 0 0;
+  border-top: 1px solid var(--line);
+  margin-top: var(--form-gap);
+  min-width: 0;
+}
+
+.unified-lines-summary > span:first-child {
+  font-size: var(--form-font-size);
+}
+
+.unified-lines-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: var(--form-label-size);
+  line-height: 1.7;
+}
+
+/* —— 列表页的公开导入区 —— */
+.unified-import {
+  margin-top: var(--form-section-gap);
+  max-width: none;
+}
+
+.unified-import > :not(.unified-section-heading) {
+  margin-top: var(--form-gap);
+}
+
+@media (max-width: 860px) {
+  /* 供应线路表窄屏重排为两列，能力状态行跨满，避免页面横向溢出。 */
+  .unified-lines .unified-catalog-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .unified-lines .unified-identity,
+  .unified-lines .unified-status:last-of-type {
+    grid-column: 1 / -1;
+  }
+
+  .unified-lines .unified-cell-label {
+    display: block;
+  }
+
+  .unified-lines .unified-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+  }
+}
+
+@media (max-width: 700px) {
+  /* 五个分区在窄屏允许横向滚动，不压缩文字或隐藏入口。 */
+  .admin-model-detail .admin-section-nav {
+    overflow-x: auto;
+    gap: 14px;
+    scrollbar-width: thin;
+  }
+
+  .unified-lines .unified-catalog-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .admin-model-title {
+    font-size: 19px;
+  }
+
+  .admin-model-title-skeleton {
+    width: 10em;
+  }
+
+  .unified-blocker {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .unified-blocker-link {
+    justify-self: start;
+  }
+}

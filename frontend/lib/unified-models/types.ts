@@ -40,16 +40,120 @@ export type CatalogModel = {
   version: number;
   source_key?: string | null;
   source_metadata?: Record<string, unknown>;
+  /** 站点就绪摘要；列表接口返回，详情更完整。 */
+  readiness?: ModelReadiness | null;
+  /** 关联线路；仅详情返回。 */
+  lines?: ModelLine[];
+  /** 售价与各线路成本的同单位试算；仅详情返回。 */
+  pricing_comparison?: PricingComparisonRow[];
+};
+
+/** 站点级就绪状态。 */
+export type ReadinessStatus = "ready" | "partial" | "blocked";
+
+/** 站点级就绪：按能力逐项给出状态与原因。 */
+export type ModelReadiness = {
+  status: ReadinessStatus;
+  line_count: number;
+  ready_line_count: number;
+  capabilities: {
+    capability: ModelCapability;
+    status: "ready" | "blocked";
+    reason: string | null;
+    ready_line_count: number;
+  }[];
+};
+
+/** 关联线路（上游模型映射）摘要，含每项能力就绪状态。 */
+export type ModelLine = {
+  mapping_id: string;
+  connection_id: string;
+  connection_name: string;
+  name: string;
+  upstream_model: string;
+  priority: number;
+  enabled: boolean;
+  published: boolean;
+  connection_enabled: boolean;
+  capabilities: { capability: ModelCapability; status: "ready" | "blocked"; reason: string | null }[];
+};
+
+/** 后端返回的单个报价对象：金额以十进制字符串表达，缺价为 null。 */
+export type PriceQuote = {
+  unit: PriceUnit;
+  unit_size: number;
+  credits_per_unit: DecimalString | null;
+  /** 规格价条目存在时，标识本次报价对应的规格键。 */
+  spec_key?: string | null;
+};
+
+/** 一条线路在某一维度上的成本与毛利试算。 */
+export type PricingComparisonLine = {
+  mapping_id: string;
+  connection_id: string;
+  connection_name: string;
+  name: string;
+  status: "ready" | "blocked";
+  reason: string | null;
+  /** 该线路当前生效的旧售价（已冻结，不再乘销售倍率）。 */
+  current_sale: PriceQuote | null;
+  current_sale_source: "legacy_mapping_sale" | "catalog_model" | null;
+  /** 该线路内部成本（保留来源单位量）。 */
+  cost: PriceQuote | null;
+  /** 成本来源：旧映射成本 / 标准独立成本 / 售价基准回退 / 无。 */
+  cost_source: "legacy_mapping_cost" | "catalog_cost" | "catalog_sale_base" | null;
+  cost_multiplier: DecimalString | null;
+  cost_multiplier_source: "legacy_mapping_cost" | "mapping_override" | "connection_default" | null;
+  /** comparable=可比较；其余为缺价/缺成本/单位不符/规格不支持。 */
+  comparison_status: "comparable" | "sale_missing" | "cost_missing" | "unit_mismatch" | "spec_unsupported";
+  /** 换算到售价单位后的成本；不可比较时为 null。 */
+  cost_for_sale_unit: DecimalString | null;
+  /** 用同一单位量的拟售减换算成本得到的预计毛利；不可比较时为 null。 */
+  gross_margin_credits: DecimalString | null;
+  /** 草稿是否改变成本回退基准；为 true 时才解释 after_cost/after_gross_margin_credits。 */
+  cost_changes_on_apply: boolean;
+  /** 应用草稿后的试算成本（仅当 cost_changes_on_apply）；null 表示应为缺价。 */
+  after_cost: PriceQuote | null;
+  /** 应用草稿后的试算毛利（仅当 cost_changes_on_apply）。 */
+  after_gross_margin_credits: DecimalString | null;
+};
+
+/** 一个能力/维度的售价与各线路成本对照行。 */
+export type PricingComparisonRow = {
+  capability: ModelCapability;
+  /** Chat 为 input_tokens|cached_input_tokens|output_tokens，其他为 null。 */
+  dimension: string | null;
+  spec_key: string | null;
+  spec_label: string | null;
+  /** 标准售价（基准 × 销售倍率，未乘账户倍率）；缺价为 null。 */
+  sale: PriceQuote | null;
+  lines: PricingComparisonLine[];
 };
 
 export type ModelList = Page<CatalogModel>;
-export type ModelListQuery = { q?: string; capability?: ModelCapability; limit?: number; offset?: number };
+export type ModelListQuery = {
+  q?: string;
+  capability?: ModelCapability;
+  readiness?: ReadinessFilter;
+  limit?: number;
+  offset?: number;
+};
+
+/** 列表的就绪筛选项；`attention` 匹配 partial 与 blocked（见 docs/admin-model-api.md）。 */
+export type ReadinessFilter = ReadinessStatus | "attention";
 
 /** 站点检索默认项；使用标准模型 ID，两个 null 分别表示环境向量模型与不重排。 */
 export type SearchModelDefaults = {
   embedding_model_id: string | null;
   rerank_model_id: string | null;
   version: number;
+};
+
+/** 站点图片默认标准模型；两个 null 分别表示不开放图片生成与图片编辑。 */
+export type ImageModelDefaults = {
+  version: number;
+  generate_model_id: string | null;
+  edit_model_id: string | null;
 };
 
 export type ModelWrite = {
@@ -73,6 +177,8 @@ export type PricePreview = {
     new_price: ModelPrice | ChatPrices | null; affected_mappings: string[] }[];
   legacy_conflicts: { mapping_id: string; legacy_price: unknown; proposed_price: unknown; kind: string }[];
   requires_confirmation: boolean;
+  /** 与详情同结构的售价成本试算；线路成本始终来自当前已保存配置。 */
+  pricing_comparison: PricingComparisonRow[];
 };
 
 export type ModelUsage = {
@@ -161,6 +267,8 @@ export type ModelMapping = {
   available: boolean;
   unavailable_reason: string | null;
   version: number;
+  /** 是否为站点问答默认线路（站点级默认，非账户级）。 */
+  is_default?: boolean;
 };
 
 export type MappingWrite = {

@@ -5,8 +5,8 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event, func, select
-from sqlalchemy.pool import StaticPool
+from httpx_sse import EventSource
+from sqlalchemy import URL, create_engine, event, func, select
 
 from app import main
 from app.billing.catalog_prices import CHAT
@@ -22,25 +22,29 @@ from app.models import (BillingSnapshot, CatalogModel, ConversationExecution, Co
                         UserCreditAccount, UserModelPolicy, WorkspaceFile, WorkspaceFileVersion)
 from auth_helpers import StreamingTestProvider
 from test_auth import register
-from test_request_models import send
 from test_shared_providers import prices, provider, setup_site
 
 
 @pytest.fixture
-def admin_and_members(monkeypatch, legacy_skill_accounts):
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+def admin_and_members(monkeypatch, legacy_skill_accounts, tmp_path):
+    # 提交请求、Worker 和断言共用数据库文件，但并发事务不能共用一个 SQLite 连接。
+    engine = create_engine(URL.create("sqlite+pysqlite", database=str(tmp_path / "removal-policy.db")))
 
     @event.listens_for(engine, "connect")
     def enable_foreign_keys(connection, _):
         connection.execute("PRAGMA foreign_keys = ON")
 
+    def request_session():
+        with Session(engine) as session:
+            yield session
+
     Base.metadata.create_all(engine)
     try:
         with Session(engine) as db:
-            # 不触发应用 lifespan；测试数据只位于上面的内存库。
+            # 不触发应用 lifespan；请求和断言各自管理 Session。
             admin = TestClient(main.app, headers={"X-RAG-Request": "1"})
             try:
-                monkeypatch.setitem(main.app.dependency_overrides, main.get_db, lambda: db)
+                monkeypatch.setitem(main.app.dependency_overrides, main.get_db, request_session)
                 monkeypatch.setattr(auth, "rate_limit", lambda *_args, **_kwargs: None)
                 _, _, identity = setup_site(((admin, None, None), db), monkeypatch)
                 yield admin, db, UUID(identity["user"]["id"])
@@ -103,6 +107,7 @@ def test_last_direct_allowlist_entry_stays_deny_all_with_existing_unpublished_bi
     db.get(SiteModelProvider, UUID(alternative["id"])).catalog_model = old.catalog_model
     hidden = db.get(SiteModelProvider, UUID(private["id"]))
     hidden.published = False
+    db.commit()
     restricted, unaffected = members
     uid = UUID(register(restricted, "restriction@example.com")["user"]["id"])
     other = UUID(register(unaffected, "same-standard@example.com")["user"]["id"])
@@ -155,7 +160,16 @@ def test_chat_default_and_queued_title_never_switch_and_old_binding_remains_hist
 
     monkeypatch.setattr(execution, "OpenAICompatibleChatProvider", OldResponse)
     conversation = new_conversation(admin)
-    events, request = send(admin, conversation, retired["model_id"])
+    path = f"/conversations/{conversation}"
+    request = {"request_id": str(uuid4()), "model_id": retired["model_id"], "query": "hello"}
+    submitted = admin.post(f"{path}/messages", json=request)
+    assert submitted.status_code == 200, submitted.text
+    assert submitted.json()["request_id"] == request["request_id"]
+    # 运行真实 Worker，完成后通过认证的 SSE 路由读取持久化事件。
+    jobs.run(request["request_id"], factory=sessionmaker(bind=db.get_bind(), expire_on_commit=False))
+    response = admin.get(f"{path}/requests/{request['request_id']}/events")
+    assert response.status_code == 200, response.text
+    events = list(EventSource(response).iter_sse())
     assert events[-1].json()["status"] == "completed" and seen == [retired["id"]]
     original = UUID(request["request_id"])
     history = db.scalars(select(UsageEvent).where(UsageEvent.request_id == original)).all()
@@ -305,7 +319,7 @@ def test_removal_leaves_another_pending_legacy_price_and_releases_only_archived_
     confirmed = admin.post(f"{model_path}/price-apply", json={**draft, "confirm_price_conflicts": True,
         "preview_token": fresh.json()["preview_token"]})
     assert confirmed.status_code == 200, confirmed.text
-    updated = admin.put(old_price_path, json={"version": model.version, "policies": prices(9)})
+    updated = admin.put(old_price_path, json={"version": confirmed.json()["version"], "policies": prices(9)})
     assert updated.status_code == 200, updated.text
     assert archived.legacy_prices == old_price
     assert db.get(LLMProviderConfig, auto_binding.id, populate_existing=True).site_provider_id == old.id

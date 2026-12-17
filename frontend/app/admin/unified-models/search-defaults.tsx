@@ -39,7 +39,7 @@ const slots = [
 type SlotKey = (typeof slots)[number]["key"];
 type Defaults = { embedding_model_id: string | null; rerank_model_id: string | null; version: number };
 
-export function SearchDefaultsBoard() {
+export function SearchDefaultsBoard({ showHeading = true }: { showHeading?: boolean }) {
   const [defaults, setDefaults] = useState<Defaults | null>(null);
   const [models, setModels] = useState<PublicModel[]>([]);
   const [draft, setDraft] = useState<Record<SlotKey, string>>({ embedding_model_id: "", rerank_model_id: "" });
@@ -94,11 +94,11 @@ export function SearchDefaultsBoard() {
   const changed = (key: SlotKey) => (defaults ? (defaults[key] ?? "") !== draft[key] : false);
 
   return <>
-    <AdminHeading title="站点检索默认模型" />
-    <p className="unified-description">
+    {showHeading ? <AdminHeading title="站点检索默认模型" /> : null}
+    {showHeading ? <p className="unified-description">
       为全站知识库的向量化与重排指定明确的标准模型。只影响之后的新增入库与检索重排；
       旧索引保持原空间，不会迁移或重新计费。用户不感知此配置。
-    </p>
+    </p> : null}
 
     {notice && <p className="billing-notice" role="status"><Check size={16} />{notice}</p>}
     {error && <div className="admin-error" role="alert"><span>{error}</span>
