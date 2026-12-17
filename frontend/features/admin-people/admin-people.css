@@ -25,6 +25,34 @@
   gap: 6px;
   margin-top: 4px;
 }
+
+/* 筛选字段容器：与 .admin-filters label 同构，但使用普通容器而非 label，
+   避免嵌套包裹 SearchInput 自身的 label 造成窄屏下输入宽度塌缩为 0。 */
+.admin-people-field {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  min-width: 0;
+}
+.admin-people-field:first-child {
+  flex: 1 1 200px;
+}
+.admin-people-field > span {
+  font-weight: 500;
+  color: var(--ink);
+}
+/* 全局 `.admin-filters label:first-child` 的后代规则会命中 SearchInput 内部的
+   搜索图标 label，使其在窄屏撑开、把输入挤成 0。这里在字段内限定图标不参与伸缩，
+   输入保持可伸展。不改动公共组件或全局规则。 */
+.admin-people-field label[for] {
+  flex: none;
+  width: auto;
+}
+.admin-people-field [data-search-input] {
+  flex: 1 1 auto;
+  min-width: 0;
+}
 .admin-user-badge {
   display: inline-flex;
   align-items: center;

@@ -68,8 +68,8 @@ export function AdminUsersListContent() {
           });
         }}
       >
-        <label>
-          搜索
+        <div className="admin-people-field" role="group" aria-label="搜索用户">
+          <span>搜索</span>
           <SearchInput
             label="搜索用户"
             name="q"
@@ -79,7 +79,7 @@ export function AdminUsersListContent() {
             onChange={(event) => setSearch(event.target.value)}
             onClear={() => { setSearch(""); applyFilter({ ...filter, q: undefined }); }}
           />
-        </label>
+        </div>
         <label>
           邮箱验证
           <select name="verified" defaultValue={filter.verified}>

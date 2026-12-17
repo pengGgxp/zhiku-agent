@@ -71,8 +71,8 @@ export function AdminFeedbackContent() {
           });
         }}
       >
-        <label>
-          搜索
+        <div className="admin-people-field" role="group" aria-label="搜索反馈">
+          <span>搜索</span>
           <SearchInput
             label="搜索反馈"
             name="q"
@@ -82,7 +82,7 @@ export function AdminFeedbackContent() {
             onChange={(event) => setSearch(event.target.value)}
             onClear={() => { setSearch(""); applyFilter({ ...filter, q: undefined }); }}
           />
-        </label>
+        </div>
         <label>
           类型
           <select name="category" defaultValue={filter.category || "all"}>
