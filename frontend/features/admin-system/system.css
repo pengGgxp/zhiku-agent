@@ -1,0 +1,49 @@
+/* 系统管理分组（计费支付渠道、登录认证、站点审计）的公共样式。
+ *
+ * 只补充后台统一规范需要、但现有全局样式未覆盖的部分：确认按钮组与内联反馈。
+ * 颜色一律使用设计系统 Token，状态除颜色外通过文字与 role 表达。
+ */
+
+/** 确认框内的操作按钮组：次按钮左、危险按钮右，窄屏纵向堆叠。 */
+.admin-system-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--form-gap);
+  margin-top: var(--form-gap);
+}
+
+.admin-system-actions > button {
+  min-height: var(--form-control-height);
+}
+
+@media (max-width: 700px) {
+  .admin-system-actions {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+  .admin-system-actions > button {
+    min-height: var(--form-touch-height);
+  }
+}
+
+/** 内联反馈条：成功与失败在颜色和可访问角色上都有区分。 */
+.admin-system-feedback {
+  margin: var(--form-gap) 0 0;
+  padding: 10px 14px;
+  border-radius: var(--form-radius);
+  font-size: var(--form-font-size);
+  line-height: 1.6;
+}
+
+.admin-system-feedback.success {
+  color: var(--success);
+  background: var(--success-soft, var(--surface-muted));
+  border: 1px solid var(--success);
+}
+
+.admin-system-feedback.error {
+  color: var(--danger);
+  background: var(--surface-muted);
+  border: 1px solid var(--danger);
+}
