@@ -207,16 +207,51 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
       await applyModelPrices(model.id, {
         version: model.version, prices: draft.prices,
         sales_multiplier: draft.sales_multiplier, confirm_price_conflicts: confirmed,
-        // requires_confirmation 时后端要求回传本次预览令牌，缺省会 409。
-        ...(preview.requires_confirmation ? { preview_token: preview.preview_token } : {}),
+        // 预览后应用一律回传本次预览令牌；后端对任何字符串令牌（含空串）都会校验，
+        // 令牌不透明，草稿或版本变化后以 409 拒绝。
+        preview_token: preview.preview_token,
       });
+      // 成功提示以服务端回读为准：重新 GET 详情同步版本与试算，再显示已保存。
+      await refreshAfterSave("prices");
       setNotice("价格已保存，用户售价按新配置生效；历史请求仍按下单时冻结的售价结算。");
       setPreview(null);
-      setReloadKey((current) => current + 1);
     } catch (caught: unknown) {
+      // 409（令牌失效或版本冲突）后旧预览作废，保留两份草稿让用户重新预览再应用，
+      // 不把失败显示为成功。
       setError(caught instanceof Error ? caught.message : "保存失败，请重试");
       setConflict(isVersionConflict(caught));
+      invalidatePreview();
     } finally { setBusy(""); }
+  }
+
+  /**
+   * 保存成功后重新读取服务端事实，只重建本次保存的一侧，保留另一侧未提交的草稿。
+   *
+   * 售价与独立成本是两次独立写入，互不改对方基线：保存售价不会动服务端成本，
+   * 反之亦然。因此重读后只把已保存侧的草稿与基线对齐服务端，另一侧的草稿与
+   * 其基线（dirty 判定）原样保留，不会因刷新丢失未提交修改。
+   *
+   * Args:
+   *   side: 本次保存的一侧（"prices" 或 "cost"）。
+   */
+  async function refreshAfterSave(side: "prices" | "cost") {
+    if (!model) return;
+    const data = await getModel(model.id);
+    setModel(data);
+    if (side === "prices") {
+      const priceDraft: Draft = {
+        prices: structuredClone(data.prices ?? {}),
+        sales_multiplier: data.sales_multiplier || "1",
+      };
+      for (const capability of data.capabilities) ensureRows(priceDraft.prices, capability);
+      setDraft(priceDraft);
+      setOriginal(JSON.stringify(priceDraft));
+    } else {
+      const cost = structuredClone(data.cost_prices ?? {});
+      for (const capability of data.capabilities) ensureRows(cost, capability);
+      setCostDraft(cost);
+      setCostOriginal(JSON.stringify(cost));
+    }
   }
 
   /** 独立基础成本：与售价分开的写入，成功后带最新版本重读，不伪装成与售价一同成功。 */
@@ -228,9 +263,10 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
         version: model.version, name: model.name, capabilities: model.capabilities,
         cost_prices: costDraft,
       });
+      // 成功提示以服务端回读为准；只重建成本侧，保留售价侧未提交的草稿。
+      await refreshAfterSave("cost");
       setCostNotice("独立基础成本已保存；供应商与线路的覆盖/继承倍率不受影响，历史结算不变。");
       setCostError("");
-      setReloadKey((current) => current + 1);
     } catch (caught: unknown) {
       setCostError(caught instanceof Error ? caught.message : "成本保存失败，请重试");
     } finally { setBusy(""); }
@@ -326,11 +362,11 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
         <section className="unified-section">
           <div className="unified-section-heading">
             <h2>成本与毛利（按当前已保存配置）</h2>
-            <p>成本来自各关联线路，按相同单位换算到售价单位；不可比较时显示「—」，不报零、不虚构毛利。</p>
+            <p>成本来自各关联线路的当前已保存配置，按相同单位换算到售价单位；不可比较时显示「—」，不报零、不虚构毛利。此区不做草稿应用后试算，后者见下方预览。</p>
           </div>
           <ComparisonView rows={comparison} />
           <p className="unified-comparison-note">
-            毛利为按当前配置的试算，不代表历史毛利或该线路旧售价的实际毛利。线路成本存在不等于可调用，请结合线路状态与原因判断。
+            毛利为按当前已保存配置的试算，不代表历史毛利或该线路旧售价的实际毛利。线路成本存在不等于可调用，请结合线路状态与原因判断。
           </p>
         </section>
 
@@ -398,7 +434,9 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
           </div>
           <ComparisonView rows={preview.pricing_comparison} />
           <p className="unified-comparison-note">
-            以下为草稿拟售下的试算。标注「应用后」的成本与毛利是草稿应用后的试算，仅为试算，不是回执。
+            以下为草稿拟售下的试算。线路成本来自当前已保存配置，但当草稿会改变成本回退基准时，
+            后端另附同单位的「应用后」成本（after_cost）与毛利（after_gross_margin_credits）：
+            这一列反映草稿应用后成本试算的真实影响，仅为试算，不是回执；未变化的行显示「不变」。
           </p>
           {conflicts.length > 0 && <div className="admin-error" role="alert">
             <span><CircleAlert size={15} />检测到 {conflicts.length} 条旧售价冲突；请逐项核对后勾选确认覆盖。</span>

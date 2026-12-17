@@ -136,5 +136,17 @@ test("客户端原样透传详情与预览的售价成本对照", async (t) => {
   assert.deepEqual(result.pricing_comparison, comparison);
   assert.equal(result.requires_confirmation, false);
 
+  // task-105 契约：无冲突（requires_confirmation:false）也必须带 preview_token 应用。
+  // 编辑器始终回传令牌，因此成功；缺省令牌被后端拒绝（409），证明不可省略。
+  const applied = { ...model, version: 4, sales_multiplier: "1" };
+  queue.push(["POST", `${detail}/price-apply`,
+    { ...draft, confirm_price_conflicts: false, preview_token: preview.preview_token }, 200, applied]);
+  assert.equal((await api.applyModelPrices(id, {
+    ...draft, confirm_price_conflicts: false, preview_token: preview.preview_token })).version, 4);
+  queue.push(["POST", `${detail}/price-apply`,
+    { ...draft, confirm_price_conflicts: false }, 409, { detail: "价格预览已失效，请重新预览后应用" }]);
+  await assert.rejects(api.applyModelPrices(id, { ...draft, confirm_price_conflicts: false }),
+    (error) => error instanceof api.ApiError && error.status === 409);
+
   assert.equal(failures.length, 0, `契约不匹配：${failures.join("；")}`);
 });

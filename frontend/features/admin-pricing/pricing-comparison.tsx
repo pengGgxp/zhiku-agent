@@ -28,6 +28,13 @@ export function ComparisonView({ rows }: { rows: PricingComparisonRow[] }) {
     return <p className="admin-empty">暂无关联线路的成本数据；成本来自供应商线路，绑定线路后按同单位对照。</p>;
   }
   return <div className="unified-comparison" role="table" aria-label="售价与成本对照">
+    <div className="unified-comparison-head" role="row">
+      <span role="columnheader">线路</span>
+      <span role="columnheader">线路成本</span>
+      <span role="columnheader">换算到售价单位</span>
+      <span role="columnheader">预计毛利</span>
+      <span role="columnheader">应用后（试算）</span>
+    </div>
     {rows.map((row) => {
       const saleText = row.sale?.credits_per_unit ?? "待配置";
       const unitText = row.sale ? unitLabel(row.sale.unit, row.sale.unit_size) : "";
@@ -39,7 +46,7 @@ export function ComparisonView({ rows }: { rows: PricingComparisonRow[] }) {
             {row.spec_label && <small>规格 {row.spec_label}</small>}
           </div>
           <div className="unified-comparison-sale" role="cell">
-            <span className="unified-cell-label">标准售价</span>
+            <span className="unified-sale-caption">标准售价</span>
             <strong className="unified-margin-value">{saleText}</strong>
             {unitText && <small>{unitText}</small>}
           </div>
