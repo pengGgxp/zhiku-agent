@@ -78,9 +78,11 @@ export function AdminUserDetailContent() {
   // 模型授权草稿
   const [grantedLines, setGrantedLines] = useState<Set<string>>(new Set());
   const [standardModels, setStandardModels] = useState<Set<string>>(new Set());
-  const [whitelistEnabled, setWhitelistEnabled] = useState(false);
   const [defaultModel, setDefaultModel] = useState("");
   const [multiplierPercent, setMultiplierPercent] = useState("100");
+  // 首次保存时若未勾选任何线路，会创建显式空白名单（封禁全部模型）；
+  // 需要管理员明确确认，不能因仅改倍率而静默封禁。
+  const [acknowledgeEmpty, setAcknowledgeEmpty] = useState(false);
 
   const [operation, setOperation] = useState<Operation>(null);
   const [reason, setReason] = useState("support_review");
@@ -112,9 +114,9 @@ export function AdminUserDetailContent() {
       lines.filter((line) => policy.available_models.includes(line.id))
         .map((line) => line.model_id),
     ));
-    setWhitelistEnabled(policy.available_models.length === 0);
     setDefaultModel(policy.default_model || "");
     setMultiplierPercent(String(policy.billing_multiplier_percent));
+    setAcknowledgeEmpty(false);
     setPolicyError("");
   }, [ready, user.data]);
 
@@ -137,7 +139,6 @@ export function AdminUserDetailContent() {
       setStandardModels(nextModels);
     }
     setGrantedLines(nextLines);
-    setWhitelistEnabled(nextLines.size === 0);
     // 默认模型必须是一个已授权的线路 ID，不能是标准模型 ID。
     if (!nextLines.has(defaultModel)) setDefaultModel("");
   }
@@ -153,7 +154,6 @@ export function AdminUserDetailContent() {
     setStandardModels(checked
       ? new Set([...standardModels, modelId])
       : new Set([...standardModels].filter((id) => id !== modelId)));
-    setWhitelistEnabled(nextLines.size === 0);
     // 默认模型只能是线路 ID；取消某模型时若默认指向其线路则清空。
     const affectedLineIds = new Set(relatedLines.map((line) => line.id));
     if (affectedLineIds.has(defaultModel)) setDefaultModel("");
@@ -162,12 +162,16 @@ export function AdminUserDetailContent() {
   function authorizeAll() {
     setGrantedLines(new Set(lines.map((line) => line.id)));
     setStandardModels(new Set(uniqueModels));
-    setWhitelistEnabled(false);
     // 默认模型只取第一条线路 ID，绝不使用标准模型 ID。
     if (lines.length) setDefaultModel(lines[0].id);
   }
 
   const policy = user.data?.model_policy;
+  // version=0 表示尚无策略记录：后端允许任何模型，不等于显式空白名单。
+  const hasPolicy = (policy?.version ?? 0) > 0;
+  const isNoPolicy = !hasPolicy;
+  // 保存后是否会写入空白名单：仅当当前草稿未勾选任何线路且已存在策略记录。
+  const willSaveEmpty = grantedLines.size === 0;
   const dirty =
     JSON.stringify({
       available: [...grantedLines].sort(),
@@ -183,11 +187,17 @@ export function AdminUserDetailContent() {
     /^\d+$/.test(multiplierPercent) &&
     Number(multiplierPercent) >= 1 &&
     Number(multiplierPercent) <= 10000;
+  // 首次保存若将写入空白名单，必须显式确认；否则保存按钮禁用。
+  const emptyAcknowledged = !willSaveEmpty || acknowledgeEmpty;
+  // 倍率换算后的小数倍率，用于输入框旁的实时提示。
+  const multiplierX = Number(multiplierPercent) / 100;
 
   useAdminChanges(dirty, policyBusy || busy || storageBusy);
 
   async function savePolicy() {
     if (!user.data) return;
+    // 防止创建空白名单而未确认：这是会封禁该账号全部模型的破坏性结果。
+    if (willSaveEmpty && !acknowledgeEmpty) return;
     setPolicyBusy(true);
     setPolicyError("");
     setNotice("");
@@ -200,7 +210,12 @@ export function AdminUserDetailContent() {
     };
     try {
       await saveUserModelPolicy(id!, payload);
-      setNotice("账号模型策略已更新");
+      setNotice(
+        willSaveEmpty
+          ? "账号模型策略已更新：该账号当前未授权任何模型，无法选择标准模型"
+          : "账号模型策略已更新",
+      );
+      setAcknowledgeEmpty(false);
       await user.reload();
     } catch (error) {
       setPolicyError(error instanceof Error ? error.message : "保存失败，请重试");
@@ -366,11 +381,13 @@ export function AdminUserDetailContent() {
                 <div>
                   <dt>已授权模型</dt>
                   <dd>
-                    {userData.model_policy.available_models.length === 0
-                      ? "空白名单（未授权任何模型）"
-                      : userData.model_policy.available_models
-                           .map((entry) => lineLabel(entry))
-                           .join("、")}
+                    {(userData.model_policy.version ?? 0) === 0
+                      ? "尚未设置模型策略（当前可使用全部模型）"
+                      : userData.model_policy.available_models.length === 0
+                        ? "空白名单（未授权任何模型）"
+                        : userData.model_policy.available_models
+                            .map((entry) => lineLabel(entry))
+                            .join("、")}
                   </dd>
                 </div>
               </dl>
@@ -449,24 +466,43 @@ export function AdminUserDetailContent() {
 
                     <fieldset className="admin-policy-fieldset" disabled={policyBusy}>
                       <legend className="admin-policy-legend">空白名单</legend>
-                      {whitelistEnabled ? (
-                        <div className="admin-whitelist-state">
-                          <p>未授权任何模型。该账号将无法选择任何标准模型，直到重新勾选授权。</p>
-                          <div className="admin-whitelist-actions">
-                            <button
-                              type="button"
-                              className="secondary"
-                              disabled={policyBusy || !lines.length}
-                              onClick={authorizeAll}
-                            >
-                              授权全部可用线路
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
+                      {grantedLines.size > 0 ? (
                         <p className="admin-policy-hint">
                           当前已授权模型。清空全部授权将改为空白名单。
                         </p>
+                      ) : (
+                        <div className="admin-whitelist-state">
+                          <p>
+                            {isNoPolicy
+                              ? "该账号尚未设置模型策略，当前可使用全部模型。保存时未勾选任何线路，将创建空白名单并封禁全部模型。"
+                              : "该账号当前未授权任何模型，无法选择标准模型。保存后该账号将无法使用任何模型。"}
+                          </p>
+                          <div className="admin-whitelist-actions">
+                            {lines.length > 0 && (
+                              <button
+                                type="button"
+                                className="secondary"
+                                disabled={policyBusy}
+                                onClick={authorizeAll}
+                              >
+                                授权全部可用线路
+                              </button>
+                            )}
+                            {willSaveEmpty && !acknowledgeEmpty && (
+                              <label className="provider-enabled">
+                                <input
+                                  type="checkbox"
+                                  disabled={policyBusy}
+                                  checked={acknowledgeEmpty}
+                                  onChange={(event) =>
+                                    setAcknowledgeEmpty(event.target.checked)
+                                  }
+                                />
+                                我已确认：保存后该账号将无法使用任何模型
+                              </label>
+                            )}
+                          </div>
+                        </div>
                       )}
                     </fieldset>
 
@@ -495,13 +531,48 @@ export function AdminUserDetailContent() {
                       </label>
                     </fieldset>
 
+                    <fieldset className="admin-policy-fieldset" disabled={policyBusy}>
+                      <legend className="admin-policy-legend">消费倍率</legend>
+                      <p className="admin-policy-hint">
+                        账号实际计费按此倍率结算，100 为站点默认。修改只影响该账号后续用量，不改变线路或历史账单。
+                      </p>
+                      <label className="announcement-field provider-form-wide">
+                        消费倍率（百分比）
+                        <span className="policy-input">
+                          <input
+                            aria-label="消费倍率（百分比）"
+                            type="number"
+                            inputMode="numeric"
+                            min={1}
+                            max={10000}
+                            step={1}
+                            required
+                            value={multiplierPercent}
+                            disabled={policyBusy}
+                            onChange={(event) =>
+                              setMultiplierPercent(event.target.value)
+                            }
+                          />
+                          <span aria-hidden="true">%</span>
+                          <span aria-hidden="true">
+                            约 {multiplierX.toFixed(2)}x
+                          </span>
+                        </span>
+                      </label>
+                      {!policyValid && (
+                        <p className="admin-policy-hint" style={{ color: "var(--danger)" }}>
+                          倍率须为 1–10000 的整数。
+                        </p>
+                      )}
+                    </fieldset>
+
                     <div className="admin-policy-footer">
                       <span>{dirty ? "有未保存的修改" : ""}</span>
                       <div className="admin-actions">
                         <button
                           type="button"
                           className="primary"
-                          disabled={policyBusy || !dirty || !policyValid || !user.data}
+                          disabled={policyBusy || !dirty || !policyValid || !emptyAcknowledged || !user.data}
                           onClick={() => void savePolicy()}
                         >
                           {policyBusy ? "保存中" : "保存模型授权"}
@@ -518,7 +589,6 @@ export function AdminUserDetailContent() {
                               lines.filter((line) => policy.available_models.includes(line.id))
                                 .map((line) => line.model_id),
                             ));
-                            setWhitelistEnabled(policy.available_models.length === 0);
                             setDefaultModel(policy.default_model || "");
                             setMultiplierPercent(String(policy.billing_multiplier_percent));
                             setPolicyError("");

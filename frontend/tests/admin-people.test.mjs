@@ -78,10 +78,37 @@ test("用户详情统一倍率表达，百分比与小数倍率并存", () => {
   // 同时显示 x 与百分比，数字等宽避免跳动。
   assert.match(detail, /\.toFixed\(2\)\}x/);
   assert.ok(detail.includes("即 {userData.model_policy.billing_multiplier_percent}%"));
-  // 编辑框使用百分比输入，保存时转为数字。
+  // 倍率可编辑：1–10000 整数输入 + 实时 x 提示，保存时转为数字。
   assert.match(detail, /billing_multiplier_percent: Number\(multiplierPercent\)/);
+  assert.ok(detail.includes("消费倍率（百分比）"));
+  assert.match(detail, /min=\{1\}/);
+  assert.match(detail, /max=\{10000\}/);
+  assert.match(detail, /约 \{multiplierX\.toFixed\(2\)\}x/);
   // 空白名单与已授权模型有区分文案。
   assert.ok(detail.includes("空白名单（未授权任何模型）"));
+});
+
+test("无策略（version=0）不误报为显式空白名单", () => {
+  const detail = feature("user-detail.tsx");
+  // 区分「尚未设置策略」与「显式空白名单」两种文案。
+  assert.ok(detail.includes("尚未设置模型策略（当前可使用全部模型）"));
+  assert.ok(detail.includes("空白名单（未授权任何模型）"));
+  // 判定逻辑基于 version>0，而非仅看列表长度。
+  assert.ok(detail.includes("const hasPolicy = (policy?.version ?? 0) > 0;"));
+  assert.ok(detail.includes("const isNoPolicy = !hasPolicy;"));
+});
+
+test("首次保存空白名单需显式确认，不能因改倍率静默封禁", () => {
+  const detail = feature("user-detail.tsx");
+  // 未勾选任何线路且未确认时，保存按钮禁用。
+  assert.ok(detail.includes("const emptyAcknowledged = !willSaveEmpty || acknowledgeEmpty;"));
+  assert.match(detail, /disabled=\{policyBusy \|\| !dirty \|\| !policyValid \|\| !emptyAcknowledged/);
+  // 确认复选框文案明确封禁后果。
+  assert.ok(detail.includes("保存后该账号将无法使用任何模型"));
+  // 保存成功后提示影响，而非伪装成普通更新。
+  assert.ok(detail.includes("该账号当前未授权任何模型，无法选择标准模型"));
+  // 保存前拦截未确认的空白名单写入。
+  assert.ok(detail.includes("if (willSaveEmpty && !acknowledgeEmpty) return;"));
 });
 
 test("用户详情的破坏性操作都有确认弹窗，且提交携带真实载荷", () => {
@@ -181,5 +208,9 @@ test("列表搜索复用 SearchInput 受控用法，不使用 defaultValue", () 
     assert.equal(searchBlock.includes("defaultValue"), false, `${name}的 SearchInput 不应使用 defaultValue`);
     assert.match(source, /value=\{search\}/);
     assert.match(source, /onChange=\{\(event\) => setSearch\(event\.target\.value\)\}/);
+    // SearchInput 自带 label，外层不得再用 <label> 嵌套包裹，避免窄屏下输入宽度塌缩为 0。
+    const wrap = source.slice(source.lastIndexOf("<SearchInput") - 120, source.indexOf("<SearchInput"));
+    assert.match(wrap, /<div className="admin-people-field"/, `${name}外层应使用字段容器，不能嵌套 label`);
+    assert.equal(/<label>[\s\S]*?<SearchInput/.test(source), false, `${name}不得用 label 包裹 SearchInput`);
   }
 });
