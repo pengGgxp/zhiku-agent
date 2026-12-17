@@ -13,6 +13,8 @@ export { ApiError } from "../../app/api";
 const models = "/site/admin/unified-models";
 const connections = "/site/admin/model-connections";
 const mappings = "/site/admin/model-mappings";
+// 后端只在旧 llm-providers 路由上挂默认线路写入，model-mappings 没有该端点。
+const providers = "/site/admin/llm-providers";
 const pathFor = (base: string, id: string) => `${base}/${encodeURIComponent(id)}`;
 
 function write<T>(path: string, method: "POST" | "PUT" | "DELETE", body: unknown) {
@@ -105,11 +107,12 @@ export const deleteMapping = (id: string, version: number) =>
 /**
  * 将某条线路设为站点问答默认线路。
  *
- * 后端要求该线路启用、连接就绪且价格完整；写入后该线路成为无账户策略时的问答默认。
- * 只影响站点级默认，用户单独授权与用户默认仍归用户详情。
+ * 后端只在 `/site/admin/llm-providers/{id}/default` 提供该写入（model-mappings 无此端点），
+ * 要求该线路启用、连接就绪且价格完整，并携带当前版本。写入后该线路成为无账户策略时的
+ * 站点默认；用户单独授权与用户默认仍归用户详情。
  */
 export const setDefaultMapping = (id: string, version: number) =>
-  write<ModelMapping>(`${pathFor(mappings, id)}/default`, "POST", { version });
+  write<ModelMapping>(`${pathFor(providers, id)}/default`, "POST", { version });
 /** 此探测可能产生上游费用；由界面在取得管理员明确确认后调用。 */
 export const testMapping = (id: string, body: MappingTestInput) =>
   write<MappingTestResult>(`${pathFor(mappings, id)}/test`, "POST", body);
