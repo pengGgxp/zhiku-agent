@@ -48,6 +48,8 @@ const {
   chatDefaultCandidates,
   conflictLabel,
   costMultiplierText,
+  legacyConnectionHref,
+  legacyConnectionTarget,
   mappingAvailabilityLabel,
   matchSourceLabel,
   platformLabel,
@@ -522,16 +524,38 @@ test("旧模型入口迁移桥按映射语义定位，不混淆连接与映射 I
   const detail = readFileSync(new URL("../app/admin/models/[id]/page.tsx", import.meta.url), "utf8");
   const list = readFileSync(new URL("../app/admin/models/page.tsx", import.meta.url), "utf8");
   const newPage = readFileSync(new URL("../app/admin/models/new/page.tsx", import.meta.url), "utf8");
-  const connection = readFileSync(new URL("../app/admin/models/connections/[id]/page.tsx", import.meta.url), "utf8");
   // 列表与新建直接跳到供应商入口。
   assert.ok(list.includes("redirect(\"/admin/model-connections\")"));
   assert.ok(newPage.includes("redirect(\"/admin/model-connections/new\")"));
-  // 连接详情按连接 ID 跳到供应商连接设置。
-  assert.ok(connection.includes("redirect(`/admin/model-connections/${encodeURIComponent(id)}`)"));
   // 映射详情先读映射再定位，价格深链进标准模型定价，其余进线路页且带 mapping_id。
   assert.ok(detail.includes("/site/admin/model-mappings/"));
   assert.ok(detail.includes("/admin/model-connections/${encodeURIComponent(detail.connection_id)}/models?mapping_id="));
   assert.ok(detail.includes("/admin/unified-models/${encodeURIComponent(detail.model_id)}/pricing"));
+});
+
+test("旧连接详情按 tab/models/add 真实语义分别落地，无参数不落到连接设置", () => {
+  // 基线默认页签是模型列表：无参数与 tab=models 都必须落到上游模型列表。
+  assert.equal(legacyConnectionTarget(undefined, undefined), "models");
+  assert.equal(legacyConnectionTarget(null, null), "models");
+  assert.equal(legacyConnectionTarget("", ""), "models");
+  assert.equal(legacyConnectionTarget("models", null), "models");
+  // 只有显式 tab=connection 才进连接设置。
+  assert.equal(legacyConnectionTarget("connection", null), "connection");
+  assert.equal(legacyConnectionTarget("connection", "1"), "connection");
+  // add=1（含 tab=models&add=1）进列表并打开添加流程。
+  assert.equal(legacyConnectionTarget(null, "1"), "add");
+  assert.equal(legacyConnectionTarget("models", "1"), "add");
+  // 重复参数取首个，不因数组形态误判。
+  assert.equal(legacyConnectionTarget(["connection", "models"], null), "connection");
+  assert.equal(legacyConnectionTarget(null, ["1", "0"]), "add");
+  // 未知 tab 仍按基线默认落列表，不静默换成别的编辑面。
+  assert.equal(legacyConnectionTarget("whatever", null), "models");
+
+  // 拼出的路径使用连接 ID，且 add 保留到线路页参数。
+  assert.equal(legacyConnectionHref("c-1", "connection"), "/admin/model-connections/c-1");
+  assert.equal(legacyConnectionHref("c-1", "models"), "/admin/model-connections/c-1/models");
+  assert.equal(legacyConnectionHref("c-1", "add"), "/admin/model-connections/c-1/models?add=1");
+  assert.equal(legacyConnectionHref("a b/c", "models"), "/admin/model-connections/a%20b%2Fc/models");
 });
 
 test("线路页读取 mapping_id 定位，命中高亮并提示，未命中静默不处理", () => {
@@ -544,4 +568,22 @@ test("线路页读取 mapping_id 定位，命中高亮并提示，未命中静�
   assert.match(models, /已从模型详情定位到线路/);
   // 目标不在当前连接时静默，不报错、不假装成功。
   assert.equal(models.includes("setError(`无法定位到线路"), false);
+  // 列表行晚于 effect 挂载（连接与标准模型目录分页加载完才渲染），
+  // 必须按帧重试直到目标行真的在文档里，否则非首屏线路只提示不滚动。
+  assert.match(models, /isConnected/);
+  assert.match(models, /requestAnimationFrame/);
+  assert.match(models, /cancelAnimationFrame/);
+  // 尊重减少动效：不做平滑滚动。
+  assert.match(models, /prefers-reduced-motion/);
+});
+
+test("旧 add=1 落到线路页并打开真实添加流程，关闭后清掉瞬时参数", () => {
+  const models = readFileSync(new URL("../features/suppliers/supplier-models.tsx", import.meta.url), "utf8");
+  assert.match(models, /location\.get\("add"\) === "1"/);
+  // 打开的是真实流程（发现并同步），不是空弹窗。
+  assert.match(models, /setSyncOpen\(true\)/);
+  // 连接就绪后才打开，避免在空数据上弹窗。
+  assert.match(models, /!connection\.data/);
+  // 关闭后清掉 add 参数，刷新不会反复弹窗。
+  assert.match(models, /router\.replace\(\`\$\{PAGE\}\/\$\{encodeURIComponent\(id\)\}\/models/);
 });

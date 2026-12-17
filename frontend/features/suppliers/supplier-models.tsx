@@ -12,7 +12,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, ArrowRight, Download, Loader2, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { ApiError } from "../../app/api";
 import { AdminHeading, AdminLoad, useAdminResource } from "../../app/admin/admin-ui";
@@ -82,6 +82,7 @@ const PAGE = "/admin/model-connections";
 const API = "/site/admin";
 
 export function SupplierModels({ id }: { id: string }) {
+  const router = useRouter();
   // UI 路由与 API 路径刻意分开命名，避免把页面路径当作接口前缀。
   const connection = useAdminResource<SupplierConnection>(`${API}/model-connections/${encodeURIComponent(id)}`);
   const mappings = useAdminResource<SupplierMapping[]>(`${API}/model-mappings`);
@@ -89,6 +90,9 @@ export function SupplierModels({ id }: { id: string }) {
   // 带 `?mapping_id=...` 跳到这里，命中后高亮并滚动定位该行，不自动打开编辑。
   const location = useSearchParams();
   const locateId = location.get("mapping_id");
+  // 旧 `?add=1` 会直接把管理员带进「添加模型」流程；新页对应的真实流程是
+  // 「发现并同步上游模型」（只读上游列表，不调用模型、不产生费用）。
+  const wantsAdd = location.get("add") === "1";
   const [locateNotice, setLocateNotice] = useState("");
   const rowRefs = useRef<Map<string, HTMLDivElement | null>>(new Map());
   // 标准模型可能超过单页 200 条：这里按页追加以覆盖全部可绑定项。
@@ -128,16 +132,34 @@ export function SupplierModels({ id }: { id: string }) {
   );
 
   // 命中定位目标时滚动到该行并给出弱提示；目标不在当前连接或已失效时静默不处理，
-  // 不报错、不假装定位成功。列表加载完成后才定位，避免在空列表上误判；
-  // 切换定位目标时先清空上一次提示，再对新目标重新定位。
+  // 不报错、不假装定位成功。
+  // 列表行要等连接与标准模型目录加载完才挂载，effect 可能先于行存在触发；
+  // 这里按帧重试直到目标行真的在文档里，保证非首屏的线路也能被滚动定位到。
   useEffect(() => {
     if (!locateId) return;
-    const target = own.find((mapping) => mapping.id === locateId);
     setLocateNotice("");
+    const target = own.find((mapping) => mapping.id === locateId);
     if (!target) return;
-    const node = rowRefs.current.get(target.id);
-    if (node) node.scrollIntoView({ block: "center", behavior: "smooth" });
-    setLocateNotice(`已从模型详情定位到线路「${target.name}」`);
+    let cancelled = false;
+    let attempts = 0;
+    let timer = 0;
+    const reveal = () => {
+      if (cancelled) return;
+      const node = rowRefs.current.get(target.id);
+      if (node?.isConnected) {
+        // 尊重减少动效设置：开启后直接跳到目标行，不做平滑滚动。
+        const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+        node.scrollIntoView({ block: "center", behavior: reduced ? "auto" : "smooth" });
+        setLocateNotice(`已从模型详情定位到线路「${target.name}」`);
+        return;
+      }
+      // 行尚未挂载：有限次重试，避免目标确实不存在时无限轮询。
+      // 上限按约 4 秒留量，覆盖标准模型目录分页加载完成、列表行才挂载的真实竞态。
+      attempts += 1;
+      if (attempts < 240) timer = window.requestAnimationFrame(reveal);
+    };
+    timer = window.requestAnimationFrame(reveal);
+    return () => { cancelled = true; window.cancelAnimationFrame(timer); };
   }, [locateId, own]);
 
   const [syncOpen, setSyncOpen] = useState(false);
@@ -147,6 +169,19 @@ export function SupplierModels({ id }: { id: string }) {
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   useAdminChanges(false, busy || syncOpen || editing !== null || removing !== null);
+
+  // 旧 `?add=1` 直接把管理员带进添加流程，这里对应打开「发现并同步上游模型」。
+  // 只在连接就绪后自动打开一次；流程关闭后清掉该瞬时参数，避免刷新时反复弹窗。
+  const [addConsumed, setAddConsumed] = useState(false);
+  useEffect(() => {
+    if (!wantsAdd || addConsumed || !connection.data) return;
+    setAddConsumed(true);
+    setSyncOpen(true);
+  }, [wantsAdd, addConsumed, connection.data]);
+  useEffect(() => {
+    if (!addConsumed || syncOpen || !location.has("add")) return;
+    router.replace(`${PAGE}/${encodeURIComponent(id)}/models${locateId ? `?mapping_id=${encodeURIComponent(locateId)}` : ""}`, { scroll: false });
+  }, [addConsumed, syncOpen, location, id, locateId, router]);
 
   /** 按连接内的映射名去重，避免同步时重复提交同一上游别名。 */
   const existingAliases = useMemo(() => new Set(own.map((mapping) => mapping.model)), [own]);
