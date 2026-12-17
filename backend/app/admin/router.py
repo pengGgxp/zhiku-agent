@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter
 
+from app.billing.admin_usage import router as admin_usage_router
 from app.billing.calculator import router as calculator_router
 from app.billing.model_pricing import router as model_pricing_router
 from app.billing.model_pricing_import import router as model_pricing_import_router
@@ -25,6 +26,7 @@ from app.skills.catalog import router as skills_router
 from app.skills.uploads import admin_router as skill_uploads_router
 
 from .audit_routes import router as audit_router
+from .operations import router as operations_router
 
 router = APIRouter()
 for domain_router in (
@@ -32,6 +34,6 @@ for domain_router in (
     skill_uploads_router, pricing_router, model_pricing_router, calculator_router, site_router,
     search_router, quotas_router, payments_router, skills_router,
     suggestions_router, providers_router, connections_router, mapping_router, supplier_sync_router, image_models_router,
-    cloud_router, thinking_router, unified_models_router,
+    cloud_router, thinking_router, unified_models_router, operations_router, admin_usage_router,
 ):
     router.include_router(domain_router)

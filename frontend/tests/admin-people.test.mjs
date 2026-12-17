@@ -1,0 +1,274 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import test from "node:test";
+
+// app/api.ts 在构建期要求 NEXT_PUBLIC_API_URL；测试只验证参数转换与源码契约，不发真实请求。
+process.env.NEXT_PUBLIC_API_URL ||= "http://127.0.0.1:1";
+
+// 源文件按 Next 约定省略扩展名；这里只为原生 Node 测试补齐解析。
+const hooks = registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.startsWith(".") && !/\.(?:ts|tsx|mjs|js|json)$/.test(specifier)) {
+      return next(`${specifier}.ts`, context);
+    }
+    return next(specifier, context);
+  },
+});
+
+test.after(() => hooks.deregister());
+
+const {
+  buildFeedbackQuery,
+  normalizeFeedbackFilter,
+  readFeedbackFilter,
+} = await import("../features/admin-people/feedback-filters.ts");
+
+const feature = (name) => readFileSync(new URL(`../features/admin-people/${name}`, import.meta.url), "utf8");
+const page = (name) => readFileSync(new URL(`../app/admin/${name}`, import.meta.url), "utf8");
+
+test("反馈默认项与非法值不写入查询参数，避免后端 422", () => {
+  // 默认 all 与空串都被剔除。
+  assert.deepEqual(normalizeFeedbackFilter({ category: "all", status: "all" }), {});
+  assert.deepEqual(normalizeFeedbackFilter({ category: "", status: "" }), {});
+  assert.deepEqual(normalizeFeedbackFilter({ category: null, status: null }), {});
+  // 非法值同样剔除，不冒充有效筛选。
+  assert.deepEqual(normalizeFeedbackFilter({ category: "bogus", status: "unknown" }), {});
+  // 空搜索不写入。
+  assert.deepEqual(normalizeFeedbackFilter({ q: "   " }), {});
+});
+
+test("反馈有效筛选被正确保留", () => {
+  assert.deepEqual(normalizeFeedbackFilter({ q: " 功能 ", category: "feature" }),
+    { q: "功能", category: "feature" });
+  assert.deepEqual(normalizeFeedbackFilter({ status: "pending", page: "2" }),
+    { status: "pending", page: 2 });
+  assert.deepEqual(normalizeFeedbackFilter({ category: "problem", status: "resolved", page: 3 }),
+    { category: "problem", status: "resolved", page: 3 });
+});
+
+test("从旧 URL 读取时剔除 all 并规范化分页", () => {
+  assert.deepEqual(readFeedbackFilter("category=all&status=all"), {});
+  assert.deepEqual(readFeedbackFilter("category=feature&status=all&page=1"),
+    { category: "feature", page: 1 });
+  assert.deepEqual(readFeedbackFilter("q=abc&category=other&status=processing&page=4"),
+    { q: "abc", category: "other", status: "processing", page: 4 });
+  // 旧链接中的非法值与缺页归一。
+  assert.deepEqual(readFeedbackFilter("category=all&page=0"), {});
+});
+
+test("查询串构建只带有效筛选，all 不出现", () => {
+  assert.equal(buildFeedbackQuery(normalizeFeedbackFilter({ category: "all", status: "all" })), "");
+  const query = buildFeedbackQuery({ q: "a", category: "feature", status: "pending", page: 2 });
+  assert.ok(query.includes("q=a"));
+  assert.ok(query.includes("category=feature"));
+  assert.ok(query.includes("status=pending"));
+  assert.ok(query.includes("page=2"));
+  assert.equal(query.includes("all"), false);
+});
+
+test("反馈页用规范化筛选构造请求与导航 URL", () => {
+  const feedback = feature("feedback.tsx");
+  // 请求 URL 由规范化后的筛选构建，不直接透传原始 params。
+  assert.ok(feedback.includes("readFeedbackFilter(params.toString())"));
+  assert.ok(feedback.includes("buildFeedbackQuery(filter)"));
+  // 提交与分页都走规范化，不回传 all。
+  assert.ok(feedback.includes("normalizeFeedbackFilter(next)"));
+  assert.ok(feedback.includes("buildFeedbackQuery({ ...filter, page })"));
+  // 不再直接拼接原始 params 到接口。
+  assert.equal(feedback.includes("/site/admin/suggestions?${new URLSearchParams"), false);
+});
+
+test("用户、反馈、公告、站点设置页面只做装配，业务实现在 features/admin-people", () => {
+  const users = page("users/page.tsx");
+  const userDetail = page("users/[id]/page.tsx");
+  const feedback = page("feedback/page.tsx");
+  const announcements = page("announcements/page.tsx");
+  const settings = page("settings/page.tsx");
+
+  assert.ok(users.includes("AdminUsersListContent"));
+  assert.ok(userDetail.includes("AdminUserDetailContent"));
+  assert.ok(feedback.includes("AdminFeedbackContent"));
+  assert.ok(announcements.includes("AdminAnnouncementsContent"));
+  assert.ok(settings.includes("AdminSiteSettingsContent"));
+
+  // 用户详情在更深一层，使用四层相对路径。
+  assert.ok(userDetail.includes("../../../../features/admin-people/user-detail"));
+
+  // app 层不内联业务实现。
+  for (const [name, source] of [["用户列表", users], ["用户详情", userDetail], ["反馈", feedback], ["公告", announcements], ["站点设置", settings]]) {
+    assert.equal(source.includes("useAdminResource"), false, `${name}页面不应内联数据加载`);
+  }
+});
+
+test("用户详情按任务分区，保留存储、额度与模型授权", () => {
+  const detail = feature("user-detail.tsx");
+  for (const section of ["账号", "账号操作", "存储与下载", "额度与倍率", "模型授权"]) {
+    assert.ok(detail.includes(section), `用户详情应有${section}分区`);
+  }
+  // 复用既有能力，不重复实现。
+  assert.ok(detail.includes("StoragePanel"));
+  assert.ok(detail.includes("UserCredits"));
+});
+
+test("用户详情区分授权线路与标准模型，线路 ID 与标准模型 ID 不混用", () => {
+  const detail = feature("user-detail.tsx");
+  assert.ok(detail.includes("授权线路"));
+  assert.ok(detail.includes("标准模型"));
+  assert.ok(detail.includes("空白名单"));
+  // 提交的 available_models 只包含线路 ID，绝不混入标准模型 ID。
+  assert.match(detail, /可用模型为一条已授权线路|线路 ID 与标准模型 ID 不混用/);
+  assert.ok(detail.includes("available_models: [...grantedLines]"));
+  // 标准模型勾选只更新显示集合，不进入提交载荷。
+  assert.equal(detail.includes("setGrantedLines(nextModels)"), false);
+  // 默认线路选项只来自已授权线路，避免把标准模型 ID 设为默认。
+  assert.ok(detail.includes(".filter((line) => grantedLines.has(line.id))"));
+  assert.ok(detail.includes("value={line.id}"));
+  // 勾选标准模型时只增删其下线路，不直接把模型 ID 加入提交集合。
+  assert.ok(detail.includes("for (const line of relatedLines) {"));
+  assert.ok(detail.includes("if (checked) nextLines.add(line.id)"));
+  assert.ok(detail.includes("else nextLines.delete(line.id)"));
+  assert.ok(detail.includes("setStandardModels(checked"));
+});
+
+test("用户详情统一倍率表达，百分比与小数倍率并存", () => {
+  const detail = feature("user-detail.tsx");
+  // 同时显示 x 与百分比，数字等宽避免跳动。
+  assert.match(detail, /\.toFixed\(2\)\}x/);
+  assert.ok(detail.includes("即 {userData.model_policy.billing_multiplier_percent}%"));
+  // 倍率可编辑：1–10000 整数输入 + 实时 x 提示，保存时转为数字。
+  assert.match(detail, /billing_multiplier_percent: Number\(multiplierPercent\)/);
+  assert.ok(detail.includes("消费倍率（百分比）"));
+  assert.match(detail, /min=\{1\}/);
+  assert.match(detail, /max=\{10000\}/);
+  assert.match(detail, /约 \{multiplierX\.toFixed\(2\)\}x/);
+  // 空白名单与已授权模型有区分文案。
+  assert.ok(detail.includes("空白名单（未授权任何模型）"));
+});
+
+test("无策略（version=0）不误报为显式空白名单", () => {
+  const detail = feature("user-detail.tsx");
+  // 区分「尚未设置策略」与「显式空白名单」两种文案。
+  assert.ok(detail.includes("尚未设置模型策略（当前可使用全部模型）"));
+  assert.ok(detail.includes("空白名单（未授权任何模型）"));
+  // 判定逻辑基于 version>0，而非仅看列表长度。
+  assert.ok(detail.includes("const hasPolicy = (policy?.version ?? 0) > 0;"));
+  assert.ok(detail.includes("const isNoPolicy = !hasPolicy;"));
+});
+
+test("首次保存空白名单需显式确认，不能因改倍率静默封禁", () => {
+  const detail = feature("user-detail.tsx");
+  // 未勾选任何线路且未确认时，保存按钮禁用。
+  assert.ok(detail.includes("const emptyAcknowledged = !willSaveEmpty || acknowledgeEmpty;"));
+  assert.match(detail, /disabled=\{policyBusy \|\| !dirty \|\| !policyValid \|\| !emptyAcknowledged/);
+  // 确认复选框文案明确封禁后果。
+  assert.ok(detail.includes("保存后该账号将无法使用任何模型"));
+  // 保存成功后提示影响，而非伪装成普通更新。
+  assert.ok(detail.includes("该账号当前未授权任何模型，无法选择标准模型"));
+  // 保存前拦截未确认的空白名单写入。
+  assert.ok(detail.includes("if (willSaveEmpty && !acknowledgeEmpty) return;"));
+});
+
+test("用户详情的破坏性操作都有确认弹窗，且提交携带真实载荷", () => {
+  const detail = feature("user-detail.tsx");
+  assert.ok(detail.includes("停用账号"));
+  assert.ok(detail.includes("恢复账号"));
+  assert.ok(detail.includes("撤销所有会话"));
+  assert.ok(detail.includes("重发验证邮件"));
+  // 操作通过确认弹窗执行，而不是直接提交。
+  assert.ok(detail.includes('restoreFocusSelector={`#admin-user-${operation}`}'));
+  // 停用原因可选项与后端一致。
+  assert.ok(detail.includes("support_review"));
+  assert.ok(detail.includes("abuse"));
+  assert.ok(detail.includes("security"));
+  // 操作失败保留错误，不伪装成功。
+  assert.ok(detail.includes("setActionError"));
+});
+
+test("用户策略保存携带读到的版本，未保存状态明确", () => {
+  const detail = feature("user-detail.tsx");
+  assert.match(detail, /version: user\.data\.model_policy\.version/);
+  assert.ok(detail.includes("有未保存的修改"));
+  assert.ok(detail.includes("放弃修改"));
+  // 未保存拦截交给后台壳体，页面不另加确认弹窗。
+  assert.ok(detail.includes("useAdminChanges"));
+  // 只上报状态，页面自身不渲染拦截边界。
+  assert.equal(/<AdminChangesBoundary/.test(detail), false);
+});
+
+test("公告独立路由拥有预览、发布与撤回，正文按普通文本渲染", () => {
+  const announcements = feature("announcements.tsx");
+  assert.ok(announcements.includes("保存并发布"));
+  assert.ok(announcements.includes("撤回发布"));
+  assert.ok(announcements.includes("未发布（仅管理员可见）"));
+  // 预览区说明与用户端一致，且不执行 HTML。
+  assert.ok(announcements.includes("正文按普通文本渲染，不执行 HTML"));
+  assert.ok(announcements.includes("announcement-preview"));
+  // 发布开关决定是否展示。
+  assert.match(announcements, /required=\{form\.published\}/);
+});
+
+test("公告与站点设置共享资源时回传完整对象并携带版本，防并发覆盖", () => {
+  const announcements = feature("announcements.tsx");
+  const settings = feature("site-settings.tsx");
+  const api = feature("api.ts");
+
+  // 两页都回传读取到的完整对象，只改动本页拥有的字段。
+  for (const source of [announcements, settings]) {
+    assert.ok(source.includes("announcement_title:"), "应回传公告标题原值");
+    assert.ok(source.includes("announcement_body:"), "应回传公告正文原值");
+    assert.ok(source.includes("announcement_published:"), "应回传公告发布原值");
+    assert.ok(source.includes("version: config.version"), "应携带读取版本");
+  }
+  // 409 时提示重新加载，不静默覆盖。
+  assert.ok(announcements.includes("站点设置或公告已被更新，重新加载会放弃本页修改"));
+  assert.ok(settings.includes("站点设置或公告已被更新，重新加载会放弃本页修改"));
+  // 写载荷类型不含服务端维护的修订号与时间，避免提交无效字段。
+  assert.ok(api.includes("SiteSettingsWrite"));
+  assert.equal(api.includes("announcement_revision: number;\n  version"), false);
+});
+
+test("站点设置页不再编辑公告，只维护赠送与联系方式", () => {
+  const settings = feature("site-settings.tsx");
+  assert.ok(settings.includes("注册赠送"));
+  assert.ok(settings.includes("管理员联系方式"));
+  // 公告编辑已拆分，本页不再出现公告表单字段。
+  assert.equal(settings.includes("公告标题"), false);
+  assert.equal(settings.includes("公告正文"), false);
+  assert.equal(settings.includes("发布到工作台"), false);
+});
+
+test("反馈列表筛选写入 URL，详情保存携带版本并保留草稿", () => {
+  const feedback = feature("feedback.tsx");
+  assert.ok(feedback.includes("/site/admin/suggestions"));
+  // 搜索、类型、状态筛选都写入查询串，刷新可恢复。
+  assert.ok(feedback.includes("buildFeedbackQuery(normalizeFeedbackFilter(next))"));
+  assert.ok(feedback.includes('name="category"'));
+  assert.ok(feedback.includes('name="status"'));
+  // 详情保存携带版本，409 时给出重新加载入口。
+  assert.match(feedback, /saveFeedback\(id, \{/);
+  assert.ok(feedback.includes("version: value.version"));
+  assert.ok(feedback.includes("放弃修改并重新加载"));
+  // 未保存关闭有确认。
+  assert.ok(feedback.includes("放弃尚未保存的状态修改"));
+  // 展示站点管理员联系方式。
+  assert.ok(feedback.includes("/site/contact"));
+});
+
+test("列表搜索复用 SearchInput 受控用法，不使用 defaultValue", () => {
+  for (const [name, source] of [
+    ["用户列表", feature("users-list.tsx")],
+    ["反馈", feature("feedback.tsx")],
+  ]) {
+    assert.ok(source.includes("SearchInput"), `${name}应复用 SearchInput`);
+    // 只检查 SearchInput 自身的 JSX，select 的 defaultValue 是正确用法。
+    const searchBlock = source.slice(source.indexOf("<SearchInput"), source.indexOf("/>", source.indexOf("<SearchInput")));
+    assert.equal(searchBlock.includes("defaultValue"), false, `${name}的 SearchInput 不应使用 defaultValue`);
+    assert.match(source, /value=\{search\}/);
+    assert.match(source, /onChange=\{\(event\) => setSearch\(event\.target\.value\)\}/);
+    // SearchInput 自带 label，外层不得再用 <label> 嵌套包裹，避免窄屏下输入宽度塌缩为 0。
+    const wrap = source.slice(source.lastIndexOf("<SearchInput") - 120, source.indexOf("<SearchInput"));
+    assert.match(wrap, /<div className="admin-people-field"/, `${name}外层应使用字段容器，不能嵌套 label`);
+    assert.equal(/<label>[\s\S]*?<SearchInput/.test(source), false, `${name}不得用 label 包裹 SearchInput`);
+  }
+});

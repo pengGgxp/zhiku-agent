@@ -1,0 +1,442 @@
+/* 用户与运营后台页面样式（task-100）。
+   用户详情按任务分区、公告独立路由、站点设置与反馈；只使用设计系统既有 Token，
+   不新增颜色、间距或圆角体系。控件高度沿用 --form-control-height，窄屏 44px。 */
+
+/* ---------- 用户列表 ---------- */
+
+.admin-people-table {
+  min-width: 760px;
+}
+.admin-people-table td:first-child,
+.admin-people-table th:first-child {
+  min-width: 190px;
+}
+.admin-people-table .admin-user-primary {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.admin-people-table .admin-user-primary strong {
+  overflow-wrap: anywhere;
+}
+.admin-people-table .admin-user-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+/* 筛选字段容器：与 .admin-filters label 同构，但使用普通容器而非 label，
+   避免嵌套包裹 SearchInput 自身的 label 造成窄屏下输入宽度塌缩为 0。 */
+.admin-people-field {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  min-width: 0;
+}
+.admin-people-field:first-child {
+  flex: 1 1 200px;
+}
+.admin-people-field > span {
+  font-weight: 500;
+  color: var(--ink);
+}
+/* 全局 `.admin-filters label:first-child` 的后代规则会命中 SearchInput 内部的
+   搜索图标 label，使其在窄屏撑开、把输入挤成 0。这里在字段内限定图标不参与伸缩，
+   输入保持可伸展。不改动公共组件或全局规则。 */
+.admin-people-field label[for] {
+  flex: none;
+  width: auto;
+}
+.admin-people-field [data-search-input] {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.admin-user-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--surface-muted);
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.admin-user-badge.admin-user-admin {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+/* ---------- 用户详情 ---------- */
+
+.admin-user-detail-section {
+  padding: 28px 0;
+  border-bottom: 1px solid var(--line);
+}
+.admin-user-detail-section h2 {
+  font-size: 16px;
+  margin: 0 0 20px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.admin-user-detail-section h2 .admin-user-section-note {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+/* 账号操作区：危险操作用语义危险色并保持明确动词。 */
+.admin-user-actions .danger-button,
+.admin-user-actions .secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.danger-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: var(--form-control-height);
+  padding: 0 16px;
+  border: 1px solid var(--danger);
+  border-radius: var(--form-radius);
+  background: var(--surface);
+  color: var(--danger);
+  font: inherit;
+  font-size: var(--form-font-size);
+  cursor: pointer;
+}
+.danger-button:hover:not(:disabled) {
+  background: var(--surface-muted);
+}
+.danger-button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.danger-button:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
+@media (max-width: 760px) {
+  .admin-user-actions .danger-button,
+  .admin-user-actions .secondary,
+  .admin-user-actions .primary {
+    min-height: var(--form-touch-height);
+  }
+}
+
+/* 倍率表达：百分比与小数倍率并存，数字等宽避免跳动。 */
+.admin-multiplier-summary {
+  display: grid;
+  gap: 16px;
+  margin: 0;
+}
+.admin-multiplier-summary > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.admin-multiplier-summary dt {
+  color: var(--muted);
+  margin: 0;
+}
+.admin-multiplier-summary dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* 模型策略编辑器：授权线路 / 标准模型 / 空白名单三个分区。 */
+.admin-policy-editor {
+  display: grid;
+  gap: 28px;
+}
+.admin-policy-fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  display: grid;
+  gap: 14px;
+}
+.admin-policy-fieldset:disabled {
+  opacity: .6;
+}
+.admin-policy-legend {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  padding: 0;
+}
+.admin-policy-hint {
+  color: var(--muted);
+  font-size: var(--form-label-size);
+  margin: 0;
+  line-height: 1.6;
+}
+.admin-policy-count {
+  color: var(--muted);
+  font-size: var(--form-label-size);
+}
+
+/* 复选候选：授权线路与标准模型共用。 */
+.admin-model-candidates {
+  display: grid;
+  gap: 8px;
+}
+.admin-model-candidate {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: var(--form-control-height);
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--form-radius);
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+  font-size: var(--form-font-size);
+  overflow-wrap: anywhere;
+}
+.admin-model-candidate:hover {
+  background: var(--surface-muted);
+}
+.admin-model-candidate input {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  margin-top: 3px;
+  accent-color: var(--brand);
+}
+.admin-model-candidate:focus-within {
+  border-color: var(--brand-border);
+  box-shadow: 0 0 0 3px var(--focus-ring-soft);
+}
+.admin-model-candidate small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: var(--form-label-size);
+}
+@media (max-width: 760px) {
+  .admin-model-candidate {
+    min-height: var(--form-touch-height);
+  }
+}
+
+/* 空白名单：与普通授权区分的明确表达。 */
+.admin-whitelist-state {
+  display: grid;
+  gap: 12px;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--form-radius);
+  background: var(--surface-muted);
+}
+.admin-whitelist-state p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.admin-whitelist-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+/* 策略保存条：未保存状态明确，不伪装成已保存。 */
+.admin-policy-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.admin-policy-footer > span {
+  color: var(--muted);
+  font-size: var(--form-label-size);
+}
+.admin-policy-footer .admin-actions {
+  gap: 8px;
+}
+
+/* ---------- 公告 ---------- */
+
+.announcement-board {
+  display: grid;
+  gap: 24px;
+}
+.announcement-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.announcement-field {
+  display: grid;
+  gap: 8px;
+}
+.announcement-field > label,
+.announcement-field .announcement-label {
+  font-size: var(--form-label-size);
+  font-weight: 500;
+  color: var(--ink);
+}
+.announcement-body-textarea {
+  width: 100%;
+  min-height: 180px;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: var(--form-radius);
+  background: var(--surface);
+  color: var(--ink);
+  padding: 10px 12px;
+  font: inherit;
+  line-height: 1.7;
+}
+.announcement-body-textarea:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+@media (max-width: 760px) {
+  .announcement-body-textarea {
+    min-height: 140px;
+  }
+}
+
+/* 预览区：与正式用户看到的公告条同构，保持文本渲染不执行 HTML。 */
+.announcement-preview {
+  border: 1px solid var(--line);
+  border-radius: var(--form-radius);
+  background: var(--surface);
+  overflow: hidden;
+}
+.announcement-preview-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  background: var(--brand-soft);
+  border-bottom: 1px solid var(--brand-border);
+  color: var(--ink);
+}
+.announcement-preview-banner strong {
+  color: var(--brand);
+  font-weight: 600;
+}
+.announcement-preview-body {
+  padding: 16px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+  color: var(--ink);
+}
+.announcement-preview-empty {
+  padding: 16px;
+  color: var(--muted);
+}
+.announcement-preview-label {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: var(--form-label-size);
+}
+
+/* 公告操作条。 */
+.announcement-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+.announcement-actions .danger-button {
+  margin-left: auto;
+}
+
+/* 发布/撤回确认弹窗内容。 */
+.announcement-confirm {
+  display: grid;
+  gap: 16px;
+  padding-top: 12px;
+}
+.announcement-confirm p {
+  margin: 0;
+  line-height: 1.6;
+  color: var(--ink);
+}
+
+/* ---------- 站点设置 ---------- */
+
+.site-settings-board {
+  display: grid;
+  gap: 28px;
+}
+.site-settings-section h2 {
+  font-size: 16px;
+  margin: 0 0 20px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.site-settings-field {
+  display: grid;
+  gap: 8px;
+}
+.site-settings-field > label,
+.site-settings-field .site-settings-label {
+  font-size: var(--form-label-size);
+  font-weight: 500;
+  color: var(--ink);
+}
+.site-settings-note {
+  color: var(--muted);
+  font-size: var(--form-label-size);
+  line-height: 1.6;
+  margin: 0;
+}
+.site-settings-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.site-settings-footer > span {
+  color: var(--muted);
+  font-size: var(--form-label-size);
+}
+
+/* ---------- 反馈 ---------- */
+
+.feedback-contact-note {
+  display: grid;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+  margin-top: 20px;
+}
+.feedback-contact-note h3 {
+  margin: 0;
+  font-size: var(--form-font-size);
+  font-weight: 500;
+}
+.feedback-contact-note p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: var(--form-label-size);
+}

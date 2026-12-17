@@ -9,13 +9,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 from sqlalchemy import func, select, text
 
+from app.billing.admin_usage import read_usage_events
 from app.billing.amounts import decimal_string, parse_decimal
 from app.billing.catalog_prices import CHAT, price_for
 from app.billing.model_pricing import ModelMultiplier, get_model
+from app.billing.model_readiness import (ReadinessFilter, describe_lines, load_model_readiness,
+                                        pricing_comparison, read_readiness_detail)
 from app.billing.pricing import settings_locked
 from app.identity.site_auth import site_admin
 from app.infra.db import get_db
-from app.models import CatalogModel, ModelConnection, ModelUsageRequest, SearchModelSettings, SiteModelProvider, UsageEvent
+from app.models import CatalogModel, ModelConnection, SearchModelSettings, SiteModelProvider
 from app.operations.site_audit import record
 
 router = APIRouter(prefix="/site/admin/unified-models", tags=["site-admin"])
@@ -176,6 +179,7 @@ def check_capabilities(capabilities, *price_tables):
 @router.get("")
 def list_models(q: str = Query("", max_length=120), capability: Capability | None = None,
                 limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+                readiness: ReadinessFilter | None = None,
                 db=Depends(get_db), actor=Depends(site_admin)):
     stmt = select(CatalogModel).order_by(CatalogModel.name, CatalogModel.id)
     if q.strip():
@@ -188,9 +192,19 @@ def list_models(q: str = Query("", max_length=120), capability: Capability | Non
         else:
             entries = func.json_each(CatalogModel.capabilities).table_valued("value", joins_implicitly=True)
             stmt = stmt.where(select(entries.c.value).where(entries.c.value == capability).exists())
-    total = db.scalar(select(func.count()).select_from(stmt.order_by(None).subquery()))
-    return {"items": [read_model(row) for row in db.scalars(stmt.limit(limit).offset(offset))],
-            "total": total, "limit": limit, "offset": offset}
+    if readiness is None:
+        total = db.scalar(select(func.count()).select_from(stmt.order_by(None).subquery()))
+        page = db.scalars(stmt.limit(limit).offset(offset)).all()
+        states = load_model_readiness(db, page)
+    else:
+        # 凭据解密与能力配置只能在应用层判断，先批量判定再分页保证 total 真实。
+        models = db.scalars(stmt).all()
+        states = load_model_readiness(db, models)
+        statuses = {"partial", "blocked"} if readiness == "attention" else {readiness}
+        matching = [row for row in models if states[row.id]["status"] in statuses]
+        total, page = len(matching), matching[offset:offset + limit]
+    return {"items": [{**read_model(row), "readiness": states[row.id]} for row in page],
+             "total": total, "limit": limit, "offset": offset}
 
 
 @router.post("", status_code=201)
@@ -276,7 +290,8 @@ def update_search_defaults(payload: SearchDefaults, db=Depends(get_db), actor=De
 
 @router.get("/{identifier}")
 def load_model(identifier: UUID, db=Depends(get_db), actor=Depends(site_admin)):
-    return read_model(get_model(db, identifier))
+    row = get_model(db, identifier)
+    return {**read_model(row), **read_readiness_detail(db, row)}
 
 
 @router.put("/{identifier}")
@@ -324,19 +339,19 @@ def preview_state(row, mappings, payload, connection_versions):
             "preview_token": token}
 
 
-def preview_connections(db, mappings):
-    identifiers = {mapping.connection_id for mapping in mappings}
-    return dict(db.execute(select(ModelConnection.id, ModelConnection.version).where(
-        ModelConnection.id.in_(identifiers))).tuples().all()) if identifiers else {}
-
-
 @router.post("/{identifier}/price-preview")
 def preview(identifier: UUID, payload: PriceDraft, db=Depends(get_db), actor=Depends(site_admin)):
     row = get_model(db, identifier)
     if row.version != payload.version:
         raise HTTPException(409, "模型价格已更新，请重新加载")
     mappings = matching_mappings(db, row)
-    return preview_state(row, mappings, payload, preview_connections(db, mappings))
+    connection_ids = {mapping.connection_id for mapping in mappings}
+    connections = {conn.id: conn for conn in db.scalars(select(ModelConnection).where(
+        ModelConnection.id.in_(connection_ids)))} if connection_ids else {}
+    result = preview_state(row, mappings, payload, {identifier: conn.version for identifier, conn in connections.items()})
+    lines = describe_lines(row, [(mapping, connections.get(mapping.connection_id)) for mapping in mappings])
+    return {**result, "pricing_comparison": pricing_comparison(
+        row, lines, proposed_prices=payload.prices.stored(), proposed_multiplier=payload.sales_multiplier)}
 
 
 @router.post("/{identifier}/price-apply")
@@ -344,9 +359,14 @@ def apply_prices(identifier: UUID, payload: PriceDraft, db=Depends(get_db), acto
     settings_locked(db)
     row = get_model(db, identifier, version=payload.version)
     mappings = matching_mappings(db, row, lock=True)
-    result = preview_state(row, mappings, payload, preview_connections(db, mappings))
+    connection_ids = {mapping.connection_id for mapping in mappings}
+    connection_versions = dict(db.execute(select(ModelConnection.id, ModelConnection.version).where(
+        ModelConnection.id.in_(connection_ids))).tuples().all()) if connection_ids else {}
+    result = preview_state(row, mappings, payload, connection_versions)
     if result["requires_confirmation"] and (not payload.confirm_price_conflicts or payload.preview_token != result["preview_token"]):
         raise HTTPException(409, "存在旧售价，请重新预览并明确确认后再应用")
+    if payload.preview_token is not None and payload.preview_token != result["preview_token"]:
+        raise HTTPException(409, "价格预览已失效，请重新预览后应用")
     proposed = payload.prices.stored()
     after = wire_prices(proposed)
     for mapping in mappings:
@@ -379,17 +399,4 @@ def apply_prices(identifier: UUID, payload: PriceDraft, db=Depends(get_db), acto
 def read_usage(identifier: UUID, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
                db=Depends(get_db), actor=Depends(site_admin)):
     get_model(db, identifier)
-    stmt = select(UsageEvent).where(UsageEvent.policy_snapshot["model_id"].as_string() == str(identifier))
-    total = db.scalar(select(func.count()).select_from(stmt.subquery()))
-    items = []
-    for event in db.scalars(stmt.order_by(UsageEvent.created_at.desc(), UsageEvent.id.desc()).limit(limit).offset(offset)):
-        frozen = event.policy_snapshot
-        debt_id = event.metadata_json.get("settlement_id")
-        debt = db.get(ModelUsageRequest, UUID(debt_id) if debt_id else event.request_id) if event.request_id else None
-        items.append({"id": str(event.id), "request_id": str(event.request_id) if event.request_id else None,
-                      "capability": event.capability, "units": event.units, "unit": frozen.get("unit"),
-                      "credits": decimal_string(event.credits), "cost_credits": frozen.get("cost_credits"),
-                      "gross_margin_credits": frozen.get("gross_margin_credits"), "mapping_id": frozen.get("mapping_id"),
-                      "settlement_status": "pending" if debt and debt.status == "pending" else "settled",
-                      "created_at": event.created_at.isoformat()})
-    return {"items": items, "total": total, "limit": limit, "offset": offset}
+    return read_usage_events(db, model_id=identifier, limit=limit, offset=offset)

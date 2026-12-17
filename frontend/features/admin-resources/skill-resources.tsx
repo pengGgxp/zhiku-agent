@@ -1,16 +1,36 @@
+/** Skill 补充资料文件预览与移除（随技能编辑使用）。
+ *
+ * 展示 Skill 包内文件清单，支持预览文本 / 图片 / 归档，以及移除文件（需调整引用它的指令）。
+ * 复用后台既有反馈样式与无障碍要求（docs/admin-experience.md 第 8 节）。
+ */
+
 "use client";
 import { useMemo, useState } from "react";
 import { Archive, FileCode2, FileText, FileWarning, Image as ImageIcon, Trash2 } from "lucide-react";
-import type { PackageReview, SkillFile } from "./page";
+import type { PackageReview, SkillFile } from "./resources-types";
 
+/** 控制字符区间，用于判断文本是否可预览。 */
+const CONTROL_CHARS = new RegExp("[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f]");
+
+/** 尝试把 base64 文件解码为 UTF-8 文本；含控制字符时返回 null（不可预览）。 */
 function decode(file: SkillFile): string | null {
   try {
     const bytes = Uint8Array.from(atob(file.content), char => char.charCodeAt(0));
     const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    return /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text) ? null : text;
+    return CONTROL_CHARS.test(text) ? null : text;
   } catch { return null; }
 }
 
+/** 补充资料文件区。
+ *
+ * Args:
+ *   files: Skill 包内文件列表。
+ *   review: 包审查结果，提供每个文件的形态与提示。
+ *   path: 当前选中的文件路径。
+ *   onSelect: 选中文件。
+ *   onRemove: 移除文件；为空表示只读。
+ *   personal: 是否为个人 Skill（影响无法预览时的文案）。
+ */
 export function SkillResources({ files, review, path, onSelect, onRemove, personal = false }: {
   files: SkillFile[]; review?: PackageReview; path: string; onSelect: (path: string) => void; onRemove?: (path: string) => void; personal?: boolean;
 }) {

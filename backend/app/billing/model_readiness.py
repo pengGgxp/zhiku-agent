@@ -1,0 +1,247 @@
+"""为管理端批量读取模型就绪状态、线路和同单位的价格试算。"""
+
+from collections import defaultdict
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from typing import Literal
+from uuid import UUID
+
+from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import contains_eager
+
+from app.billing.amounts import amount, decimal_string, effective_multiplier, exact_charge
+from app.billing.catalog_prices import CHAT, margin_fields, price_for, rate
+from app.model_catalog.capabilities import ImageConfig
+from app.model_catalog.providers import _decrypt_api_key, mcp_client, validate_base_url
+from app.model_catalog.shared_providers import configured_capabilities
+from app.model_catalog.thinking import select_thinking
+from app.models import ModelConnection, SiteModelProvider
+
+ReadinessFilter = Literal["ready", "partial", "blocked", "attention"]
+IMAGE_OPERATIONS = {"image_generation": "generate", "image_edit": "edit"}
+REASON_ORDER = ("not_published", "pricing_unconfigured", "service_not_ready", "connection_disabled",
+                "line_disabled", "capability_unconfigured")
+RATE_ERRORS = (InvalidOperation, TypeError, ValueError, KeyError)
+
+
+@dataclass(frozen=True)
+class Line:
+    mapping: SiteModelProvider
+    connection: ModelConnection
+    reasons: dict[str, str | None]
+    image_specs: dict[str, set[str]]
+
+    def identity(self):
+        return {"mapping_id": str(self.mapping.id), "connection_id": str(self.connection.id),
+                "connection_name": self.connection.name, "name": self.mapping.name}
+
+    def read(self):
+        return {**self.identity(), "upstream_model": self.mapping.model, "priority": self.mapping.priority,
+                "enabled": self.mapping.enabled, "published": self.mapping.published,
+                "connection_enabled": self.connection.enabled,
+                "capabilities": [{"capability": cap, **_state(reason)} for cap, reason in self.reasons.items()]}
+
+
+def _state(reason):
+    return {"status": "ready" if reason is None else "blocked", "reason": reason}
+
+
+def _quote(price, factor=Decimal(1), *, spec_key=None):
+    try:
+        value = rate(price, factor, spec_key=spec_key)
+    except RATE_ERRORS:
+        return None
+    if value is None or value["credits_per_unit"] is None:
+        return None
+    return {key: value[key] for key in ("unit", "unit_size", "credits_per_unit")}
+
+
+def _sale(model, mapping, key, spec_key=None):
+    legacy = price_for(mapping.legacy_prices, key)
+    current = price_for(model.prices, key)
+    return (_quote(legacy or current, Decimal(1) if legacy else model.sales_multiplier, spec_key=spec_key),
+            "legacy_mapping_sale" if legacy else "catalog_model" if current else None)
+
+
+def _connected(connection, credentials):
+    # 只保留可用性布尔值。同一个供应商在同一批读取中仅尝试解密一次。
+    if connection.id not in credentials:
+        try:
+            key = (connection.encrypted_api_key and validate_base_url(connection.base_url)
+                   and _decrypt_api_key(connection.encrypted_api_key))
+            credentials[connection.id] = isinstance(key, str) and bool(key.strip())
+        except (HTTPException, mcp_client.MCPError, AttributeError, TypeError, ValueError):
+            credentials[connection.id] = False
+    return credentials[connection.id]
+
+
+def describe_lines(model, pairs, *, credentials=None):
+    """计算现役线路对各个声明能力的配置就绪状态，不发起上游请求。"""
+    credentials = {} if credentials is None else credentials
+    result = []
+    for mapping, connection in sorted(pairs, key=lambda pair: (-pair[0].priority, str(pair[0].id))):
+        if connection is None:
+            continue
+        supported = set(mapping.capabilities or model.capabilities)
+        caps = [cap for cap in model.capabilities if cap in supported]
+        configured = configured_capabilities(mapping, connection)
+        try:
+            select_thinking(mapping.thinking_config, mapping.thinking_version)
+        except (HTTPException, ValueError, TypeError):
+            configured.clear()
+
+        image_defaults, image_specs = {}, {}
+        if configured.intersection(IMAGE_OPERATIONS):
+            try:
+                image = ImageConfig.model_validate(mapping.image_config)
+            except ValueError:
+                configured.difference_update(IMAGE_OPERATIONS)
+            else:
+                for cap, op in IMAGE_OPERATIONS.items():
+                    if cap in configured:
+                        default = ":".join(image.default_for(op))
+                        image_defaults[cap] = default
+                        image_specs[cap] = {f"{spec.size}:{spec.quality}" for spec in image.specs
+                                            if spec.operation == op} or {default}
+
+        reasons = {}
+        for cap in caps:
+            if cap not in configured:
+                reason = "capability_unconfigured"
+            elif not mapping.enabled:
+                reason = "line_disabled"
+            elif not connection.enabled:
+                reason = "connection_disabled"
+            elif not mapping.model.strip() or not _connected(connection, credentials):
+                reason = "service_not_ready"
+            elif not all(_sale(model, mapping, key, image_defaults.get(cap))[0]
+                         for key in (CHAT if cap == "chat" else (cap,))):
+                reason = "pricing_unconfigured"
+            elif not mapping.published:
+                reason = "not_published"
+            else:
+                reason = None
+            reasons[cap] = reason
+        result.append(Line(mapping, connection, reasons, image_specs))
+    return result
+
+
+def _summarize(model, lines):
+    capabilities = []
+    for cap in model.capabilities:
+        current = [line.reasons.get(cap, "capability_unconfigured") for line in lines]
+        ready = current.count(None)
+        reason = None if ready else next((key for key in REASON_ORDER if key in current), "no_line")
+        capabilities.append({"capability": cap, **_state(reason), "ready_line_count": ready})
+    ready_caps = sum(cap["status"] == "ready" for cap in capabilities)
+    return {"status": ("ready" if ready_caps == len(capabilities) else "partial") if ready_caps else "blocked",
+            "line_count": len(lines), "ready_line_count": sum(None in line.reasons.values() for line in lines),
+            "capabilities": capabilities}
+
+
+def load_readiness_lines(db, models):
+    """从当前工作会话按批读取现役映射、标准模型关系及供应商。"""
+    models = list(models)
+    grouped = defaultdict(list)
+    for start in range(0, len(models), 500):
+        ids = [model.id for model in models[start:start + 500]]
+        stmt = (select(SiteModelProvider, ModelConnection).join(ModelConnection).join(SiteModelProvider.catalog_model)
+                .options(contains_eager(SiteModelProvider.catalog_model))
+                .where(SiteModelProvider.model_id.in_(ids), SiteModelProvider.deleted_at.is_(None),
+                       ModelConnection.deleted_at.is_(None)))
+        for mapping, connection in db.execute(stmt):
+            grouped[mapping.model_id].append((mapping, connection))
+    credentials = {}
+    return {model.id: describe_lines(model, grouped[model.id], credentials=credentials) for model in models}
+
+
+def load_model_readiness(db, models) -> dict[UUID, dict]:
+    """返回标准模型就绪摘要，供列表及跨域只读概览复用。"""
+    models = list(models)
+    lines = load_readiness_lines(db, models)
+    return {model.id: _summarize(model, lines[model.id]) for model in models}
+
+
+def read_readiness_detail(db, model):
+    lines = load_readiness_lines(db, [model])[model.id]
+    return {"readiness": _summarize(model, lines), "lines": [line.read() for line in lines],
+            "pricing_comparison": pricing_comparison(model, lines)}
+
+
+def _cost_basis(model, line, key):
+    legacy = price_for(line.mapping.legacy_cost_prices, key)
+    independent = price_for(model.cost_prices, key)
+    base = price_for(model.prices, key)
+    factor = effective_multiplier(line.connection.default_multiplier, line.mapping.multiplier_override)
+    factor_source = "connection_default" if line.mapping.multiplier_override is None else "mapping_override"
+    if legacy:
+        return legacy, "legacy_mapping_cost", Decimal(1), "legacy_mapping_cost"
+    if independent:
+        return independent, "catalog_cost", factor, factor_source
+    return base, "catalog_sale_base" if base else None, factor, factor_source
+
+
+def _margin(sale, cost, *, unsupported=False):
+    if unsupported:
+        return "spec_unsupported", None, None
+    if sale is None:
+        return "sale_missing", None, None
+    if cost is None:
+        return "cost_missing", None, None
+    units = sale["unit_size"]
+    comparable = margin_fields({**sale, "cost_unit": cost["unit"], "cost_unit_size": cost["unit_size"],
+                                "cost_credits_per_unit": cost["credits_per_unit"]},
+                               units, amount(exact_charge(units, sale)))
+    if comparable["cost_credits"] is None:
+        return "unit_mismatch", None, None
+    return "comparable", comparable["cost_credits"], comparable["gross_margin_credits"]
+
+
+def _specs(*prices):
+    return {spec["key"]: spec.get("label") or None for price in prices if price and price.get("unit") == "spec"
+            for spec in price.get("specs", [])}
+
+
+def pricing_comparison(model, lines, *, proposed_prices=None, proposed_multiplier=None):
+    """把拟售与每条线路的当前成本对齐；绝不据此冻结或扣费。"""
+    proposed = model.prices if proposed_prices is None else proposed_prices
+    factor = model.sales_multiplier if proposed_multiplier is None else proposed_multiplier
+    items = []
+    for cap in model.capabilities:
+        relevant = [line for line in lines if cap in line.reasons]
+        for key in CHAT if cap == "chat" else (cap,):
+            draft = price_for(proposed, key)
+            costs = [_cost_basis(model, line, key) for line in relevant]
+            specs = _specs(*(price_for(line.mapping.legacy_prices, key) for line in relevant),
+                           *(price for price, *_ in costs), price_for(model.prices, key), draft)
+            # 若任一来源按规格计价，也列出线路支持但没有配置相应价格的规格。
+            if specs:
+                for line in relevant:
+                    for spec in sorted(line.image_specs.get(cap, ())):
+                        specs.setdefault(spec, None)
+            rows = specs.items() if specs else [(None, None)]
+            for spec_key, label in rows:
+                sale = _quote(draft, factor, spec_key=spec_key)
+                comparisons = []
+                for line, (current_base, source, cost_factor, factor_source) in zip(relevant, costs):
+                    unsupported = spec_key is not None and spec_key not in line.image_specs.get(cap, ())
+                    current_sale, sale_source = _sale(model, line.mapping, key, spec_key)
+                    cost = _quote(current_base, cost_factor, spec_key=spec_key)
+                    comparison, normalized_cost, margin = _margin(sale, cost, unsupported=unsupported)
+                    after = (_quote(draft, cost_factor, spec_key=spec_key)
+                             if proposed_prices is not None and source in (None, "catalog_sale_base") else cost)
+                    cost_changes = after != cost
+                    comparisons.append({**line.identity(), **_state(line.reasons[cap]),
+                        "current_sale": current_sale, "current_sale_source": sale_source,
+                        "cost": cost, "cost_source": source,
+                        "cost_multiplier": decimal_string(cost_factor) if source else None,
+                        "cost_multiplier_source": factor_source if source else None,
+                        "comparison_status": comparison, "cost_for_sale_unit": normalized_cost,
+                        "gross_margin_credits": margin, "cost_changes_on_apply": cost_changes,
+                        "after_cost": after if cost_changes else None,
+                        "after_gross_margin_credits": _margin(sale, after, unsupported=unsupported)[2]
+                        if cost_changes else None})
+                items.append({"capability": cap, "dimension": CHAT.get(key), "spec_key": spec_key,
+                              "spec_label": label, "sale": sale, "lines": comparisons})
+    return items
