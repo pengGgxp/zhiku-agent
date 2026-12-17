@@ -1,8 +1,9 @@
 import { ApiError, request } from "../../app/api";
 import type {
-  CatalogModel, ConnectionTestResult, ConnectionWrite, MappingTestInput, MappingTestResult, MappingWrite, ModelConnection,
-  ModelList, ModelListQuery, ModelMapping, ModelPriceApply, ModelPriceDraft, ModelUsage, ModelWrite, Page,
-  PricePreview, PublicModelList, SearchModelDefaults, SupplierSyncApply, SupplierSyncApplyResult, SupplierSyncPreview,
+  CatalogModel, ConnectionTestResult, ConnectionWrite, ImageModelDefaults, MappingTestInput, MappingTestResult,
+  MappingWrite, ModelConnection, ModelList, ModelListQuery, ModelMapping, ModelPriceApply, ModelPriceDraft,
+  ModelUsage, ModelWrite, Page, PricePreview, PublicModelList, SearchModelDefaults, SupplierSyncApply,
+  SupplierSyncApplyResult, SupplierSyncPreview,
 } from "./types";
 
 export type * from "./types";
@@ -36,6 +37,7 @@ export function listModels(query: ModelListQuery = {}, signal?: AbortSignal) {
   const params = new URLSearchParams();
   if (query.q?.trim()) params.set("q", query.q.trim());
   if (query.capability) params.set("capability", query.capability);
+  if (query.readiness) params.set("readiness", query.readiness);
   if (query.limit !== undefined) params.set("limit", String(query.limit));
   if (query.offset !== undefined) params.set("offset", String(query.offset));
   return request<ModelList>(params.size ? `${models}?${params}` : models, { signal });
@@ -48,6 +50,19 @@ export const getSearchModelDefaults = (signal?: AbortSignal) =>
 /** 保存两个独立默认项；明确传 null 解除，携带读到的版本以防覆盖并发修改。 */
 export const updateSearchModelDefaults = (body: SearchModelDefaults) =>
   write<SearchModelDefaults>(`${models}/search-defaults`, "PUT", body);
+
+const imageModels = "/site/admin/image-models";
+
+/** 读取站点图片默认标准模型（图片生成与编辑各一项）。 */
+export const getImageModelDefaults = (signal?: AbortSignal) =>
+  request<ImageModelDefaults>(imageModels, { signal });
+/**
+ * 保存图片默认标准模型。
+ *
+ * 写入是整体覆盖：显式传 null 表示不开放，携带读到的版本以拒绝覆盖并发修改。
+ */
+export const updateImageModelDefaults = (body: ImageModelDefaults) =>
+  write<ImageModelDefaults>(imageModels, "PUT", body);
 export const createModel = (body: ModelWrite) => write<CatalogModel>(models, "POST", body);
 export const updateModel = (id: string, body: ModelWrite & { version: number }) =>
   write<CatalogModel>(pathFor(models, id), "PUT", body);
@@ -86,6 +101,15 @@ export const updateMapping = (id: string, body: MappingWrite & { version: number
   write<ModelMapping>(pathFor(mappings, id), "PUT", body);
 export const deleteMapping = (id: string, version: number) =>
   write<void>(pathFor(mappings, id), "DELETE", { version });
+
+/**
+ * 将某条线路设为站点问答默认线路。
+ *
+ * 后端要求该线路启用、连接就绪且价格完整；写入后该线路成为无账户策略时的问答默认。
+ * 只影响站点级默认，用户单独授权与用户默认仍归用户详情。
+ */
+export const setDefaultMapping = (id: string, version: number) =>
+  write<ModelMapping>(`${pathFor(mappings, id)}/default`, "POST", { version });
 /** 此探测可能产生上游费用；由界面在取得管理员明确确认后调用。 */
 export const testMapping = (id: string, body: MappingTestInput) =>
   write<MappingTestResult>(`${pathFor(mappings, id)}/test`, "POST", body);

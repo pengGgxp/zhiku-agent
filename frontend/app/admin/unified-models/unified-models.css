@@ -334,6 +334,129 @@
   min-height: 36px;
 }
 
+/* —— 售价与成本对照 ——
+   桌面按行对照售价/成本/毛利；窄屏纵向堆叠，让售价与成本在同一行内
+   逐项对照，不靠横向滚动，也不把多个能力堆成难以扫读的单列。 */
+.unified-comparison {
+  display: grid;
+  gap: var(--form-gap);
+  border-top: 1px solid var(--line);
+}
+
+.unified-comparison-group {
+  display: grid;
+  gap: 0;
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+
+.unified-comparison-group-head {
+  display: grid;
+  grid-template-columns: minmax(160px, 1.4fr) minmax(140px, 1fr);
+  gap: 12px var(--form-gap);
+  align-items: baseline;
+  padding: 12px 0;
+  background: var(--surface-muted);
+}
+
+.unified-comparison-dim {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.unified-comparison-dim strong {
+  font-size: var(--form-font-size);
+}
+
+.unified-comparison-dim small {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.unified-comparison-sale {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.unified-comparison-sale small {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.unified-comparison-line {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.2fr) repeat(4, minmax(96px, 1fr));
+  gap: 12px var(--form-gap);
+  align-items: start;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+
+.unified-comparison-line:last-child {
+  border-bottom: 0;
+}
+
+.unified-comparison-line-name {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.unified-comparison-line-name strong {
+  font-size: var(--form-font-size);
+  overflow-wrap: anywhere;
+}
+
+.unified-comparison-line-name small {
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.unified-comparison-cell {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.unified-comparison-cell strong {
+  font-size: var(--form-font-size);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.unified-comparison-cell small {
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.unified-comparison-after strong {
+  color: var(--muted);
+}
+
+.unified-muted {
+  color: var(--muted);
+}
+
+.unified-unhealthy {
+  color: var(--danger);
+}
+
+.unified-comparison-empty {
+  padding: 8px 0;
+}
+
+.unified-comparison-note {
+  color: var(--muted);
+  font-size: var(--form-label-size);
+  line-height: 1.7;
+  margin: var(--form-gap) 0 0;
+}
+
 /* 毛利率展示 */
 .unified-margin {
   display: grid;
@@ -530,6 +653,16 @@
   }
 }
 
+/* —— 公开模型导入区 —— */
+.unified-import {
+  margin-top: var(--form-section-gap);
+  max-width: none;
+}
+
+.unified-import > :not(.unified-section-heading) {
+  margin-top: var(--form-gap);
+}
+
 @media (max-width: 700px) {
   .unified-catalog-row,
   .unified-price-row {
@@ -562,5 +695,48 @@
 
   .unified-spec-remove {
     justify-self: start;
+  }
+}
+
+/* —— 售价与成本对照的响应式 ——
+   桌面按行对照；窄屏重排为紧凑网格再纵向堆叠，售价与成本始终可逐项
+   对照，不靠横向滚动，也不把多个维度挤成难扫读的单列。 */
+@media (max-width: 1100px) {
+  .unified-comparison-line {
+    grid-template-columns: minmax(120px, 1fr) repeat(2, minmax(80px, 1fr));
+  }
+
+  .unified-comparison-after {
+    grid-column: 2 / -1;
+  }
+}
+
+@media (max-width: 860px) {
+  .unified-comparison-group-head {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .unified-comparison-line {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .unified-comparison-line-name {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 640px) {
+  .unified-comparison-line {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px var(--form-gap);
+  }
+
+  .unified-comparison-cell {
+    padding-left: 10px;
+    border-left: 3px solid var(--line);
+  }
+
+  .unified-comparison-cell .unified-cell-label {
+    display: block;
   }
 }
