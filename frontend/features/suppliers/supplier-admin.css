@@ -333,6 +333,39 @@
   min-width: 0;
 }
 
+/* 从模型详情反向定位时高亮当前线路行：除颜色外，还靠可见焦点环表达，不只依赖颜色。 */
+.supplier-mapping-row[data-highlight="true"] {
+  box-shadow: inset 0 0 0 2px var(--focus-ring);
+  border-radius: var(--radius, 6px);
+}
+
+.supplier-mapping-row:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius, 6px);
+}
+
+/* 问答默认线路表的操作列要放「设为默认」按钮与「当前默认」文字，
+   沿用线路页 44px 图标列会让文案竖排折行，这里只在桌面给操作列留出稳定宽度；
+   860px 以下仍走上面的按列重排。 */
+@media (min-width: 861px) {
+  .supplier-default-lines .supplier-mapping-row,
+  .supplier-default-lines .supplier-mapping-head {
+    grid-template-columns: minmax(180px, 1.5fr) minmax(120px, 1fr) minmax(80px, .6fr)
+      minmax(140px, 1fr) minmax(120px, auto);
+  }
+
+  .supplier-default-lines .supplier-mapping-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+  }
+}
+
+.supplier-default-lines .supplier-mapping-actions .secondary {
+  white-space: nowrap;
+}
+
 .supplier-mapping-head {
   color: var(--muted);
   font-size: var(--form-label-size);

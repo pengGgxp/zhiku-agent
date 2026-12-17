@@ -12,6 +12,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { ArrowLeft, ArrowRight, Download, Loader2, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { ApiError } from "../../app/api";
 import { AdminHeading, AdminLoad, useAdminResource } from "../../app/admin/admin-ui";
@@ -84,6 +85,12 @@ export function SupplierModels({ id }: { id: string }) {
   // UI 路由与 API 路径刻意分开命名，避免把页面路径当作接口前缀。
   const connection = useAdminResource<SupplierConnection>(`${API}/model-connections/${encodeURIComponent(id)}`);
   const mappings = useAdminResource<SupplierMapping[]>(`${API}/model-mappings`);
+  // 从模型详情反向定位：模型详情的供应线路区点击某条线路时，
+  // 带 `?mapping_id=...` 跳到这里，命中后高亮并滚动定位该行，不自动打开编辑。
+  const location = useSearchParams();
+  const locateId = location.get("mapping_id");
+  const [locateNotice, setLocateNotice] = useState("");
+  const rowRefs = useRef<Map<string, HTMLDivElement | null>>(new Map());
   // 标准模型可能超过单页 200 条：这里按页追加以覆盖全部可绑定项。
   const [catalog, setCatalog] = useState<CatalogModel[]>([]);
   const [catalogDone, setCatalogDone] = useState(false);
@@ -120,6 +127,19 @@ export function SupplierModels({ id }: { id: string }) {
     [mappings.data, id],
   );
 
+  // 命中定位目标时滚动到该行并给出弱提示；目标不在当前连接或已失效时静默不处理，
+  // 不报错、不假装定位成功。列表加载完成后才定位，避免在空列表上误判；
+  // 切换定位目标时先清空上一次提示，再对新目标重新定位。
+  useEffect(() => {
+    if (!locateId) return;
+    const target = own.find((mapping) => mapping.id === locateId);
+    setLocateNotice("");
+    if (!target) return;
+    const node = rowRefs.current.get(target.id);
+    if (node) node.scrollIntoView({ block: "center", behavior: "smooth" });
+    setLocateNotice(`已从模型详情定位到线路「${target.name}」`);
+  }, [locateId, own]);
+
   const [syncOpen, setSyncOpen] = useState(false);
   const [editing, setEditing] = useState<SupplierMapping | "new" | null>(null);
   const [removing, setRemoving] = useState<SupplierMapping | null>(null);
@@ -147,6 +167,7 @@ export function SupplierModels({ id }: { id: string }) {
     </AdminHeading>
 
     {notice && <p className="billing-notice" role="status">{notice}</p>}
+    {locateNotice && <p className="billing-notice" role="status">{locateNotice}</p>}
     {error && <div className="admin-error" role="alert"><span>{error}</span></div>}
 
     <p className="supplier-description">
@@ -188,6 +209,8 @@ export function SupplierModels({ id }: { id: string }) {
                 <span role="columnheader" className="sr-only">操作</span>
               </div>
               {own.map((mapping) => <MappingRow key={mapping.id} mapping={mapping} disabled={busy}
+                rowRef={(node) => { rowRefs.current.set(mapping.id, node); }}
+                highlight={locateId === mapping.id}
                 edit={() => { setEditing(mapping); setError(""); }}
                 remove={() => setRemoving(mapping)} />)}
             </div>}
@@ -384,11 +407,14 @@ function RemovalDialog({ mapping, close, done, stale }: {
 }
 
 /** 单个映射行。 */
-function MappingRow({ mapping, disabled, edit, remove }: {
+function MappingRow({ mapping, disabled, edit, remove, rowRef, highlight }: {
   mapping: SupplierMapping; disabled: boolean; edit: () => void; remove: () => void;
+  rowRef?: (node: HTMLDivElement | null) => void; highlight?: boolean;
 }) {
   const capabilities = mapping.effective_capabilities ?? [];
-  return <div className="supplier-mapping-row" role="row">
+  return <div className="supplier-mapping-row" role="row"
+    ref={rowRef} data-highlight={highlight ? "true" : undefined}
+    aria-label={`${mapping.name}，${mapping.model}，标准模型 ${mapping.model_name}`}>
     <div className="supplier-mapping-name" role="cell">
       <strong>{mapping.name}</strong>
       <code>{mapping.model}</code>

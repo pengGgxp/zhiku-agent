@@ -45,6 +45,7 @@ const {
 } = await import("../features/suppliers/supplier-removal.ts");
 const {
   candidateActionLabel,
+  chatDefaultCandidates,
   conflictLabel,
   costMultiplierText,
   mappingAvailabilityLabel,
@@ -486,4 +487,61 @@ test("移除冲突一律要求重新预览而不是沿用旧结果", () => {
   assert.equal(shouldRepreview(409), true);
   assert.equal(shouldRepreview(500), false);
   assert.equal(shouldRepreview(204), false);
+});
+
+test("问答默认候选只纳入对话线路并按优先级降序稳定排序", () => {
+  const lines = [
+    { name: "乙线路", priority: 50, effective_capabilities: ["chat"] },
+    { name: "甲线路", priority: 200, effective_capabilities: ["chat", "embedding"] },
+    { name: "仅向量", priority: 999, effective_capabilities: ["embedding"] },
+    { name: "丙线路", priority: 50, effective_capabilities: null },
+    { name: "丁线路", priority: 120, effective_capabilities: [] },
+  ];
+  const candidates = chatDefaultCandidates(lines);
+  // 只保留声明对话能力的线路：仅向量、能力为 null/空的都不进入候选。
+  assert.deepEqual(candidates.map((item) => item.name), ["甲线路", "乙线路"]);
+  // 同优先级按名称排序，保证稳定顺序。
+  assert.equal(chatDefaultCandidates([
+    { name: "zz", priority: 10, effective_capabilities: ["chat"] },
+    { name: "aa", priority: 10, effective_capabilities: ["chat"] },
+  ]).map((item) => item.name).join(","), "aa,zz");
+});
+
+test("默认模型页与供应商页文案不把站点默认说成用户个人默认", () => {
+  const board = readFileSync(new URL("../features/suppliers/default-models-board.tsx", import.meta.url), "utf8");
+  // 站点默认只影响无单独设置的账号，不承诺覆盖用户个人默认。
+  assert.match(board, /站点级默认/);
+  assert.doesNotMatch(board, /用户的默认会被覆盖|个人默认会被覆盖/);
+  // 图片默认模型统一入口，供应商页只保留指向入口的链接，不重复维护。
+  const catalog = readFileSync(new URL("../features/suppliers/supplier-catalog.tsx", import.meta.url), "utf8");
+  assert.equal(catalog.includes("<ImageModelSettings"), false);
+  assert.ok(catalog.includes("默认模型"));
+});
+
+test("旧模型入口迁移桥按映射语义定位，不混淆连接与映射 ID", () => {
+  const detail = readFileSync(new URL("../app/admin/models/[id]/page.tsx", import.meta.url), "utf8");
+  const list = readFileSync(new URL("../app/admin/models/page.tsx", import.meta.url), "utf8");
+  const newPage = readFileSync(new URL("../app/admin/models/new/page.tsx", import.meta.url), "utf8");
+  const connection = readFileSync(new URL("../app/admin/models/connections/[id]/page.tsx", import.meta.url), "utf8");
+  // 列表与新建直接跳到供应商入口。
+  assert.ok(list.includes("redirect(\"/admin/model-connections\")"));
+  assert.ok(newPage.includes("redirect(\"/admin/model-connections/new\")"));
+  // 连接详情按连接 ID 跳到供应商连接设置。
+  assert.ok(connection.includes("redirect(`/admin/model-connections/${encodeURIComponent(id)}`)"));
+  // 映射详情先读映射再定位，价格深链进标准模型定价，其余进线路页且带 mapping_id。
+  assert.ok(detail.includes("/site/admin/model-mappings/"));
+  assert.ok(detail.includes("/admin/model-connections/${encodeURIComponent(detail.connection_id)}/models?mapping_id="));
+  assert.ok(detail.includes("/admin/unified-models/${encodeURIComponent(detail.model_id)}/pricing"));
+});
+
+test("线路页读取 mapping_id 定位，命中高亮并提示，未命中静默不处理", () => {
+  const models = readFileSync(new URL("../features/suppliers/supplier-models.tsx", import.meta.url), "utf8");
+  // 读取 mapping_id 定位参数。
+  assert.match(models, /useSearchParams/);
+  assert.match(models, /mapping_id/);
+  // 命中后高亮并给弱提示，不自动打开编辑。
+  assert.match(models, /data-highlight/);
+  assert.match(models, /已从模型详情定位到线路/);
+  // 目标不在当前连接时静默，不报错、不假装成功。
+  assert.equal(models.includes("setError(`无法定位到线路"), false);
 });

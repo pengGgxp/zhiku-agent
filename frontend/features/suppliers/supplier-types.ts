@@ -157,3 +157,22 @@ export const capabilityLabels: Record<string, string> = {
 export function capabilityLabel(value: string) {
   return capabilityLabels[value] ?? value;
 }
+
+/**
+ * 选出可作为站点问答默认的候选线路。
+ *
+ * 只纳入声明了对话能力的线路，按优先级降序、名称排序，保证站点默认候选的稳定顺序。
+ *
+ * Args:
+ *   mappings: 供应商侧全部映射。
+ *
+ * Returns:
+ *   按优先级降序排列、具备对话能力的映射数组。
+ */
+export function chatDefaultCandidates<T extends { effective_capabilities?: string[] | null; priority: number; name: string }>(
+  mappings: T[],
+): T[] {
+  return mappings
+    .filter((item) => (item.effective_capabilities ?? []).includes("chat"))
+    .sort((a, b) => b.priority - a.priority || a.name.localeCompare(b.name, "zh-CN"));
+}
