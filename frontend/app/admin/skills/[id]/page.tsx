@@ -1,4 +1,5 @@
-import { SkillEditor } from "../skill-editor";
+import { SkillEditorBoard } from "../../../../features/admin-resources/skill-editor-board";
+
 export default async function SkillDetailPage({ params }: { params: Promise<{ id: string }> }) {
-  return <SkillEditor id={(await params).id} />;
+  return <SkillEditorBoard id={(await params).id} />;
 }

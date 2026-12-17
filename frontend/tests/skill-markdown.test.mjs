@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { splitSkillMarkdown, updateSkillMarkdown } from "../app/admin/skills/skill-markdown.ts";
+import { splitSkillMarkdown, updateSkillMarkdown } from "../features/admin-resources/skill-markdown.ts";
 
 test("元数据与指令正文分开编辑，保留原始前言分隔符和 CRLF", () => {
   const source = "\uFEFF---\r\nname: old\r\ndescription: old description\r\n---\r\n\r\n正文\r\n";

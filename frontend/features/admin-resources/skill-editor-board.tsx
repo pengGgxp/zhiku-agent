@@ -1,21 +1,31 @@
+/** 技能编辑（新建 / 详情，`/admin/skills/new`、`/admin/skills/{id}`）内容组件。
+ *
+ * 管理员编辑 Skill 名称、描述、指令正文与补充资料，导入 Skill 包、检查文件、保存草稿、
+ * 上架 / 下架、删除。未保存的草稿不显示为已保存，保存或删除失败保留草稿，版本冲突提示
+ * 重新加载，删除需确认（docs/admin-experience.md 第 5、7 节）。业务实现集中在此，页面只做装配。
+ */
+
 "use client";
-import Link from "next/link";
+
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import ReactMarkdown from "react-markdown";
 import { ArrowLeft, Check, Loader2, Save, Trash2, Upload, X } from "lucide-react";
-import * as Tabs from "../../../components/ui/tabs";
-import { ApiError, request } from "../../api";
-import { AdminHeading, AdminLoad, json, useAdminResource } from "../admin-ui";
-import { useAdminChanges } from "../admin-changes";
-import type { PackageReview, Skill } from "./page";
-import { SkillResources } from "./skill-resources";
-import { skillUploadError } from "../../extensions/skill-upload";
-import { uploadSkillPackage, type SkillPackagePreview } from "../../extensions/skill-package-upload";
-import { SkillPackagePicker } from "../../extensions/skill-package-picker";
+import * as Tabs from "../../components/ui/tabs";
+import { ApiError, request } from "../../app/api";
+import { AdminHeading, AdminLoad, json } from "../../app/admin/admin-ui";
+import { useAdminChanges } from "../../app/admin/admin-changes";
+import { skillUploadError } from "../../app/extensions/skill-upload";
+import { uploadSkillPackage, type SkillPackagePreview } from "../../app/extensions/skill-package-upload";
+import { SkillPackagePicker } from "../../app/extensions/skill-package-picker";
 import { splitSkillMarkdown, updateSkillMarkdown } from "./skill-markdown";
-import "../../billing.css";
-import "../platform-content.css";
+import { SkillResources } from "./skill-resources";
+import { createSkill, deleteSkill, fetchSkill, reviewSkillPackage, saveSkill } from "./resources-api";
+import { emptyFeedback, errorFeedback, isDirty, type Feedback } from "./resources-form-state";
+import type { PackageReview, Skill, SkillFile } from "./resources-types";
+import "../../app/billing.css";
+import "../../app/admin/platform-content.css";
 
 type Draft = Pick<Skill, "name" | "description" | "markdown" | "enabled" | "published" | "auto_install_on_signup" | "files">;
 const empty: Draft = { name: "", description: "", markdown: "", enabled: false, published: false, auto_install_on_signup: false, files: [] };
@@ -23,16 +33,15 @@ const draftOf = ({ name, description, markdown, enabled, published, auto_install
   ({ name, description, markdown, enabled, published, auto_install_on_signup, files: files ?? [] });
 const checkedPackage = (draft: Draft, result: PackageReview) => ({ markdown: draft.markdown, files: draft.files, result });
 
-export function SkillEditor({ id }: { id?: string }) {
-  const resource = useAdminResource<Skill>(id ? `/site/admin/skills/${id}` : null);
+/** 技能编辑内容区；页面装配由 app/admin/skills 下的 new/[id] 负责。 */
+export function SkillEditorBoard({ id }: { id?: string }) {
+  const resource = useSkill(id);
   const router = useRouter();
   const [form, setForm] = useState<Draft>(empty);
   const [saved, setSaved] = useState<Draft>(empty);
   const [version, setVersion] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
-  const [conflict, setConflict] = useState(false);
+  const [feedback, setFeedback] = useState<Feedback>(emptyFeedback());
   const [deleting, setDeleting] = useState(false);
   const [replacing, setReplacing] = useState(false);
   const [tab, setTab] = useState("edit");
@@ -50,37 +59,46 @@ export function SkillEditor({ id }: { id?: string }) {
   const dirty = form.name !== saved.name || form.description !== saved.description ||
     form.markdown !== saved.markdown || form.auto_install_on_signup !== saved.auto_install_on_signup || form.files !== saved.files;
   useAdminChanges(dirty, busy);
-  function accept(value: Skill) { const draft = draftOf(value); setForm(draft); setSaved(draft); setVersion(value.version);
-    if (value.review) setChecked(checkedPackage(draft, value.review)); }
+  const { error, reload } = resource;
+
+  function accept(value: Skill) {
+    const draft = draftOf(value);
+    setForm(draft); setSaved(draft); setVersion(value.version);
+    if (value.review) setChecked(checkedPackage(draft, value.review));
+  }
   useEffect(() => { if (resource.data) accept(resource.data); }, [resource.data]);
+
   async function save(publish?: boolean) {
-    setBusy(true); setError(""); setNotice("");
+    setBusy(true); setFeedback(emptyFeedback());
     try {
       const body = { ...(publish === false ? saved : form), published: id ? publish ?? saved.published : false, ...(id ? { version } : {}) };
-      const value = await request<Skill>(id ? `/site/admin/skills/${id}` : "/site/admin/skills", json(body, id ? "PUT" : "POST"));
-      accept(value); setNotice(publish === true ? "已上架" : publish === false ? "已下架，工作区中的副本不受影响" : "已保存"); setConflict(false);
+      const value = await (id ? saveSkill(id, body, version) : createSkill(body));
+      accept(value);
+      setFeedback({ notice: publish === true ? "已上架" : publish === false ? "已下架，工作区中的副本不受影响" : "已保存", error: "", conflict: false });
       if (!id) router.replace(`/admin/skills/${value.id}`);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "保存失败，请重试");
-      setConflict(reason instanceof ApiError && reason.status === 409 && !(reason.detail && typeof reason.detail === "object" &&
-        "code" in reason.detail && reason.detail.code === "market_name_conflict"));
+      const isConflict = reason instanceof ApiError && reason.status === 409 && !(reason.detail && typeof reason.detail === "object" &&
+        "code" in reason.detail && reason.detail.code === "market_name_conflict");
+      setFeedback({ notice: "", error: reason instanceof Error ? reason.message : "保存失败，请重试", conflict: isConflict });
     } finally { setBusy(false); }
   }
+
+  const { notice } = feedback;
   return <>
     <Link className="admin-back" href="/admin/skills"><ArrowLeft size={16} />Skill 管理</Link>
     <AdminHeading title={id ? saved.name || "编辑 Skill" : "新建 Skill"}>
       <input ref={input} type="file" accept=".md,.zip" hidden onChange={async event => {
         const file = event.target.files?.[0]; event.target.value = ""; if (!file) return;
-        const error = skillUploadError([file]);
-        if (error) { setError(error); return; }
-        setBusy(true); setError(""); setNotice("");
+        const uploadError = skillUploadError([file]);
+        if (uploadError) { setFeedback({ notice: "", error: uploadError, conflict: false }); return; }
+        setBusy(true); setFeedback(emptyFeedback());
         try {
           const result = await uploadSkillPackage(file, "site");
           setPackages(result.items); setUploadId(result.uploadId);
           setAutoInstallPackages([]);
           setSelectedPackages(result.items.map(item => item.id)); setActivePackage(result.items[0]?.id ?? 0);
-          setNotice(`识别到 ${result.items.length} 个 Skill，请检查正文并确认导入`);
-        } catch (reason) { setError(reason instanceof Error ? reason.message : "导入失败，请重试"); }
+          setFeedback({ notice: `识别到 ${result.items.length} 个 Skill，请检查正文并确认导入`, error: "", conflict: false });
+        } catch (reason) { setFeedback(errorFeedback(reason, "导入失败，请重试")); }
         finally { setBusy(false); }
       }} />
       <button className="secondary" disabled={busy || resource.loading} onClick={() => {
@@ -89,7 +107,7 @@ export function SkillEditor({ id }: { id?: string }) {
       }}><Upload size={16} />导入 Skill 包</button>
     </AdminHeading>
     <AdminLoad loading={resource.loading} error={resource.error} retry={resource.reload}>
-      {error && <p className="admin-error" role="alert">{error}</p>}
+      {feedback.error && <p className="admin-error" role="alert">{feedback.error}</p>}
       {notice && <p className="billing-notice" role="status">{notice}</p>}
       {!!packages.length && <section className="skill-package-review" aria-label="识别到的 Skill">
         <header><strong>识别到 {packages.length} 个 Skill</strong><span>检查每个 Skill 的名称、描述和完整正文</span></header>
@@ -118,25 +136,25 @@ export function SkillEditor({ id }: { id?: string }) {
           setPackages([]); setUploadId(""); setSelectedPackages([]); setAutoInstallPackages([]);
         }}><X size={15} />取消</button>
           <button type="button" className="primary" disabled={busy || !selectedPackages.length} onClick={async () => {
-            setBusy(true); setError("");
+            setBusy(true); setFeedback(emptyFeedback());
             try {
               const result = await request<{ items: { id: string; name: string }[] }>(
                 `/site/admin/skills/uploads/${uploadId}/import`,
                 json({ items: selectedPackages, auto_install_items: autoInstallPackages }),
               );
-              setNotice(`已导入 ${result.items.length} 个未上架 Skill`);
+              setFeedback({ notice: `已导入 ${result.items.length} 个未上架 Skill`, error: "", conflict: false });
               router.replace("/admin/skills");
-            } catch (reason) { setError(reason instanceof Error ? reason.message : "导入失败，请重试"); }
+            } catch (reason) { setFeedback(errorFeedback(reason, "导入失败，请重试")); }
             finally { setBusy(false); }
-           }}><Check size={15} />导入所选 {selectedPackages.length} 个 Skill 为草稿</button>
+          }}><Check size={15} />导入所选 {selectedPackages.length} 个 Skill 为草稿</button>
         </footer>
       </section>}
       {replacing && <div className="admin-inline-confirm" role="alert"><span>导入会新建独立 Skill，当前草稿不会被修改。</span>
         <button className="secondary" disabled={busy} onClick={() => setReplacing(false)}>继续编辑</button>
         <button className="secondary" disabled={busy} onClick={() => { setReplacing(false); input.current?.click(); }}>选择 Skill 包</button>
       </div>}
-      {conflict && <div className="admin-inline-confirm"><span>重新加载会放弃当前修改。</span><button className="secondary" onClick={() => {
-        setConflict(false); setError(""); setDeleting(false); void resource.reload();
+      {feedback.conflict && <div className="admin-inline-confirm"><span>重新加载会放弃当前修改。</span><button className="secondary" onClick={() => {
+        setFeedback(emptyFeedback()); setDeleting(false); void reload();
       }}>放弃修改并重新加载</button></div>}
       {(!id || version > 0) && <form className="provider-form model-detail-form skill-editor" onSubmit={event => { event.preventDefault(); void save(); }}>
         <fieldset className="provider-form-fields" disabled={busy}>
@@ -177,36 +195,58 @@ export function SkillEditor({ id }: { id?: string }) {
           </Tabs.Root>
           <div className="skill-package-check">
             <button className="secondary" type="button" disabled={busy || !form.markdown.trim()} onClick={async () => {
-              setBusy(true); setError("");
-              try { const result = await request<PackageReview>("/site/admin/skills/review", json({ markdown: form.markdown, files: form.files })); setChecked(checkedPackage(form, result)); }
-              catch (reason) { setError(reason instanceof Error ? reason.message : "检查失败，请重试"); }
+              setBusy(true); setFeedback(emptyFeedback());
+              try { const result = await reviewSkillPackage(form.markdown, form.files); setChecked(checkedPackage(form, result)); }
+              catch (reason) { setFeedback(errorFeedback(reason, "检查失败，请重试")); }
               finally { setBusy(false); }
             }}>检查文件</button>
             {packageReview && (packageReview.can_enable ? <span role="status">文件检查通过，上架前请确认指令内容。</span>
               : <div role="alert"><strong>以下问题需处理后才能上架</strong><ul>{packageReview.issues.map(issue => <li key={issue}>{issue}</li>)}</ul></div>)}
           </div>
           <div className="pricing-footer"><span>{dirty ? "有未保存的修改" : ""}</span><div className="managed-actions">
-            <button className={!id || saved.published ? "primary" : "secondary"} type="submit" disabled={busy || conflict || (!!id && !dirty)}>{busy ? <Loader2 size={16} className="spin" /> : <Save size={16} />}{saved.published ? "保存" : "保存草稿"}</button>
-            {id && !saved.published && <button className="primary" type="submit" disabled={busy || conflict} onClick={event => {
+            <button className={!id || saved.published ? "primary" : "secondary"} type="submit" disabled={busy || feedback.conflict || (!!id && !dirty)}>{busy ? <Loader2 size={16} className="spin" /> : <Save size={16} />}{saved.published ? "保存" : "保存草稿"}</button>
+            {id && !saved.published && <button className="primary" type="submit" disabled={busy || feedback.conflict} onClick={event => {
               event.preventDefault();
               if (event.currentTarget.form?.reportValidity()) void save(true);
             }}>{dirty ? "保存并上架" : "上架"}</button>}
-            {id && saved.published && <button className="secondary" type="button" disabled={busy || conflict || dirty}
+            {id && saved.published && <button className="secondary" type="button" disabled={busy || feedback.conflict || dirty}
               onClick={() => void save(false)}>下架</button>}
           </div></div>
         </fieldset>
       </form>}
-      {id && !conflict && <div className="managed-delete">
+      {id && !feedback.conflict && <div className="managed-delete">
         {deleting ? <div className="admin-inline-confirm"><span>删除此 Skill？{saved.published ? "它将同时下架，已安装的工作区副本不受影响。" : ""}{dirty ? "当前修改将一并放弃。" : ""}</span>
           <button className="secondary" disabled={busy} onClick={() => setDeleting(false)}>取消</button>
           <button className="danger" disabled={busy} onClick={async () => {
-            setBusy(true); setError("");
-            try { await request(`/site/admin/skills/${id}`, json({ version }, "DELETE")); setSaved(form); router.replace("/admin/skills"); }
-            catch (reason) { setError(reason instanceof Error ? reason.message : "删除失败"); setConflict(reason instanceof ApiError && reason.status === 409); }
+            setBusy(true); setFeedback(emptyFeedback());
+            try { await deleteSkill(id, version); setSaved(form); router.replace("/admin/skills"); }
+            catch (reason) { setFeedback({ notice: "", error: reason instanceof Error ? reason.message : "删除失败", conflict: reason instanceof ApiError && reason.status === 409 }); }
             finally { setBusy(false); }
           }}>确认删除</button></div>
           : <button className="danger" disabled={busy} onClick={() => setDeleting(true)}><Trash2 size={16} />删除 Skill</button>}
       </div>}
     </AdminLoad>
   </>;
+}
+
+/** 挂载单个 Skill 的读取；未提供 id 时不发起请求（新建页先编辑草稿）。 */
+function useSkill(id?: string) {
+  const [state, setState] = useState<{ data: Skill | null; error: string; loading: boolean }>({
+    data: null, error: "", loading: id ? true : false,
+  });
+  const [reloadKey, setReloadKey] = useState(0);
+  useEffect(() => {
+    if (!id) { setState({ data: null, error: "", loading: false }); return; }
+    let alive = true;
+    setState((prev) => ({ ...prev, loading: true, error: "" }));
+    fetchSkill(id)
+      .then((result) => { if (alive) setState({ data: result, error: "", loading: false }); })
+      .catch((caught: unknown) => {
+        if (!alive) return;
+        setState({ data: null, error: caught instanceof Error ? caught.message : "加载失败", loading: false });
+      });
+    return () => { alive = false; };
+  }, [id, reloadKey]);
+  const reload = () => setReloadKey((key) => key + 1);
+  return { data: state.data, error: state.error, loading: state.loading, reload };
 }
