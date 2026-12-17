@@ -14,7 +14,7 @@
 // preview_token 写入。独立成本是与售价分开的写入，分步回执，不伪装成一次原子成功。
 
 import { useEffect, useMemo, useState } from "react";
-import { Check, CircleAlert, Loader2, Plus, Save, Trash2 } from "lucide-react";
+import { Calculator, Check, CircleAlert, Loader2, Plus, Save, Trash2 } from "lucide-react";
 import {
   applyModelPrices,
   getModel,
@@ -29,6 +29,8 @@ import {
   type PriceUnit,
 } from "../../../../lib/unified-models";
 import { ComparisonView } from "../../../../features/admin-pricing/pricing-comparison";
+import { ChatCostCalculator } from "../../../../features/admin-pricing/chat-cost-calculator";
+import { calculableSegment } from "../../../../features/admin-pricing/cost-calculator-mapping";
 import { AdminLoad } from "../../admin-ui";
 import { useAdminChanges } from "../../admin-changes";
 import {
@@ -45,9 +47,12 @@ import {
   unitLabel,
   validMultiplier,
   type ChatPrices,
+  type ChatSegmentKey,
   type ModelCapability,
 } from "../../../../features/models/unified-types";
 import "../unified-models.css";
+// 复用既有按成本计算弹窗与触发按钮样式，不另发明一套。
+import "../../../billing.css";
 
 type Draft = {
   prices: ModelPrices;
@@ -73,6 +78,8 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
   const [conflict, setConflict] = useState(false);
   /** 本次预览所对应的草稿快照；草稿再变动即作废。 */
   const [previewedDraft, setPreviewedDraft] = useState("");
+  /** 正在按成本计算的对话计价段；只回填草稿，不直接保存。 */
+  const [calculating, setCalculating] = useState<ChatSegmentKey | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -152,6 +159,20 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
     setPreview(null);
     setConfirmed(false);
     setPreviewedDraft("");
+  }
+
+  /**
+   * 按成本计算的结果只回填对应对话段的草稿，不直接保存。
+   *
+   * 换算可能同时调整计价用量，两者一起写入同一段；随后必须重新预览并确认才会写入服务端。
+   *
+   * Args:
+   *   segment: 目标对话计价段。
+   *   value: 换算得到的单位量与基准积分。
+   */
+  function applyCalculated(segment: ChatSegmentKey, value: { unit_size: number; credits_per_unit: string }) {
+    patchChat(segment, { unit_size: value.unit_size, credits_per_unit: value.credits_per_unit });
+    setCalculating(null);
   }
 
   function patchCostNonChat(capability: Exclude<ModelCapability, "chat">, patch: Partial<ModelPrice>) {
@@ -299,6 +320,8 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
               <p>{capabilityHints.chat}</p>
               {chatSegments.map((segment) => <PriceRow key={segment.key} label={segment.label}
                 price={draft.prices.chat?.[segment.key]} busy={Boolean(busy)} units={capabilityUnits.chat}
+                calculate={calculableSegment(draft.prices.chat?.[segment.key])
+                  ? { segment: segment.key, onClick: () => setCalculating(segment.key) } : undefined}
                 patch={(patch) => patchChat(segment.key, patch)} />)}
             </section>}
             {model.capabilities.filter((capability) => capability !== "chat").map((capability) =>
@@ -475,6 +498,11 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
         </section>}
         {!ready && <p className="unified-noscript">
           价格未配齐前该模型不会开放给用户；这里可补齐各能力基准价。</p>}
+        {calculating && <ChatCostCalculator segment={calculating} version={model.version}
+          price={draft.prices.chat?.[calculating]} busy={Boolean(busy)}
+          restoreFocusSelector={`#cost-calculate-${calculating}`}
+          onApply={(value) => applyCalculated(calculating, value)}
+          onClose={() => setCalculating(null)} />}
       </div>}
     </AdminLoad>
   </>;
@@ -494,12 +522,14 @@ function ensureRows(prices: ModelPrices, capability: ModelCapability) {
 }
 
 /** 单个价格项编辑行。 */
-function PriceRow({ label, price, busy, units, hint, patch }: {
+function PriceRow({ label, price, busy, units, hint, calculate, patch }: {
   label: string;
   price: ModelPrice | undefined;
   busy: boolean;
   units: readonly PriceUnit[];
   hint?: string;
+  /** 对话段提供按成本计算入口；缺省表示该段不可换算。 */
+  calculate?: { segment: string; onClick: () => void };
   patch: (patch: Partial<ModelPrice>) => void;
 }) {
   const current: ModelPrice = price ?? { ...defaultPriceUnit("chat"), credits_per_unit: null };
@@ -508,6 +538,8 @@ function PriceRow({ label, price, busy, units, hint, patch }: {
     <div className="unified-price-name">
       <strong>{label}</strong>
       {hint && <small>{hint}</small>}
+      {calculate && <button type="button" id={`cost-calculate-${calculate.segment}`} className="policy-calculate"
+        disabled={busy} onClick={calculate.onClick} aria-label={`按成本计算${label}`}><Calculator size={14} />按成本计算</button>}
     </div>
     <label className="unified-field">计价单位
       <select value={current.unit} disabled={busy}

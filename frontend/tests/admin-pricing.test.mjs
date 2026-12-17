@@ -16,6 +16,49 @@ const hooks = registerHooks({ resolve(specifier, context, next) {
   return next(specifier, context);
 } });
 
+test("按成本计算只回填对话三段草稿，不直接保存", async () => {
+  const {
+    CHAT_CALCULATOR_CAPABILITY,
+    calculableSegment,
+    decimalText,
+    validCalculatedPrice,
+  } = await import("../features/admin-pricing/cost-calculator-mapping.ts");
+
+  // 三段映射到后端既有定价能力标识，不新造能力。
+  assert.deepEqual(CHAT_CALCULATOR_CAPABILITY, {
+    input_tokens: "llm_input_tokens",
+    cached_input_tokens: "llm_cached_input_tokens",
+    output_tokens: "llm_output_tokens",
+  });
+
+  // 结果还原成十进制字符串，避免浮点指数写法污染草稿。
+  assert.equal(decimalText(0.1), "0.1");
+  assert.equal(decimalText(1.25), "1.25");
+  assert.equal(decimalText(100), "100");
+  assert.equal(decimalText(1.00005), "1.0001");
+  assert.equal(decimalText(0), "0");
+  assert.equal(decimalText(null), null);
+  assert.equal(decimalText(Number.NaN), null);
+  assert.equal(decimalText(Number.POSITIVE_INFINITY), null);
+  // 极小值也保持普通十进制，不会出现 1e-7。
+  assert.doesNotMatch(String(decimalText(1e-7)), /e/i);
+
+  // 只有合法价格能进草稿：四位小数、正整数用量、不超上限。
+  assert.equal(validCalculatedPrice("1.25", 1000), true);
+  assert.equal(validCalculatedPrice("0", 1), true);
+  assert.equal(validCalculatedPrice(null, 1000), false);
+  assert.equal(validCalculatedPrice("1.25", 0), false);
+  assert.equal(validCalculatedPrice("1.25", 1.5), false);
+  assert.equal(validCalculatedPrice("1.25", 2_147_483_648), false);
+  assert.equal(validCalculatedPrice("1.25000", 1000), false);
+
+  // 对话段按 Token 计价都有可换算基准价；显式免费也允许改价，不按规格的行不提供。
+  assert.equal(calculableSegment(undefined), true);
+  assert.equal(calculableSegment({ unit: "tokens", unit_size: 1000, credits_per_unit: null, enabled: true }), true);
+  assert.equal(calculableSegment({ unit: "tokens", unit_size: 1000, credits_per_unit: "0", enabled: true }), true);
+  assert.equal(calculableSegment({ unit: "spec", unit_size: 1, credits_per_unit: null, enabled: true, specs: [] }), false);
+});
+
 test("对照口径：不可比较时换算成本与毛利不报零、不虚构", async (t) => {
   const {
     comparisonStatusText,
