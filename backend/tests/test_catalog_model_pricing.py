@@ -101,7 +101,7 @@ def test_pricing_routes_are_site_admin_only(accounts, monkeypatch):
         assert anonymous.request(method, path, json=body).status_code == 401
 
 
-@pytest.mark.parametrize("metered,expected", [(True, Decimal("0.6178")), (False, Decimal("0.5027"))])
+@pytest.mark.parametrize("metered,expected", [(True, Decimal("0.7722")), (False, Decimal("0.6284"))])
 def test_actual_debit_freezes_effective_multiplier_and_prices(accounts, monkeypatch, metered, expected):
     admin, db, session = setup_site(accounts, monkeypatch)
     uid = UUID(session["user"]["id"])
@@ -111,6 +111,9 @@ def test_actual_debit_freezes_effective_multiplier_and_prices(accounts, monkeypa
     db.commit()
     cpath, mpath = (f"{PRICING}/{scope}/{p[key]}" for scope, key in (("connections", "connection_id"), ("mappings", "id")))
     assert set_base(admin, p, 2, ("0.1234", "0.2001", "0.3001")).status_code == 200
+    catalog = db.get(CatalogModel, UUID(p["model_id"]))
+    catalog.sales_multiplier = Decimal("1.5")
+    db.commit()
     default = admin.put(cpath, json={"version": p["connection_version"], "default_multiplier": "0.8"}).json()
     override = admin.put(mpath, json={"version": p["version"], "multiplier_override": "1.2"}).json()
     assert amounts(override) == dict(zip(model_usage.CAPABILITIES, ("0.14808", "0.24012", "0.36012")))
@@ -126,6 +129,8 @@ def test_actual_debit_freezes_effective_multiplier_and_prices(accounts, monkeypa
     db.commit()
 
     assert set_base(admin, p, 3, (1, 2, 3)).status_code == 200
+    catalog.sales_multiplier = Decimal(2)
+    db.commit()
     assert admin.put(cpath, json={"version": default["version"], "default_multiplier": "0.5"}).status_code == 200
     assert admin.put(mpath, json={"version": override["version"], "multiplier_override": None}).status_code == 200
     model = SimpleNamespace(status=SimpleNamespace(provider_id=str(association.id), provider_key=association.key, model=p["model"]))
@@ -143,10 +148,12 @@ def test_actual_debit_freezes_effective_multiplier_and_prices(accounts, monkeypa
     assert debit == expected
     events = db.scalars(select(UsageEvent).where(UsageEvent.request_id == request)).all()
     assert sum(evt.credits for evt in events) == expected
-    assert {evt.policy_snapshot["model_multiplier"] for evt in events} == {"1.2"}
+    assert {evt.policy_snapshot["sales_multiplier"] for evt in events} == {"1.5"}
+    assert {evt.policy_snapshot["cost_multiplier"] for evt in events} == {"0.5"}
+    assert sum(Decimal(evt.policy_snapshot["cost_credits"]) for evt in events) == Decimal("2" if metered else "1.5")
     assert db.get(UserCreditAccount, uid).balance == Decimal(1000) - expected
     debit_entries = db.scalars(select(CreditLedgerEntry).where(CreditLedgerEntry.kind == "usage_settlement")).all()
     assert len(debit_entries) == 1 and debit_entries[0].amount == -expected
     live = model_usage.price_snapshot(db, uid, association.id)
-    assert live[model_usage.CAPABILITIES[0]]["credits_per_unit"] == 1
-    assert live[model_usage.CAPABILITIES[0]]["model_multiplier"] == "0.5"
+    assert live[model_usage.CAPABILITIES[0]]["credits_per_unit"] == "2"
+    assert live[model_usage.CAPABILITIES[0]]["sales_multiplier"] == "2"

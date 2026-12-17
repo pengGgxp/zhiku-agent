@@ -77,7 +77,7 @@ def create(http, libraries=()):
 
 
 def turn(http, id, query="needle", **extra):
-    payload = {"request_id": str(uuid4()), "provider_id": model_id(http),
+    payload = {"request_id": str(uuid4()), "model_id": model_id(http),
         **({"query": query} if query is not None else {}), **extra}
     response = http.post(f"/conversations/{id}/messages", json=payload)
     assert response.status_code == 200, response.text
@@ -319,7 +319,7 @@ def test_revoked_library_keeps_legacy_history_but_not_new_catalog_or_retrieval(c
     assert events[-1][1]["citations"] == []
     assert events[-1][1]["content"] == "我暂时没有可用的资料依据。"
     denied = http.post(f"/conversations/{conversation['id']}/messages", json={
-        "provider_id": model_id(http), "request_id": str(uuid4()), "query": "总结",
+        "model_id": model_id(http), "request_id": str(uuid4()), "query": "总结",
         "document_ids": [str(document.id)],
     })
     assert denied.status_code == 409
@@ -337,7 +337,7 @@ def test_unavailable_mentions_are_rejected_before_message_or_billing_creation(cl
     db.commit()
     conversation = create(http, [library])
     response = http.post(f"/conversations/{conversation['id']}/messages", json={
-        "provider_id": model_id(http), "request_id": str(uuid4()), "query": "needle",
+        "model_id": model_id(http), "request_id": str(uuid4()), "query": "needle",
         "document_ids": [str(uuid4() if state == "missing" else document.id)],
     })
     assert response.status_code == 409
@@ -657,7 +657,7 @@ def test_failure_retry_and_duplicate_request_do_not_duplicate_user_turn(client, 
     assert messages[1]["id"] == failed["id"] and messages[1]["status"] == "failed"
     assert messages[0]["document_mentions"][0]["id"] == str(document.id)
     invalid = http.post(f"/conversations/{conversation['id']}/messages", json={
-        "request_id": str(uuid4()), "provider_id": model_id(http), "retry_message_id": failed["id"],
+        "request_id": str(uuid4()), "model_id": model_id(http), "retry_message_id": failed["id"],
     })
     assert invalid.status_code == 409
 
@@ -712,7 +712,7 @@ def test_stop_conflict_delete_and_restart_recovery(client):
     )
     db.add(pending)
     db.commit()
-    blocked = http.post(f"/conversations/{id}/messages", json={"provider_id": model_id(http), "request_id": str(uuid4()), "query": "needle"})
+    blocked = http.post(f"/conversations/{id}/messages", json={"model_id": model_id(http), "request_id": str(uuid4()), "query": "needle"})
     assert blocked.status_code == 409
     assert http.post(f"/conversations/{id}/stop", json={"request_id": str(uuid4())}).status_code == 404
     stopped = http.post(f"/conversations/{id}/stop", json={"request_id": str(request_id)})
@@ -730,7 +730,7 @@ def test_stop_conflict_delete_and_restart_recovery(client):
     assert http.delete(f"/conversations/{id}").status_code == 204
     assert http.get(f"/conversations/{id}").status_code == 404
     assert http.get("/conversations").json()["items"] == []
-    assert http.post(f"/conversations/{id}/messages", json={"provider_id": model_id(http), "request_id": str(uuid4()), "query": "needle"}).status_code == 404
+    assert http.post(f"/conversations/{id}/messages", json={"model_id": model_id(http), "request_id": str(uuid4()), "query": "needle"}).status_code == 404
 
 
 def test_cancelled_answer_cannot_be_overwritten_by_a_late_completion(client, monkeypatch):

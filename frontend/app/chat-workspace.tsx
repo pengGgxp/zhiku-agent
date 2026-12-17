@@ -35,7 +35,7 @@ import { transition as motionTransition } from "@animate-ui/react/utils/motion";
 import { ApiError, request, streamRequest } from "./api";
 import { ConversationHistory, InlineConversationTitle, type HistoryItem } from "./conversation-history";
 import { useAuth } from "./auth";
-import type { ThinkingCapability } from "./model-types";
+import { listPublicModels, type PublicModelList } from "../lib/unified-models";
 import { Modal } from "./modal";
 import { WorkspaceInspector, WorkspaceNavigation, useWorkspaceInspector } from "./workspace-shell";
 import * as Tabs from "../components/ui/tabs";
@@ -112,24 +112,34 @@ type Message = {
   refused: boolean;
   error_detail?: string | null;
   feedback?: Feedback | null;
-  provider_name?: string | null;
-  site_provider_id?: string | null;
-  model?: string | null;
+  model_id?: string | null;
+  model_name?: string | null;
   thinking?: { label: string; option_id: string | null; config_version: number; kind: string } | null;
 };
-type ModelChoice = {
-  id: string;
-  name: string;
-  model: string;
-  available: boolean;
-  supports_images?: boolean;
-  supports_tools?: boolean;
-  unavailable_reason?: "model_disabled" | "connection_disabled" | "pricing_unconfigured" | "service_not_ready" | null;
-  thinking?: ThinkingCapability;
-  context_capacity: number | null;
-  max_output_tokens: number | null;
-};
-type ModelOptions = { default_provider_id: string | null; providers: ModelChoice[] };
+type ModelOptions = PublicModelList;
+
+/** 用户目录可能同时包含图片、向量与重排能力，对话只使用已声明 Chat 的标准模型。 */
+function chatModelOptions(directory: PublicModelList): ModelOptions {
+  return { default_model_id: directory.default_model_id,
+    models: directory.models.filter(item => item.capabilities.includes("chat")) };
+}
+
+/** 上下文、发送与压缩共享同一标准模型及思考版本，重连不重选供应商。 */
+function chatModelSelection(modelId: string, thinkingVersion: number, thinkingId: string) {
+  return { model_id: modelId, thinking_config_version: thinkingVersion,
+    ...(thinkingId ? { thinking_option_id: thinkingId } : {}) };
+}
+
+/** 恢复历史标准 ID；失效时沿用现有默认/当前可用模型回退顺序。 */
+function restoreChatModel(options: ModelOptions, messages: Message[], current: string) {
+  const previous = messages.findLast(item => item.role === "assistant" && item.model_id)?.model_id;
+  const available = options.models.filter(item => item.available);
+  const restored = available.find(item => item.id === previous);
+  const fallback = available.find(item => item.id === options.default_model_id)
+    ?? available.find(item => item.id === current) ?? available[0];
+  return { id: restored?.id ?? (previous ? fallback?.id : available.find(item => item.id === current)?.id ?? fallback?.id) ?? "",
+    unavailable: !!previous && !restored };
+}
 type ContextResponse = {
   estimated_input_tokens: number; capacity: number | null; output_reserve: number | null;
   eligible: boolean; status: ConversationContextState["status"];
@@ -584,7 +594,7 @@ export function ChatWorkspace({
     return () => { save(); window.removeEventListener("pagehide", save); window.removeEventListener("rag-session-expired", clear); window.removeEventListener("rag-session-ended", clear); };
   }, []);
   viewRef.current = conversation;
-  const selectedModel = modelOptions?.providers.find(item => item.id === modelId);
+  const selectedModel = modelOptions?.models.find(item => item.id === modelId);
   const thinking = selectedModel?.thinking;
   const activeComposerMenu = mentionState.open ? mentionState : slashState;
   useEffect(() => {
@@ -612,9 +622,9 @@ export function ChatWorkspace({
     }
     setContextInfo(emptyContext);
     setContextLoading(true);
-    const params = new URLSearchParams({ provider_id: modelId, thinking_config_version: String(thinkingVersion) });
+    const params = new URLSearchParams(Object.entries(chatModelSelection(modelId, thinkingVersion, thinkingId))
+      .map(([key, value]) => [key, String(value)]));
     params.set("web_search", String(webEnabled && webAvailable));
-    if (thinkingId) params.set("thinking_option_id", thinkingId);
     request<ContextResponse>(`/conversations/${conversation.id}/context?${params}`,
       { signal: controller.signal }).then(value => {
         if (!controller.signal.aborted) setContextInfo(current => acceptContextState(current, contextState(value)));
@@ -695,12 +705,13 @@ export function ChatWorkspace({
     const controller = new AbortController();
     setModelLoading(true);
     setModelError("");
-    request<ModelOptions>("/models/available", { signal: controller.signal }).then(data => {
+    listPublicModels(controller.signal).then(directory => {
       if (!controller.signal.aborted) {
+        const data = chatModelOptions(directory);
         setModelOptions(data);
-        setModelId(current => data.providers.some(item => item.id === current && item.available) ? current
-          : data.providers.find(item => item.id === data.default_provider_id && item.available)?.id
-            ?? data.providers.find(item => item.available)?.id ?? "");
+        setModelId(current => data.models.some(item => item.id === current && item.available) ? current
+          : data.models.find(item => item.id === data.default_model_id && item.available)?.id
+            ?? data.models.find(item => item.available)?.id ?? "");
       }
     }).catch(error => {
       if (!controller.signal.aborted) setModelError(error instanceof Error ? error.message : "模型加载失败");
@@ -804,16 +815,10 @@ export function ChatWorkspace({
     const target = conversationId ?? "new";
     if (restoredModelFor.current === target) return;
     restoredModelFor.current = target;
-    const previous = conversation?.messages.findLast(item => item.role === "assistant" && item.site_provider_id)?.site_provider_id;
-    const available = modelOptions.providers.filter(item => item.available);
-    setModelId(current => {
-      const restored = available.find(item => item.id === previous);
-      const fallback = available.find(item => item.id === modelOptions.default_provider_id)
-        ?? available.find(item => item.id === current) ?? available[0];
-      return restored?.id ?? (previous ? fallback?.id : available.find(item => item.id === current)?.id ?? fallback?.id) ?? "";
-    });
-    if (previous && !available.some(item => item.id === previous)) {
-      setNotice({ text: available.length ? "之前的模型暂不可用，已选择其他可用模型" : "之前的模型暂不可用，请稍后重试" });
+    const restored = restoreChatModel(modelOptions, conversation?.messages ?? [], modelId);
+    setModelId(current => restoreChatModel(modelOptions, conversation?.messages ?? [], current).id);
+    if (restored.unavailable) {
+      setNotice({ text: modelOptions.models.some(item => item.available) ? "之前的模型暂不可用，已选择其他可用模型" : "之前的模型暂不可用，请稍后重试" });
     }
   }, [conversationId, conversation, loading, modelOptions]);
   useEffect(() => {
@@ -1029,7 +1034,7 @@ export function ChatWorkspace({
     const sourceDraftKey = draftKey.current;
     if (
       sending.current || stopping.current || extensionBusy || !!conversationError ||
-      modelLoading || !!modelError || thinkingStale || !modelOptions?.providers.some(item => item.id === modelId && item.available) ||
+      modelLoading || !!modelError || thinkingStale || !modelOptions?.models.some(item => item.id === modelId && item.available) ||
       loading || libraryEntryBlocked ||
       (!queued && !hasQuestion && !turnAttachments.length) ||
       (queued && !input.trim() && !turnAttachments.length) || (!queued && attachments.blocked) ||
@@ -1106,13 +1111,11 @@ export function ChatWorkspace({
         `/conversations/${current.id}/messages`,
         {
           request_id: active.requestId,
-          provider_id: modelId,
+          ...chatModelSelection(modelId, thinkingVersion, thinkingId),
           web_search: webEnabled && webAvailable,
-          thinking_config_version: thinkingVersion,
           document_ids: turnDocumentMentions.map(item => item.id),
           knowledge_base_ids: turnKnowledgeBaseMentions.map(item => item.id),
           resource_ids: turnResourceMentions.map(item => item.id),
-          ...(thinkingId ? { thinking_option_id: thinkingId } : {}),
           ...(query ? { query } : {}), attachment_ids: turnAttachments.map(item => item.id),
         },
         controller.signal,
@@ -1273,8 +1276,7 @@ export function ChatWorkspace({
     setContextInfo(value => ({ ...value, status: "running" }));
     try {
       await streamRequest(`/conversations/${conversation.id}/compact`, {
-        request_id: active.requestId, provider_id: modelId, thinking_config_version: thinkingVersion,
-        ...(thinkingId ? { thinking_option_id: thinkingId } : {}),
+        request_id: active.requestId, ...chatModelSelection(modelId, thinkingVersion, thinkingId),
       }, active.controller.signal, (name, data) => {
         if (epoch.current !== currentEpoch || active.controller.signal.aborted) return;
         if (name === "compaction") {
@@ -1673,11 +1675,11 @@ export function ChatWorkspace({
                               }
                             />
                           )}
-                          {(!!message.model || !!message.thinking || !!message.traces.length || !!message.tool_events?.length) && (
+                          {(!!message.model_name || !!message.thinking || !!message.traces.length || !!message.tool_events?.length) && (
                             <details className="answer-details">
                               <summary>回答详情</summary>
                               <dl className="conversation-detail-metadata">
-                                {message.model && <div><dt>模型</dt><dd>{message.provider_name} · {message.model}</dd></div>}
+                                {message.model_name && <div><dt>模型</dt><dd>{message.model_name}</dd></div>}
                                 {message.thinking && <div><dt>思考模式</dt><dd>{message.thinking.label}</dd></div>}
                               </dl>
                               {!message.display_blocks?.length && message.tool_events?.map((item, toolIndex) => (
@@ -1752,7 +1754,7 @@ export function ChatWorkspace({
           {modelError && <div className="model-status form-error" role="alert">
             <span>{modelError}</span><button className="text-button" onClick={() => setModelAttempt(value => value + 1)}><RefreshCw size={14} />重试</button>
           </div>}
-          {!modelLoading && !modelError && modelOptions && !modelOptions.providers.some(item => item.available) &&
+          {!modelLoading && !modelError && modelOptions && !modelOptions.models.some(item => item.available) &&
             <p className="model-status" role="status">暂无可用模型，请联系站点管理员。</p>}
           {thinkingStale && <div className="model-status form-error" role="alert">
             <span>思考配置已更新，请确认当前设置。</span>
@@ -1861,7 +1863,7 @@ export function ChatWorkspace({
               <AttachmentButton disabled={draftReferencesDisabled || modelLoading || !selectedModel?.available}
                 select={item => attachments.selectResource(item, !!selectedModel?.supports_images)}
                 add={files => { const error = attachments.add(files, !!selectedModel?.supports_images); if (error) report(new Error(error)); }} />
-              <RequestModelPicker models={modelOptions?.providers ?? []} modelId={modelId} thinkingId={thinkingId}
+              <RequestModelPicker models={modelOptions?.models ?? []} modelId={modelId} thinkingId={thinkingId}
                 loading={modelLoading} disabled={running || loading || modelLoading || !!modelError}
                 onModelChange={id => { setModelId(id); setThinkingStale(false); }} onThinkingChange={setThinkingId} />
               <ExtensionPicker disabled={running || loading || extensionBusy} supportsTools={selectedModel?.supports_tools !== false}
@@ -1900,7 +1902,7 @@ export function ChatWorkspace({
                     (!hasQuestion && !attachments.ready.length) || libraryEntryBlocked || attachments.blocked || tooManyMentions ||
                     (attachments.hasImages && !selectedModel?.supports_images) ||
                     loading || extensionBusy || !!conversationError || modelLoading || !!modelError || thinkingStale ||
-                    !modelOptions?.providers.some(item => item.id === modelId && item.available)
+                    !modelOptions?.models.some(item => item.id === modelId && item.available)
                   }
                   type="submit"
                   {...springPress}

@@ -98,7 +98,7 @@ def test_shared_selection_has_no_copies_and_switchback_uses_live_prices(accounts
     for a in associations:
         assert db.scalars(select(UsagePolicy).where(UsagePolicy.provider_id == a.id)).all() == []
     from app.billing.model_usage import price_snapshot
-    assert price_snapshot(db, associations[0].account_id, associations[0].id)["llm_input_tokens"]["credits_per_unit"] == 20
+    assert price_snapshot(db, associations[0].account_id, associations[0].id)["llm_input_tokens"]["credits_per_unit"] == "20"
     config = llm_providers.request_provider_config(db, UUID(other_session["user"]["id"]), UUID(p["id"]))
     assert config.model == "model-one" and config.api_key == "secret"
     assert config.site_provider_id == p["id"]
@@ -115,9 +115,10 @@ def test_permissions_universal_visibility_versions_and_secrets(accounts, monkeyp
     assert other.get("/site/admin/llm-providers").status_code == 403
     assert anonymous.get("/models/available").status_code == 401
     choices = other.get("/models/available")
-    assert "secret" not in choices.text and "base_url" not in choices.text and "prices" not in choices.text
-    assert private["id"] in choices.text
-    assert "published" not in owner.get(f"/site/admin/llm-providers/{private['id']}").text
+    assert "secret" not in choices.text and "base_url" not in choices.text and "cost" not in choices.text
+    assert p["model_id"] in choices.text and private["model_id"] not in choices.text
+    assert p["id"] not in choices.text and private["id"] not in choices.text
+    assert owner.get(f"/site/admin/llm-providers/{private['id']}").json()["published"] is False
     assert owner.post(f"/site/admin/llm-providers/{private['id']}/default",
         json={"version": private["version"]}).status_code == 200
     other_id = UUID(other.get("/auth/me").json()["user"]["id"])
@@ -127,10 +128,14 @@ def test_permissions_universal_visibility_versions_and_secrets(accounts, monkeyp
     assert owner.put("/auth/members", json={"email": "viewer@example.com", "role": "viewer"}).status_code == 404
     assert other.post("/auth/workspace", json={"workspace_id": session["user"]["id"]}).status_code == 404
     assert other.put("/settings/models", json={"provider_id": p["id"], "version": 0}).status_code != 200
-    choose(owner, p["id"])
+    binding = choose(owner, p["id"])
     assert owner.put("/settings/models", json={"provider_id": p["id"], "version": 0}).status_code == 404
     assert owner.post("/settings/llm-providers", json={}).status_code == 404
-    assert owner.request("DELETE", f"/site/admin/llm-providers/{p['id']}", json={"version": p["version"]}).status_code == 409
+    path = f"/site/admin/llm-providers/{p['id']}"
+    assert owner.request("DELETE", path, json={"version": p["version"]}).status_code == 204
+    assert owner.get(path).status_code == 404
+    assert p["model_id"] not in other.get("/models/available").text
+    assert binding.site_provider_id == UUID(p["id"])
 
 
 def test_template_documents_drafts_default_and_no_backfill(accounts, monkeypatch):
@@ -146,7 +151,7 @@ def test_template_documents_drafts_default_and_no_backfill(accounts, monkeypatch
     workspace = UUID(registered["user"]["id"])
     policies = db.scalars(select(UsagePolicy).where(UsagePolicy.account_id == workspace)).all()
     assert len(policies) == 0
-    assert other.get("/models/available").json()["default_provider_id"] == p["id"]
+    assert other.get("/models/available").json()["default_model_id"] == p["model_id"]
     assert not db.scalar(select(LLMProviderConfig.id).where(LLMProviderConfig.account_id == workspace))
     assert db.scalars(select(UsagePolicy).where(UsagePolicy.account_id == UUID(first["user"]["id"]))).all() == []
     draft = owner.put("/site/admin/pricing-template", json={"version": 1, "policies": []})
@@ -225,13 +230,13 @@ def test_choice_and_save_share_availability(accounts, monkeypatch, mode, reason)
         db.get(ModelBillingSettings, 1).shared_pricing_enabled = False
     db.commit()
     result = owner.get("/models/available").json()
-    if mode in ("disabled", "image_only"):
-        assert not any(item["id"] == p["id"] for item in result["providers"])
+    if reason:
+        assert not any(item["id"] == p["model_id"] for item in result["models"])
         assert owner.get(f"/site/admin/llm-providers/{p['id']}").status_code == 200
     else:
-        choice = next(item for item in result["providers"] if item["id"] == p["id"])
-        assert choice["unavailable_reason"] == reason
-        assert choice["available"] is (reason is None)
+        choice = next(item for item in result["models"] if item["id"] == p["model_id"])
+        assert "chat" in choice["capabilities"] and choice["available"]
+        assert "prices" in choice and "unavailable_reason" not in choice
     if reason:
         from fastapi import HTTPException
         with pytest.raises(HTTPException) as exc:
@@ -250,6 +255,6 @@ def test_legacy_binding_missing_prices_cannot_be_selected(accounts, monkeypatch)
     db.get(ModelBillingSettings, 1).shared_pricing_enabled = False
     db.commit()
     result = owner.get("/models/available").json()
-    assert result["providers"][0]["unavailable_reason"] is None
+    assert result["models"][0]["id"] == p["model_id"] and result["models"][0]["available"]
     assert owner.put("/settings/models", json={"provider_id": p["id"],
         "version": 0}).status_code == 404

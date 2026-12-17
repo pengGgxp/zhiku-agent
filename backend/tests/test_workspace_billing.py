@@ -66,7 +66,7 @@ def test_shared_selection_never_copies_prices_and_switchback_reads_live_price(sh
     row = db.get(SiteModelProvider, provider_id).catalog_model
     row.prices, row.version = {p["capability"]: p for p in prices(7)}, row.version + 1
     db.commit()
-    assert billing.price_snapshot(db, workspace, binding(db, workspace).id)["llm_input_tokens"]["credits_per_unit"] == 7
+    assert billing.price_snapshot(db, workspace, binding(db, workspace).id)["llm_input_tokens"]["credits_per_unit"] == "7"
     choose(client, str(provider_id))
     assert db.scalars(select(UsagePolicy)).all() == []
 

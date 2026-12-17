@@ -514,18 +514,28 @@ class ContextManager:
                 if result is None or not result.content or not result.content.strip() or result.tool_calls:
                     raise LLMProviderError("整理未返回有效摘要")
                 return result
+            def metered_invoke():
+                if hasattr(self.provider, "invoke_routed"):
+                    response = self.provider.invoke_routed(invoke, summary_messages, [], meter=self.meter)
+                    if getattr(self.provider.config, "catalog_model_id", None):
+                        self.config = self.store.config = self.provider.config
+                    return response
+                return self.meter.invoke(self.provider, invoke, summary_messages, []) if self.meter else invoke()
             from app.infra.upstream_retries import retry_activity
             with retry_activity(check_active, emit, {"call_id": call_id, "name": "compact_context",
                     "label": "整理早期上下文", "kind": "compaction"}, finish=False):
                 try:
-                    result = self.meter.invoke(self.provider, invoke, summary_messages, []) if self.meter else invoke()
+                    result = metered_invoke()
                 except LLMContextCapacityError:
+                    if (hasattr(self.provider, "context_rejection_retry_safe")
+                            and not self.provider.context_rejection_retry_safe()):
+                        raise
                     # Shrink the summary request itself, dropping oldest complete
                     # groups from the current window only. Exactly one retry.
                     summary_messages = self._summary_input(tools,
                         min(budget, math.floor(estimate_request(self.config, summary_messages) * .65)))
                     check_active()
-                    result = self.meter.invoke(self.provider, invoke, summary_messages, []) if self.meter else invoke()
+                    result = metered_invoke()
             check_active()
             replacement = self._candidate(result.content, messages[:1], tools, budget)
             compacted = messages[:1] + project(replacement, self.config)

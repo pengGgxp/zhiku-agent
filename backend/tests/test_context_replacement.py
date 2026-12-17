@@ -1,7 +1,7 @@
 """Inspect final HTTP bodies and crash boundaries, with local fake suppliers only."""
 import json
 from dataclasses import replace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy.orm import sessionmaker
@@ -10,7 +10,7 @@ from app.agent.loop import AgentCancelled
 from app.agent.context_windows import ContextWindowError, make_item
 from app.agent.effective_context import ContextManager
 from app.model_runtime.client import OpenAICompatibleChatProvider, ToolResponse
-from app.models import ChatMessage, ContextCheckpoint, ContextOperation, Conversation
+from app.models import ChatMessage, ContextCheckpoint, ContextOperation, Conversation, ModelConnection
 from test_context_windows import client, setup_store
 from test_conversation_streaming import upstream
 
@@ -83,9 +83,13 @@ def test_replacement_never_returns_in_http_after_restart_or_second_compact(clien
         json_response(handler, protocol)
     with upstream(respond) as url:
         db, manager = manager_for(client, protocol=protocol)
-        config = replace(manager.config, base_url=url, api_key="local-fake-only", site_provider_id=None)
+        from app.model_catalog.providers import load_chat_key
+        db.get(ModelConnection, UUID(manager.config.connection_id)).base_url = url
+        db.commit()
+        config = replace(manager.config, base_url=url)
         manager.config = manager.store.config = config
         manager.provider = OpenAICompatibleChatProvider(config=config)
+        manager.provider.load_route = lambda selected: load_chat_key(db, selected)
         events = []
         result = manager.prepare(manager.messages, [], events.append, lambda: None)
         assert events[-1][1]["window_id"] == str(manager.window_id)

@@ -6,11 +6,11 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 
 from ..identity.auth import aware, get_access
-from app.infra.db import get_db
-from app.model_catalog.capabilities import ImageConfig
-from ..models import ImageModelSettings, ImageTask, ModelConnection, SiteModelProvider
+from app.infra.db import get_db, sessionmaker
+from ..models import ImageModelSettings, ImageTask
 from ..identity.site_auth import site_admin
 from .schemas import CreateInput, ImageInput, Resolution, SettingsInput
+from .selection import CAPABILITIES, candidates, priced_spec, request_candidates
 from .tasks import create, dispatch, owned, read, save_outputs, settle
 
 router = APIRouter(prefix="/image-tasks", tags=["images"])
@@ -70,7 +70,6 @@ def retry_save(identifier: UUID, db=Depends(get_db), access=Depends(get_access))
     db.commit()
     if row.agent_tool_execution_id:
         # 保存重试只恢复文件交付，不会再次提交可能计费的生成请求。
-        from sqlalchemy.orm import sessionmaker
         save_outputs(identifier, sessionmaker(bind=db.get_bind()))
         db.refresh(row)
     else:
@@ -97,21 +96,48 @@ def update_settings(payload: SettingsInput, db=Depends(get_db), actor=Depends(si
         row = ImageModelSettings(id=1, version=0)
         db.add(row)
     for operation in ("generate", "edit"):
-        identifier = getattr(payload, f"{operation}_model_id")
+        field = f"{operation}_model_id"
+        identifier = getattr(payload, field)
+        if field not in payload.model_fields_set:
+            continue
+        legacy_field = f"{operation}_legacy_mapping_id"
+        # 保存同一个默认标准模型不能隐式解除待确认的历史价格绑定。
+        if identifier is not None and identifier == getattr(row, field) and getattr(row, legacy_field):
+            continue
         if identifier:
-            model = db.get(SiteModelProvider, identifier)
-            config = ImageConfig.model_validate(model.image_config) if model else None
-            connection = db.get(ModelConnection, model.connection_id) if model else None
-            if (not model or not model.enabled or not config or not getattr(config, operation)
-                    or not connection or not connection.enabled or not connection.encrypted_api_key):
-                raise HTTPException(422, "请选择已启用并配置价格的图片模型")
-        setattr(row, f"{operation}_model_id", identifier)
+            try:
+                quote, config = candidates(db, actor.id, operation, identifier, platform=True)[0]
+                if not priced_spec(quote, *config.default_for(operation)):
+                    raise HTTPException(422)
+            except HTTPException:
+                raise HTTPException(422, "请选择已启用并配置默认规格价格的图片模型") from None
+        setattr(row, legacy_field, None)
+        setattr(row, field, identifier)
     row.version += 1
     from app.operations.site_audit import record
     record(db, actor, "image_models.updated", "image_model_settings", 1,
         details={"fields": ["generate_model_id", "edit_model_id"]})
     db.commit()
     return settings(db, actor)
+
+
+@admin_router.post("/test-quote")
+def test_quote(payload: ImageInput, db=Depends(get_db), actor=Depends(site_admin)):
+    """预览当前管理员实际提交默认模型测试时的冻结金额，不受理任务。"""
+    from app.billing.amounts import amount, decimal_string, exact_charge
+    from app.billing.catalog_prices import resolve_model_quote
+    from app.billing.workspace import context_for_workspace, multiplier
+
+    if payload.model_id is not None or payload.count != 1 or payload.size is not None or payload.quality is not None:
+        raise HTTPException(422, "请选择默认模型和规格测试一张图片")
+    size, quality, options = request_candidates(db, actor.id, payload)
+    primary = options[0][0]
+    context = context_for_workspace(db, actor.id)
+    price = resolve_model_quote(db, actor.id, primary.model_id, CAPABILITIES[payload.operation], context=context,
+                                mapping_id=primary.mapping_id, spec_key=f"{size}:{quality}")
+    credits = amount(exact_charge(1, price) * multiplier(context))
+    return {"model_id": str(primary.model_id), "model_name": primary.model_name,
+            "size": size, "quality": quality, "credits_per_image": decimal_string(credits)}
 
 
 @admin_router.get("/tasks")

@@ -186,6 +186,9 @@ class TraceResultRead(BaseModel):
     vector_distance: float | None = None
     version_group_id: UUID | None = None
     version_number: int | None = None
+    fused_rank: int | None = None
+    fused_score: float | None = None
+    rerank_score: float | None = None
 
 
 class QueryTraceRead(BaseModel):
@@ -198,6 +201,7 @@ class QueryTraceRead(BaseModel):
     embedding_provider: str | None
     embedding_model: str | None
     embedding_dimension: int | None
+    search_models: dict | None = None
     result_count: int
     results: list[TraceResultRead]
     created_at: datetime
@@ -216,7 +220,7 @@ class RetrievalRead(BaseModel):
 
 
 class AnswerRequest(BaseModel):
-    provider_id: UUID
+    model_id: UUID
     thinking_option_id: str | None = Field(default=None, min_length=1, max_length=40)
     thinking_config_version: int | None = Field(default=None, ge=0, strict=True)
     query: str = Field(min_length=1, max_length=4000)
@@ -240,9 +244,8 @@ class CitationRead(BaseModel):
 
 
 class AnswerRead(BaseModel):
-    provider_id: UUID | None = None
-    provider_name: str | None = None
-    model: str | None = None
+    model_id: UUID | None = None
+    model_name: str | None = None
     thinking: dict | None = None
     trace_id: UUID
     answer: str

@@ -36,7 +36,7 @@ def configured_model(db, workspace_id, monkeypatch=None):
     connection = ModelConnection(name="Test", base_url="https://example.test/v1", encrypted_api_key="test-only")
     db.add(connection); db.flush()
     provider = SiteModelProvider(key=f"test-{workspace_id}", name="Test", model="test-model",
-        connection_id=connection.id, enabled=True, catalog_model=CatalogModel(name="Test", prices=prices))
+        connection_id=connection.id, enabled=True, catalog_model=CatalogModel(name="Test", prices=prices, capabilities=["chat"]))
     db.add(provider); db.flush()
     binding = LLMProviderConfig(account_id=workspace_id, site_provider_id=provider.id,
         key="test", name="Test", model="test-model", base_url="", encrypted_api_key="", active=True)
@@ -52,7 +52,7 @@ def configured_model(db, workspace_id, monkeypatch=None):
 
 
 def model_id(http):
-    return next(item["id"] for item in http.get("/models/available").json()["providers"] if item["available"])
+    return next(item["id"] for item in http.get("/models/available").json()["models"] if "chat" in item["capabilities"])
 
 
 def generation_response(response):

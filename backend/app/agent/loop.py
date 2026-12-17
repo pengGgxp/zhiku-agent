@@ -365,7 +365,12 @@ def stream_retrieval_agent(
             def invoke():
                 return model_response(text_id, thinking_id, text_stages)
             try:
-                response = meter.invoke(provider, invoke, messages, tools) if meter else invoke()
+                if hasattr(provider, "invoke_routed"):
+                    response = provider.invoke_routed(invoke, messages, tools, meter=meter)
+                    if context_manager and getattr(provider.config, "catalog_model_id", None):
+                        context_manager.config = context_manager.store.config = provider.config
+                else:
+                    response = meter.invoke(provider, invoke, messages, tools) if meter else invoke()
             except BaseException:
                 for block_id in text_stages:
                     write(("text_complete", {"block_id": block_id, "stage": "commentary", "status": "interrupted"}))
@@ -415,7 +420,8 @@ def stream_retrieval_agent(
         try:
             response, text_stages = sample(run_sample, check_active, notify, provider=provider)
         except LLMContextCapacityError:
-            if not context_manager:
+            if not context_manager or (hasattr(provider, "context_rejection_retry_safe")
+                                       and not provider.context_rejection_retry_safe()):
                 raise
             messages = context_manager.prepare(messages, tools, write, check_active, force=True)
             response, text_stages = sample(lambda attempt: run_sample(f"context-{attempt}"), check_active, notify, provider=provider)

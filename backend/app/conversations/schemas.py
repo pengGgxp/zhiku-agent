@@ -25,7 +25,7 @@ class ConversationRename(BaseModel):
 class ContextRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     request_id: UUID
-    provider_id: UUID
+    model_id: UUID
     thinking_option_id: str | None = Field(default=None, min_length=1, max_length=40)
     thinking_config_version: int | None = Field(default=None, ge=0, strict=True)
 

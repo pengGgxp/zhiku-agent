@@ -306,6 +306,64 @@ def settle_usage(
     return event
 
 
+def settle_catalog_usage(db, account_id, actor_user_id, request_id, capability, units, snapshot,
+                         idempotency_key, metadata=None, *, hold=None):
+    """按冻结价格记录实际用量；余额不足时保留一笔待扣款。"""
+    from uuid import uuid5
+
+    from app.billing.catalog_prices import margin_fields
+    from app.billing.workspace import multiplier
+    from app.models import BillingSnapshot, ModelUsageRequest
+
+    if type(units) is not int or not 0 <= units <= 2_147_483_647:
+        raise ValueError("计费单位数量无效")
+    row = snapshot if isinstance(snapshot, BillingSnapshot) else None
+    if row is not None and (row.account_id != account_id or row.request_id != request_id):
+        raise ValueError("计费快照与账号或请求不匹配")
+    context = row.context if row is not None else snapshot
+    account = ensure_account(db, account_id)
+    existing = db.scalar(select(UsageEvent).where(UsageEvent.idempotency_key == idempotency_key))
+    if existing is not None:
+        if (existing.account_id, existing.request_id, existing.capability, existing.units) != (
+                account_id, request_id, capability, units):
+            raise HTTPException(409, "计费授权已使用")
+        return existing
+    price = context["prices"][capability]
+    total = credit_amount(exact_charge(units, price) * multiplier(context))
+    if hold is None:
+        hold_entry = db.scalar(select(CreditLedgerEntry).where(
+            CreditLedgerEntry.account_id == account_id,
+            CreditLedgerEntry.idempotency_key == f"usage:{request_id}:hold"))
+        hold = -hold_entry.amount if hold_entry else 0
+    if hold:
+        release_hold(db, account_id, actor_user_id, request_id, hold)
+    debt_id = uuid5(request_id, idempotency_key)
+    pending = total > account.balance
+    entry_metadata = {"request_id": str(request_id), "capability": capability,
+                      "model_id": price.get("model_id"), "unit": price["unit"], "units": units,
+                      "usage_key": idempotency_key}
+    if pending:
+        db.add(ModelUsageRequest(request_id=debt_id, account_id=account_id, actor_user_id=actor_user_id,
+                                 hold=0, credits=total, status="pending", formula_version="catalog_usage_v1",
+                                 billing_context={"usage": entry_metadata}))
+    elif total:
+        _entry(db, account, actor_user_id=actor_user_id, amount=-total, kind="usage_settlement",
+               idempotency_key=f"catalog:{debt_id}:charge", metadata=entry_metadata)
+    event = UsageEvent(account_id=account_id, actor_user_id=actor_user_id, request_id=request_id,
+                       capability=capability, units=units, credits=total, policy_version=price["version"],
+                       policy_snapshot={**price, "formula_version": "catalog_usage_v1",
+                           "multiplier_percent": context.get("multiplier_percent", 100),
+                           "multiplier_version": context.get("multiplier_version", 0),
+                           **margin_fields(price, units, total)},
+                       idempotency_key=idempotency_key,
+                       metadata_json={**(metadata or {}), **({"settlement_id": str(debt_id)} if pending else {})})
+    db.add(event)
+    if row is not None:
+        row.status = "complete"
+    db.flush()
+    return event
+
+
 def settle_model_usage(
     db: Session,
     account_id: UUID,
@@ -347,7 +405,7 @@ def settle_shared_legacy_model(db, account_id, actor_user_id, request_id, usage_
     charge_key = f"usage:{request_id}:legacy-model:charge"
     existing = db.scalar(select(CreditLedgerEntry).where(CreditLedgerEntry.idempotency_key == charge_key))
     events = db.scalars(select(UsageEvent).where(UsageEvent.request_id == request_id,
-        UsageEvent.account_id == account_id)).all()
+        UsageEvent.account_id == account_id, UsageEvent.idempotency_key.startswith(f"usage:{request_id}:model:"))).all()
     if existing or events:
         return sum(row.credits for row in events)
     parts = []
@@ -374,11 +432,12 @@ def settle_shared_legacy_model(db, account_id, actor_user_id, request_id, usage_
             actor_user_id=actor_user_id, status="pending", credits=total, hold=0,
             outcome="confirmed_usage", formula_version="model_decimal_v1"))
     for (index, capability, units, price, snapshot, exact), credits in zip(parts, allocations):
+        from app.billing.catalog_prices import margin_fields
         usage = usage_events[index]
         db.add(UsageEvent(account_id=account_id, actor_user_id=actor_user_id, request_id=request_id,
             provider_id=UUID(usage["provider_id"]) if usage.get("provider_id") else None,
             provider_key=usage.get("provider_key"), capability=capability, units=units, credits=credits,
-            policy_version=price["version"], policy_snapshot={**price, **{
+             policy_version=price["version"], policy_snapshot={**price, **margin_fields(price, units, credits), **{
                 key: snapshot.context[key] for key in ("source_mode", "multiplier_percent", "multiplier_version")},
                 "formula_version": "model_decimal_v1"},
             idempotency_key=f"usage:{request_id}:model:{index}:{capability}",

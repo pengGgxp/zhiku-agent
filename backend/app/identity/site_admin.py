@@ -146,8 +146,10 @@ def set_user_model_policy(
     db: Session = Depends(get_db),
     actor: User = Depends(site_admin),
 ):
+    from app.model_catalog.providers import lock_model_admission
     from ..models import SiteModelProvider
 
+    lock_model_admission(db)
     user = db.scalar(select(User).where(User.id == user_id).with_for_update())
     if user is None:
         raise HTTPException(404, "用户不存在")

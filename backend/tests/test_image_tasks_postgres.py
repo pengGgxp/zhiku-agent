@@ -34,10 +34,11 @@ def test_concurrent_image_admission_and_worker_claim_settle_once(auth_postgres, 
             csrf_token="test-only", expires_at=now()+timedelta(hours=1)))
         connection = ModelConnection(name="Synthetic image", base_url="https://example.invalid/v1", encrypted_api_key="enc:key")
         db.add(connection); db.flush()
-        config = ImageConfig.model_validate({"generate": True, "specs": [{"operation": "generate", "size": "1024x1024", "quality": "standard", "credits_per_image": "3.25"}]})
+        config = ImageConfig.model_validate({"generate": True})
         model = SiteModelProvider(key=uuid4().hex, name="Synthetic image", model="synthetic", connection_id=connection.id,
             supports_chat=False, enabled=True, image_config=config.model_dump(mode="json"),
-            catalog_model=CatalogModel(name="Synthetic image"))
+            catalog_model=CatalogModel(name="Synthetic image", capabilities=["image_generation"], prices={
+                "image_generation": {"unit": "images", "unit_size": 1, "credits_per_unit": "3.25"}}))
         db.add(model); db.flush()
         if inline:
             request_id = uuid4()
@@ -47,11 +48,10 @@ def test_concurrent_image_admission_and_worker_claim_settle_once(auth_postgres, 
                 request_id=request_id, model_item_id=uuid4(), call_id="once", name="generate_image"))
         ensure_account(db, user.id, initial=100)
         db.commit()
-        uid, wid, mid, cid = user.id, user.id, model.id, connection.id
+        uid, wid, mid = user.id, user.id, model.model_id
     def dispatch(_):
         assert not inline, "Agent 任务不得二次派发"
     monkeypatch.setattr(image_tasks, "dispatch", dispatch)
-    monkeypatch.setattr(image_tasks, "selected_model", lambda db, _: (db.get(SiteModelProvider, mid), db.get(ModelConnection, cid), config))
     monkeypatch.setattr(workspace_billing, "context_for_workspace", lambda db, identifier: {"multiplier_percent": 125, "workspace_id": str(identifier)})
     monkeypatch.setattr(llm_providers, "_encrypt_api_key", lambda value: "enc:"+value)
     monkeypatch.setattr(llm_providers, "_decrypt_api_key", lambda value: value.removeprefix("enc:"))
@@ -61,7 +61,7 @@ def test_concurrent_image_admission_and_worker_claim_settle_once(auth_postgres, 
     def submit(_):
         with Session(engine) as db:
             barrier.wait(timeout=10)
-            return image_tasks.create(db, access, ImageInput(prompt="synthetic"), key,
+            return image_tasks.create(db, access, ImageInput(prompt="synthetic", model_id=mid), key,
                 agent_tool_execution_id=execution_id)["task_id"]
     with ThreadPoolExecutor(max_workers=4) as pool:
         identifiers = list(pool.map(submit, range(4)))

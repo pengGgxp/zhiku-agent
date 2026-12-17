@@ -7,15 +7,17 @@ ChatProtocol = Literal["chat_completions", "responses", "anthropic", "gemini"]
 
 
 class ImageSpec(BaseModel):
+    """图片传输规格；旧价格字段仅为历史 JSON 迁移兼容。"""
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     operation: Literal["generate", "edit"]
     size: str = Field(min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_:.-]+$")
     quality: str = Field(min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_.-]+$")
-    credits_per_image: CreditRate
+    credits_per_image: CreditRate | None = None
     cost_per_image: CreditRate | None = None
 
 
 class ImageConfig(BaseModel):
+    """图片协议与生成约束；价格由标准模型目录统一维护。"""
     model_config = ConfigDict(extra="forbid")
     protocol: Literal["openai_images", "gemini", "responses"] = "openai_images"
     image_model: str | None = Field(default=None, min_length=1, max_length=200)
@@ -23,8 +25,8 @@ class ImageConfig(BaseModel):
     edit: bool = False
     max_count: int = Field(default=1, ge=1, le=4, strict=True)
     max_references: int = Field(default=1, ge=1, le=8, strict=True)
-    default_size: str = "1024x1024"
-    default_quality: str = "standard"
+    default_size: str = Field(default="1024x1024", min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_:.-]+$")
+    default_quality: str = Field(default="standard", min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_.-]+$")
     preset_id: str | None = Field(default=None, max_length=100)
     preset_revision: int | None = Field(default=None, ge=1, strict=True)
     defaults: dict[Literal["generate", "edit"], "ImageDefault"] = Field(default_factory=dict)
@@ -37,10 +39,13 @@ class ImageConfig(BaseModel):
         keys = [(s.operation, s.size, s.quality) for s in self.specs]
         if len(keys) != len(set(keys)):
             raise ValueError("图片规格重复")
+        # 没有规格矩阵时使用 default_size/default_quality，即简单的按张计费模式。
+        # 启用能力的销售价和成本价只从 CatalogModel 读取，避免映射重复定价。
         for operation, enabled in (("generate", self.generate), ("edit", self.edit)):
             size, quality = self.default_for(operation)
-            if enabled and (operation, size, quality) not in keys:
-                raise ValueError("请为每项启用能力配置默认规格及价格，免费须明确填写 0")
+            operation_specs = [spec for spec in self.specs if spec.operation == operation]
+            if enabled and operation_specs and (operation, size, quality) not in keys:
+                raise ValueError("图片默认规格必须属于已配置的可用规格")
         if self.protocol in ("responses", "gemini") and self.max_count != 1:
             raise ValueError("原生图片任务每次生成一张图片")
         from app.images.presets import validate
@@ -54,8 +59,8 @@ class ImageConfig(BaseModel):
 
 class ImageDefault(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    size: str = Field(min_length=1, max_length=40)
-    quality: str = Field(min_length=1, max_length=40)
+    size: str = Field(min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_:.-]+$")
+    quality: str = Field(min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_.-]+$")
 
 
 ImageConfig.model_rebuild()

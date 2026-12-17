@@ -1,0 +1,89 @@
+"""按标准模型选择符合请求规格的图片线路。"""
+from fastapi import HTTPException
+from pydantic import ValidationError
+
+from app.model_catalog.capabilities import ImageConfig
+from app.model_catalog.routing import resolve_candidates
+from app.models import ImageModelSettings, ModelConnection, SiteModelProvider
+from .presets import find
+
+
+CAPABILITIES = {"generate": "image_generation", "edit": "image_edit"}
+
+
+def candidates(db, account_id, operation, model_id=None, *, platform=False):
+    """未指定模型时沿用站点默认设置；遗留异价映射暂不参与回退。"""
+    preferred = None
+    if model_id is None:
+        settings = db.get(ImageModelSettings, 1)
+        model_id = getattr(settings, f"{operation}_model_id", None)
+        legacy = getattr(settings, f"{operation}_legacy_mapping_id", None)
+        mapping = db.get(SiteModelProvider, legacy) if legacy else None
+        if mapping and CAPABILITIES[operation] in (mapping.legacy_prices or {}):
+            preferred, model_id = mapping.id, mapping.model_id
+        elif mapping and model_id is None:
+            model_id = mapping.model_id
+    if model_id is None:
+        raise HTTPException(503, "图片服务尚未配置，请联系管理员")
+    result = []
+    for quote in resolve_candidates(db, capability=CAPABILITIES[operation], account_id=account_id,
+                                    model_id=model_id, preferred_mapping_id=preferred, platform=platform):
+        try:
+            config = ImageConfig.model_validate(quote.image_config)
+        except ValidationError:
+            continue
+        if getattr(config, operation):
+            result.append((quote, config))
+    if not result:
+        raise HTTPException(503, "图片服务尚未配置，请联系管理员")
+    return result
+
+
+def supports(config, operation, size, quality):
+    specs = [spec for spec in config.specs if spec.operation == operation]
+    return (any((spec.size, spec.quality) == (size, quality) for spec in specs) if specs
+            else config.default_for(operation) == (size, quality))
+
+
+def priced_spec(quote, size, quality):
+    price = quote.sale_quote
+    return (any(spec["key"] == f"{size}:{quality}" for spec in price.get("specs", []))
+             if price.get("unit") == "spec" else price.get("credits_per_unit") is not None)
+
+
+def request_candidates(db, account_id, payload):
+    """按实际请求确定首选规格及可按同一报价执行的线路。"""
+    options = candidates(db, account_id, payload.operation, payload.model_id)
+    default_size, default_quality = options[0][1].default_for(payload.operation)
+    size, quality = payload.size or default_size, payload.quality or default_quality
+    options = [(quote, config) for quote, config in options
+               if supports(config, payload.operation, size, quality)
+               and priced_spec(quote, size, quality)
+               and payload.count <= config.max_count and len(payload.references) <= config.max_references]
+    if not options:
+        raise HTTPException(422, "当前图片规格、张数或参考图数量不可用")
+    return size, quality, options
+
+
+def transport_snapshot(quote, config):
+    preset = find(config.preset_id)
+    return {"model": quote.provider_model, "mapping_id": str(quote.mapping_id), "mapping_version": quote.mapping_version,
+            "connection_id": str(quote.connection_id), "connection_version": quote.connection_version,
+            "base_url": quote.base_url, "timeout": quote.timeout_seconds, "protocol": config.protocol,
+            "image_model": config.image_model, "omit_resolution": bool(preset and preset["omit_resolution"]),
+            "preset_id": config.preset_id, "preset_revision": config.preset_revision}
+
+
+def current_connection(db, transport, mapping_id, *, strict=True, model_id=None):
+    """避免使用已停用或更新后的线路发送原请求。"""
+    from uuid import UUID
+
+    mapping = db.get(SiteModelProvider, mapping_id, populate_existing=True)
+    connection = db.get(ModelConnection, UUID(transport["connection_id"]), populate_existing=True)
+    if not mapping or not mapping.enabled or not connection or not connection.enabled or not connection.encrypted_api_key:
+        return None
+    if strict and (str(mapping.model_id) != model_id or mapping.connection_id != connection.id
+                   or mapping.version != transport["mapping_version"]
+                   or connection.version != transport["connection_version"]):
+        return None
+    return connection

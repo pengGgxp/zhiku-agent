@@ -14,6 +14,7 @@ from app.cloud_computer import runtime as cloud
 
 from app.identity import auth
 from app.images import adapters as image_adapters, tasks as image_tasks, tools as image_tools
+from app.images.schemas import ImageInput
 from app.conversations import execution as conversations
 from app.agent.loop import AgentCancelled
 from app.billing.credits import ensure_account
@@ -83,7 +84,7 @@ def test_image_returns_saved_result_progress_and_per_invocation_idempotency(inli
 
 def test_status_recovery_and_wrong_worker_never_claim_bound_task(inline):
     http, db, actor, tool, _, runtime, attempts = inline
-    created = image_tasks.create(db, actor, image_tasks.ImageInput(prompt="配图"), str(tool.id),
+    created = image_tasks.create(db, actor, ImageInput(prompt="配图"), str(tool.id),
         agent_tool_execution_id=tool.id)
     identifier = UUID(created["task_id"])
     assert http.get(f"/image-tasks/{identifier}").status_code == 200
@@ -135,7 +136,7 @@ def test_stop_during_generation_keeps_actual_bytes_and_charges_once(inline, monk
 
 def test_lost_owner_cancels_only_unsubmitted_work(inline):
     _, db, actor, tool, conversation, runtime, attempts = inline
-    first = image_tasks.create(db, actor, image_tasks.ImageInput(prompt="配图"), str(tool.id),
+    first = image_tasks.create(db, actor, ImageInput(prompt="配图"), str(tool.id),
         agent_tool_execution_id=tool.id)
     conversation.active_request_id = None
     db.commit()
@@ -147,7 +148,7 @@ def test_lost_owner_cancels_only_unsubmitted_work(inline):
 
 def test_lost_submitted_image_is_uncertain_and_keeps_its_hold(inline):
     _, db, actor, tool, conversation, runtime, attempts = inline
-    task = image_tasks.create(db, actor, image_tasks.ImageInput(prompt="配图"), str(tool.id),
+    task = image_tasks.create(db, actor, ImageInput(prompt="配图"), str(tool.id),
         agent_tool_execution_id=tool.id)
     row = db.get(ImageTask, UUID(task["task_id"]))
     row.status = "running"
@@ -215,7 +216,7 @@ def test_image_terminal_failures_are_truthful_and_never_regenerated(inline, monk
     if failure == "partial":
         from app.models import ImageModelSettings, SiteModelProvider
         settings = db.get(ImageModelSettings, 1)
-        model = db.get(SiteModelProvider, settings.generate_model_id)
+        model = db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == settings.generate_model_id))
         model.image_config = {**model.image_config, "max_count": 2}
         db.commit()
         arguments["count"] = 2
@@ -334,7 +335,7 @@ def test_single_worker_generation_visual_read_document_and_replay(accounts, monk
                 return ToolResponse(None, [ToolCall("write", "write_file", {"computer_id": result["computer_id"], "path": "reports/report.html", "content": document})])
             assert result["path"] == "reports/report.html"
             return ToolResponse("配图已生成并写入报告。", [])
-    monkeypatch.setattr(conversations, "OpenAICompatibleChatProvider", lambda **k: Provider())
+    monkeypatch.setattr(conversations, "OpenAICompatibleChatProvider", Provider)
     conversation = create(http)
     if executor == "celery":
         from celery import Celery
@@ -384,6 +385,11 @@ def test_single_worker_generation_visual_read_document_and_replay(accounts, monk
     assert base64.b64decode(sources[0].split(",", 1)[1]) == png()
     assert http.get(f"/conversations/{conversation['id']}/requests/{payload['request_id']}/events").status_code == 200
     db.expire_all()
+    answer = db.scalar(select(ChatMessage).where(ChatMessage.conversation_id == UUID(conversation["id"]),
+        ChatMessage.role == "assistant"))
+    assert answer.provider_id == binding.id
+    from app.models import SiteModelProvider
+    assert answer.catalog_model_id == db.get(SiteModelProvider, binding.site_provider_id).model_id
     assert all(t.encrypted_result for t in db.scalars(select(AgentToolExecution)))
     assert all(c.agent_tool_execution_id for c in db.scalars(select(cloud.Command)))
     assert len(generations) == 1

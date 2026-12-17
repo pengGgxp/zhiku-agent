@@ -41,6 +41,10 @@ def recover_interrupted_ingestion(db):
             if not document or not job or job.state != JobState.RUNNING:
                 db.rollback()
                 continue
+            if (job.embedding_target or {}).get("type") == "managed":
+                from ..search_usage import reconcile_interrupted_embedding
+                reconcile_interrupted_embedding(db, document.knowledge_base.account_id,
+                    job.metering_id or job.id, job.id, uncertain=job.embedding_submitting)
             if (not document.is_active or document.status == DocumentStatus.DELETED
                     or not job_matches_original(document, job)):
                 job.state = JobState.CANCELLED
@@ -51,13 +55,16 @@ def recover_interrupted_ingestion(db):
                     "付费处理请求结果需要核对，暂不能重复提交",
                     request_id=str(job.metering_id or job.id),
                 )
-                document.status = DocumentStatus.FAILED
-                document.error_detail = job.error_detail = job.failure["message"]
+                preserving = job.embedding_rebuild and document.status == DocumentStatus.READY
+                job.error_detail = job.failure["message"]
+                if not preserving:
+                    document.status = DocumentStatus.FAILED
+                    document.error_detail = job.error_detail
                 for chunk in document.chunks:
                     if chunk.embedding_status == EmbeddingStatus.RUNNING:
                         chunk.embedding_status = EmbeddingStatus.FAILED
                         chunk.embedding_error = job.failure["message"]
-                if document.knowledge_base.status != KnowledgeBaseStatus.ARCHIVED:
+                if not preserving and document.knowledge_base.status != KnowledgeBaseStatus.ARCHIVED:
                     document.knowledge_base.status = KnowledgeBaseStatus.ERROR
             else:
                 job.state = JobState.QUEUED

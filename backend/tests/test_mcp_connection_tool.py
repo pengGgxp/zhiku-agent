@@ -53,7 +53,7 @@ def proposal(accounts, monkeypatch):
     monkeypatch.setattr(mcp_client, "discover", unexpected)
     monkeypatch.setattr(mcp_client, "call", unexpected)
     monkeypatch.setattr(conversations, "OpenAICompatibleChatProvider", Model)
-    events, request = send(owner, conversation_id, model["id"], query="帮我添加团队 MCP 连接")
+    events, request = send(owner, conversation_id, model["model_id"], query="帮我添加团队 MCP 连接")
     answer = events[-1].json()
     assert answer["status"] == "completed", answer
     emitted = next(event.json() for event in events if event.event == "tool_result")

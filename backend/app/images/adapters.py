@@ -11,12 +11,14 @@ from urllib.parse import quote, urlsplit
 import httpx
 from PIL import Image, UnidentifiedImageError
 
+from app.model_catalog.routing import ProviderCallError
+
 MAX_IMAGE = 20 * 1024 * 1024
 MAX_RESPONSE = 128 * 1024 * 1024
 
 
-class ImageRejected(RuntimeError):
-    pass
+class ImageRejected(ProviderCallError):
+    """确定没有受理或没有有效产出；默认不允许换供应商。"""
 
 
 class ImageUncertain(RuntimeError):
@@ -103,12 +105,17 @@ def generate(snapshot, secret, payload, references):
             "responseModalities": ["TEXT", "IMAGE"], "imageConfig": {
                 "aspectRatio": payload["size"], **resolution_options(snapshot, payload["quality"])}}}
     request_id = ""
+    received_response = False
     try:
         with httpx.stream("POST", url, headers=headers, json=parameters, data=data, files=files,
                           timeout=snapshot["timeout"], follow_redirects=False) as response:
+            received_response = True
             request_id = response.headers.get("x-request-id", "")[:200]
             if response.status_code in (400, 401, 403, 404, 422, 429):
-                raise ImageRejected(f"图片服务拒绝请求（HTTP {response.status_code}），请调整要求或联系管理员")
+                # 只将明确未受理的鉴权或限流拒绝视为可换线路。
+                # 403 可能是安全策略拒绝，不应换线路绕开。
+                raise ImageRejected("图片服务拒绝请求，请调整要求或稍后重试",
+                    retry_safe=response.status_code in (401, 429))
             if response.status_code != 200:
                 raise ImageUncertain("图片服务结果尚未确认，请勿重复生成")
             raw = bytearray()
@@ -132,17 +139,24 @@ def generate(snapshot, secret, payload, references):
         images = []
         rejected = 0
         for item in entries:
+            if not isinstance(item, dict):
+                rejected += 1
+                continue
             if item.get("b64_json"):
                 try:
                     image = base64.b64decode(item["b64_json"], validate=True)
-                except ValueError:
+                except (TypeError, ValueError):
+                    rejected += 1
+                    continue
+            elif isinstance(item.get("url"), str) and item["url"]:
+                try:
+                    image = public_image(item["url"])
+                except (ImageRejected, OSError, ValueError, http.client.HTTPException):
                     rejected += 1
                     continue
             else:
-                try:
-                    image = public_image(item["url"])
-                except ImageRejected as exc:
-                    raise ImageUncertain("图片已返回但未能下载，请核对生成结果") from exc
+                rejected += 1
+                continue
             try:
                 images.append(validate_image(image))
             except ImageRejected:
@@ -151,6 +165,10 @@ def generate(snapshot, secret, payload, references):
         if rejected:
             usage["rejected_outputs"] = rejected
         return images, request_id, usage
+    except (httpx.ConnectTimeout, httpx.ConnectError) as exc:
+        if received_response:
+            raise ImageUncertain("图片结果尚未确认，请勿重复生成", request_id) from exc
+        raise ImageRejected("图片服务暂不可用，请稍后重试", retry_safe=True) from exc
     except ImageUncertain as exc:
         exc.request_id = exc.request_id or request_id or None
         raise

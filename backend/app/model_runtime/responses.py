@@ -227,7 +227,8 @@ def stream(provider, messages, tools, tool_choice):
             provider.stream_diagnostic = "websocket"
             provider.request_observation = {"attempts": 1, "accepted_response": False}
             try:
-                for body_event in socket.events(url, provider.api_key, body):
+                for body_event in socket.events(url, provider.api_key, body,
+                        **({"routed": True} if provider.config.catalog_model_id else {})):
                     provider.request_observation["accepted_response"] = True
                     for name, data in state.feed(body_event):
                         if name == "complete":

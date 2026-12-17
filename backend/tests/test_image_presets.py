@@ -58,15 +58,14 @@ def test_independent_defaults_and_old_custom_config():
         ImageConfig.model_validate(newer)
 
 
-def test_duplicate_unpriced_and_revision_without_preset():
+def test_duplicate_specs_and_revision_without_preset():
     row = config()
     row["specs"].append(row["specs"][0].copy())
     with pytest.raises(ValidationError):
         ImageConfig.model_validate(row)
-    for patch in ({"specs": [{"operation": "generate", "size": "1024x1024", "quality": "low", "credits_per_image": None}]},
-                  {"preset_id": None}):
-        with pytest.raises(ValidationError):
-            ImageConfig.model_validate(config(**patch))
+    assert ImageConfig.model_validate(config(specs=[{"operation": "generate", "size": "1024x1024", "quality": "low"}])).specs[0].credits_per_image is None
+    with pytest.raises(ValidationError):
+        ImageConfig.model_validate(config(preset_id=None))
 
 
 def test_catalog_admin_only_and_returns_no_prices(accounts, monkeypatch):
@@ -105,11 +104,11 @@ def test_save_conflict_task_defaults_and_price_snapshot(accounts, monkeypatch):
     from sqlalchemy import select
     from app.model_catalog import providers as llm_providers
     from app.images import tasks as image_tasks
-    client, db, identity = configure(accounts, monkeypatch)
-    row = db.scalar(select(SiteModelProvider))
     image = config("gemini-2.5-flash-image")
-    image["specs"][0]["credits_per_image"] = 6
+    image["specs"][0].pop("credits_per_image")
     image["defaults"] = {"generate": {"size": "1:1", "quality": "native"}}
+    client, db, identity = configure(accounts, monkeypatch, config=image, rate="6")
+    row = db.scalar(select(SiteModelProvider))
     payload = {"name": row.name, "model": row.model, "connection_id": str(row.connection_id),
         "connection_version": 1, "version": row.version, "enabled": True, "supports_chat": False, "image_config": image}
     path = f"/site/admin/llm-providers/{row.id}"
@@ -122,13 +121,15 @@ def test_save_conflict_task_defaults_and_price_snapshot(accounts, monkeypatch):
     assert result.status_code == 202, result.text
     task = db.get(ImageTask, UUID(result.json()["task_id"]))
     assert task.payload["quality"] == "native" and task.payload["size"] == "1:1"
-    assert task.snapshot["omit_resolution"] is True
-    assert Decimal(task.snapshot["rate"]) == 6
-    image["specs"][0]["credits_per_image"] = 15
-    changed = client.put(path, json={**payload, "version": saved.json()["version"], "image_config": image})
-    assert changed.status_code == 200, changed.text
+    assert task.snapshot["candidates"][0]["omit_resolution"] is True
+    def snapshot_price(task):
+        return Decimal(task.snapshot["billing_context"]["prices"]["image_generation"]["sale_credits_per_unit"])
+    assert snapshot_price(task) == 6
+    row.catalog_model.sales_multiplier = Decimal("2.5")
+    row.catalog_model.version += 1
+    db.commit()
     db.refresh(task)
-    assert Decimal(task.snapshot["rate"]) == 6
+    assert snapshot_price(task) == 6
     assert client.post("/image-tasks", json={"prompt": "invalid", "size": "1024x1024", "idempotency_key": str(uuid4())}).status_code == 422
     db.expire_all()
     assert db.get(UserCreditAccount, UUID(identity["user"]["id"])).balance == balance - 6

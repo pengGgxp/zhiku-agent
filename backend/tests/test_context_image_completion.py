@@ -15,7 +15,7 @@ from app.conversations import jobs as conversation_jobs, execution as conversati
 from app.agent.context_windows import WindowStore
 from app.integrations.runtime import ExtensionRuntime
 from app.model_runtime.client import ChatProviderConfig, OpenAICompatibleChatProvider
-from app.model_catalog.providers import request_provider_config
+from app.model_catalog.providers import request_chat_config
 from app.models import (BillingSnapshot, ChatMessage, CreditLedgerEntry, ModelBillingSettings,
     UserCreditAccount, ModelCallUsage, ModelConnection, SiteModelProvider, UsageEvent)
 from app.model_catalog.thinking import encrypt_continuation
@@ -73,7 +73,7 @@ def reply(handler, protocol, *, tool=False, text="红色"):
 def test_image_completion_restore_compact_and_settlement(client, monkeypatch, protocol, metered):
     http, db, _ = client
     provider_id = UUID(model_id(http))
-    selected = db.get(SiteModelProvider, provider_id)
+    selected = db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == provider_id))
     selected.chat_protocol, selected.supports_images = protocol, True
     selected.context_capacity, selected.max_output_tokens = 64000, 4000
     if protocol == "chat_completions":
@@ -100,8 +100,10 @@ def test_image_completion_restore_compact_and_settlement(client, monkeypatch, pr
     factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
     encoded = base64.b64encode(PNG).decode()
     with upstream(respond) as url:
+        db.get(ModelConnection, selected.connection_id).base_url = url
+        db.commit()
         monkeypatch.setattr(conversations, "OpenAICompatibleChatProvider", lambda config:
-            OpenAICompatibleChatProvider(config=replace(config, base_url=url, site_provider_id=None)))
+            OpenAICompatibleChatProvider(config=config))
         conversation = create(http)
         conversation_id = UUID(conversation["id"])
         events, first = turn(http, str(conversation_id), "IMAGE-CURRENT-INPUT 查看 chart.png")
@@ -119,7 +121,7 @@ def test_image_completion_restore_compact_and_settlement(client, monkeypatch, pr
         if protocol == "gemini":
             assert "private-image-signature" in json.dumps(audit)
         access = access_for(http, db)
-        config = request_provider_config(db, access.user_id, provider_id)
+        config = request_chat_config(db, access.user_id, provider_id)
         store = WindowStore(access, conversation_id, config)
         with factory() as restored:
             state, items = store.load(restored)

@@ -75,7 +75,7 @@ def test_model_without_tools_does_not_claim_extension_use(accounts, monkeypatch)
             return ToolResponse("Ordinary answer", [], self.last_usage)
     monkeypatch.setattr(conversations, "OpenAICompatibleChatProvider", Model)
     chat = admin.post("/conversations",json={}).json()
-    events,_ = send(admin,chat["id"],model["id"])
+    events,_ = send(admin,chat["id"],model["model_id"])
     final = events[-1].json()
     assert final["status"] == "completed", {key: final.get(key) for key in ("status", "error_detail", "tool_events")}
     assert not final["tool_events"]
@@ -184,7 +184,7 @@ def test_real_http_mcp_in_runtime_and_streaming_conversation(accounts, monkeypat
             return ToolResponse("7. ONLY RESOURCE MARKER", [], self.last_usage)
     monkeypatch.setattr(conversations, "OpenAICompatibleChatProvider", Model)
     chat = admin.post("/conversations", json={}).json()
-    events, _ = send(admin, chat["id"], model["id"])
+    events, _ = send(admin, chat["id"], model["model_id"])
     final = events[-1].json()
     assert final["status"] == "completed", final
     assert final["content"].endswith("7. ONLY RESOURCE MARKER")
@@ -246,7 +246,7 @@ def test_generated_file_download_link_data_persists_with_chat_and_enforces_works
 
     monkeypatch.setattr(conversations, "OpenAICompatibleChatProvider", Model)
     conversation = owner.post("/conversations", json={}).json()["id"]
-    events, _ = send(owner, conversation, model["id"])
+    events, _ = send(owner, conversation, model["model_id"])
     final = events[-1].json()
     assert final["status"] == "completed", final
     artifact = next(item for item in final["tool_events"] if item["name"] == "write_file")["files"][0]

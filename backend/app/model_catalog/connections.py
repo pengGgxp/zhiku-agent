@@ -1,4 +1,5 @@
-"""Administrator-owned connections, independent of models and workspace billing."""
+"""管理供应商连接、只读模型发现及连接诊断。"""
+from datetime import datetime, timezone
 import json
 from time import monotonic
 from typing import Literal
@@ -13,11 +14,17 @@ from app.infra.db import get_db
 from app.model_catalog.providers import _encrypt_api_key, _decrypt_api_key, validate_base_url
 from app.billing.pricing import settings_locked
 from app.billing.amounts import decimal_string
+from app.billing.model_pricing import ModelMultiplier
 from app.models import ModelConnection, SiteModelProvider
 from app.identity.site_auth import site_admin
 from app.operations.site_audit import record
 
 router = APIRouter(prefix="/site/admin/model-connections", tags=["site-admin"])
+ConnectionProtocol = Literal["chat_completions", "responses", "anthropic", "gemini",
+    "openai_images", "openai_responses_images", "gemini_images", "openai_embeddings",
+    "gemini_embeddings", "openai_rerank", "cohere_rerank", "custom"]
+CHAT_PROTOCOLS = {"chat_completions", "responses", "anthropic", "gemini"}
+GEMINI_PROTOCOLS = {"gemini", "gemini_images", "gemini_embeddings"}
 PLATFORMS = [
     {"id": "deepseek", "name": "DeepSeek", "base_url": "https://api.deepseek.com", "adapter": "deepseek"},
     {"id": "bailian", "name": "阿里云百炼", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "adapter": "bailian"},
@@ -33,11 +40,12 @@ class ConnectionInput(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     website_url: str = Field(default="", max_length=1000)
     platform: Literal["deepseek", "bailian", "openai", "anthropic", "gemini", "custom"] = "custom"
-    api_protocol: Literal["chat_completions", "responses", "anthropic", "gemini"]
+    api_protocol: ConnectionProtocol
     base_url: str = Field(min_length=1, max_length=1000)
     api_key: SecretStr | None = Field(default=None, min_length=1)
     timeout_seconds: int = Field(default=60, ge=1, le=600, strict=True)
     enabled: bool = True
+    default_multiplier: ModelMultiplier | None = None
     version: int = Field(default=0, ge=0, strict=True)
 
 
@@ -63,7 +71,7 @@ def connection_for(db, row, *, refresh=False):
 
 def lock_connection(db, identifier, version=None):
     row = db.get(ModelConnection, identifier, with_for_update=True, populate_existing=True)
-    if row is None:
+    if row is None or row.deleted_at is not None:
         raise HTTPException(404, "供应商连接不存在")
     if version is not None and row.version != version:
         raise HTTPException(409, "供应商连接已更新，请重新加载后保存")
@@ -71,7 +79,7 @@ def lock_connection(db, identifier, version=None):
 
 
 def read_connection(db, row):
-    from app.model_catalog.shared_providers import unavailable_reason
+    from app.model_catalog.shared_providers import mapping_availability
     models = db.scalars(select(SiteModelProvider).where(SiteModelProvider.connection_id == row.id)).all()
     return {"id": str(row.id), "name": row.name, "platform": row.platform,
         "api_protocol": row.api_protocol, "website_url": row.website_url,
@@ -79,8 +87,7 @@ def read_connection(db, row):
         "has_api_key": bool(row.encrypted_api_key), "enabled": row.enabled, "version": row.version,
         "default_multiplier": decimal_string(row.default_multiplier),
         "model_count": len(models), "available_model_count": sum(
-            unavailable_reason(db, model, None, True) is None or bool(model.enabled and row.enabled and row.encrypted_api_key
-                and (model.image_config.get("generate") or model.image_config.get("edit"))) for model in models)}
+            mapping_availability(model, row) is None for model in models)}
 
 
 @router.get("/platforms")
@@ -116,7 +123,7 @@ def list_connections(db=Depends(get_db), actor=Depends(site_admin)):
 @router.get("/{identifier}")
 def get_connection(identifier: UUID, db=Depends(get_db), actor=Depends(site_admin)):
     row = db.get(ModelConnection, identifier)
-    if row is None:
+    if row is None or row.deleted_at is not None:
         raise HTTPException(404, "供应商连接不存在")
     return read_connection(db, row)
 
@@ -132,6 +139,8 @@ def apply_connection(row, payload):
         endpoint(row.base_url, payload.api_protocol)
     row.api_protocol = payload.api_protocol
     row.timeout_seconds, row.enabled = payload.timeout_seconds, payload.enabled
+    if payload.default_multiplier is not None:
+        row.default_multiplier = payload.default_multiplier
     if payload.api_key:
         row.encrypted_api_key = _encrypt_api_key(payload.api_key.get_secret_value())
     if row.enabled and not row.encrypted_api_key:
@@ -174,22 +183,32 @@ def update_connection(identifier: UUID, payload: ConnectionInput, db=Depends(get
 def delete_connection(identifier: UUID, payload: ConnectionVersion, db=Depends(get_db), actor=Depends(connection_writer)):
     settings_locked(db)
     row = lock_connection(db, identifier, payload.version)
-    if db.scalar(select(SiteModelProvider.id).where(SiteModelProvider.connection_id == identifier).limit(1)):
-        raise HTTPException(409, "供应商仍有模型，请停用或先移除模型")
+    if db.scalar(select(SiteModelProvider.id).where(SiteModelProvider.connection_id == identifier,
+                                                  SiteModelProvider.deleted_at.is_(None)).limit(1)):
+        raise HTTPException(409, "此供应商仍有上游模型映射，请先移除这些映射再删除供应商")
+    # 保留关联身份，不保留能访问上游的地址或凭据。
+    row.deleted_at = datetime.now(timezone.utc)
+    row.enabled = False
+    row.base_url = row.website_url = row.encrypted_api_key = ""
+    row.version += 1
     record(db, actor, "model_connections.deleted", "model_connection", row.id)
-    db.delete(row)
     db.commit()
 
 
 def discover_models(url, secret, timeout, protocol="chat_completions"):
-    # Bounded read; credentials stay on the server and are never forwarded on redirects.
+    # 列表有体积和时间上限，不向重定向目标转发凭据。
     try:
         deadline = monotonic() + min(timeout, 10)
         from app.model_runtime.responses import api_root
         root = api_root(url)
-        if protocol == "gemini" and not root.endswith(("/v1", "/v1beta")):
+        for suffix in ("/images/generations", "/images/edits", "/embeddings", "/rerank"):
+            if root.endswith(suffix):
+                root = root[:-len(suffix)]
+                break
+        gemini = protocol in GEMINI_PROTOCOLS
+        if gemini and not root.endswith(("/v1", "/v1beta")):
             root += "/v1beta"
-        headers = {"x-goog-api-key": secret} if protocol == "gemini" else {"x-api-key": secret, "anthropic-version": "2023-06-01"} if protocol == "anthropic" else {"Authorization": f"Bearer {secret}"}
+        headers = {"x-goog-api-key": secret} if gemini else {"x-api-key": secret, "anthropic-version": "2023-06-01"} if protocol == "anthropic" else {"Authorization": f"Bearer {secret}"}
         with httpx.stream("GET", f"{root}/models",
                 headers=headers, timeout=min(timeout, 10),
                 follow_redirects=False) as response:
@@ -203,29 +222,23 @@ def discover_models(url, secret, timeout, protocol="chat_completions"):
                 if len(raw) > 1024 * 1024:
                     raise HTTPException(502, "模型列表过大，请手动添加模型")
         data = json.loads(raw)
-        entries = data.get("models" if protocol == "gemini" else "data") if isinstance(data, dict) else None
+        entries = data.get("models" if gemini or protocol == "cohere_rerank" else "data") if isinstance(data, dict) else None
         if not isinstance(entries, list):
             raise ValueError("invalid model list")
-        field = "name" if protocol == "gemini" else "id"
-        return sorted({item[field].strip().removeprefix("models/") for item in entries if isinstance(item, dict)
-            and isinstance(item.get(field), str) and 0 < len(item[field].strip()) <= 200})[:1000]
+        field = "name" if gemini or protocol == "cohere_rerank" else "id"
+        aliases = (item[field].strip() for item in entries if isinstance(item, dict) and isinstance(item.get(field), str))
+        aliases = (alias.removeprefix("models/") for alias in aliases) if gemini else aliases
+        return sorted({alias for alias in aliases if 0 < len(alias) <= 200})[:1000]
     except (httpx.HTTPError, ValueError, TypeError):
         raise HTTPException(502, "未能获取模型列表，请检查连接或手动添加模型") from None
 
 
 @router.post("/{identifier}/models/discover")
 def discover(identifier: UUID, payload: ConnectionVersion, db=Depends(get_db), actor=Depends(site_admin)):
-    row = lock_connection(db, identifier, payload.version)
+    config = discovery_config(db, identifier, payload.version)
+    url, secret, timeout, protocol, version = config
     try:
-        secret = _decrypt_api_key(row.encrypted_api_key)
-    except Exception:
-        raise HTTPException(503, "连接密钥暂不可用，请重新保存密钥") from None
-    if not secret:
-        raise HTTPException(422, "请先保存供应商密钥")
-    url, timeout, version = row.base_url, row.timeout_seconds, row.version
-    db.commit()
-    try:
-        models = discover_models(url, secret, timeout, row.api_protocol) if row.api_protocol in ("anthropic", "gemini") else discover_models(url, secret, timeout)
+        models = discovered_catalog(config)
     except HTTPException:
         record(db, actor, "model_connections.discovered", "model_connection", identifier, result="failure")
         db.commit()
@@ -234,3 +247,42 @@ def discover(identifier: UUID, payload: ConnectionVersion, db=Depends(get_db), a
     record(db, actor, "model_connections.discovered", "model_connection", identifier, details={"count": len(models)})
     db.commit()
     return {"models": models, "connection_version": version}
+
+
+def discovery_config(db, identifier, version):
+    """冻结连接参数并提交读事务，不在联网期间持有锁。"""
+    row = lock_connection(db, identifier, version)
+    try:
+        secret = _decrypt_api_key(row.encrypted_api_key)
+    except Exception:
+        raise HTTPException(503, "连接密钥暂不可用，请重新保存密钥") from None
+    if not secret:
+        raise HTTPException(422, "请先保存供应商密钥")
+    config = row.base_url, secret, row.timeout_seconds, row.api_protocol, row.version
+    db.commit()
+    return config
+
+
+def discovered_catalog(config):
+    url, secret, timeout, protocol, _version = config
+    return discover_models(url, secret, timeout, protocol)
+
+
+@router.post("/{identifier}/test")
+def test_connection(identifier: UUID, payload: ConnectionVersion, db=Depends(get_db), actor=Depends(site_admin)):
+    """使用只读列表检测连接；不发起任何模型推理。"""
+    config = discovery_config(db, identifier, payload.version)
+    version = config[4]
+    started = monotonic()
+    result = {"ok": False, "protocol": config[3], "capabilities": [], "error_code": None, "error_message": None}
+    try:
+        models = discovered_catalog(config)
+        result.update(ok=True, model_count=len(models))
+    except HTTPException as exc:
+        result.update(error_code="discovery_failed", error_message=exc.detail)
+    result["latency_ms"] = round((monotonic() - started) * 1000)
+    lock_connection(db, identifier, version)
+    record(db, actor, "model_connections.tested", "model_connection", identifier,
+        result="success" if result["ok"] else "failure", details={"count": result.get("model_count", 0)})
+    db.commit()
+    return result

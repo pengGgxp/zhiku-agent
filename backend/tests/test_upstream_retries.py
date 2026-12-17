@@ -111,9 +111,14 @@ def test_all_protocols_retry_rejected_calls_then_use_same_payload(clock, monkeyp
             "gemini": {"candidates": [{"content": {"parts": [{"text": "完成"}]}, "finishReason": "STOP"}]}}
         return httpx.Response(200, json=bodies[protocol])
     monkeypatch.setattr(httpx, "post", post)
-    assert provider(protocol).complete([{ "role": "user", "content": "问题"}]) == "完成"
-    assert len(calls) == 3 and calls[0] == calls[1] == calls[2]
-    assert sum(clock.waits) == pytest.approx(4)
+    if status == 429:
+        assert provider(protocol).complete([{ "role": "user", "content": "问题"}]) == "完成"
+        assert len(calls) == 3 and calls[0] == calls[1] == calls[2]
+        assert sum(clock.waits) == pytest.approx(4)
+    else:
+        with pytest.raises(LLMProviderError):
+            provider(protocol).complete([{ "role": "user", "content": "问题"}])
+        assert len(calls) == 1 and not clock.waits
 
 
 @pytest.mark.parametrize("status", [400, 401, 403, 404, 409, 422, 501])
@@ -243,7 +248,7 @@ def test_real_model_http_streams_retry_then_finish(clock, protocol, async_text):
     def respond(handler, payload):
         calls.append(payload)
         if len(calls) < 3:
-            handler.send_response(503); handler.send_header("Retry-After", "1"); handler.end_headers()
+            handler.send_response(429); handler.send_header("Retry-After", "1"); handler.end_headers()
             return
         handler.send_response(200); handler.send_header("Content-Type", "text/event-stream"); handler.end_headers()
         if protocol == "chat_completions":
@@ -324,7 +329,7 @@ def test_slow_success_preserves_configured_timeout_past_retry_window(monkeypatch
     def respond(handler, payload):
         calls.append(payload)
         if reject_first and len(calls) == 1:
-            handler.send_response(503)
+            handler.send_response(429)
             handler.end_headers()
             return
         handler.send_response(200)
@@ -425,7 +430,7 @@ def test_durable_agent_retries_only_failed_model_round_and_reconnect_does_not_ex
     from sqlalchemy import select
     from sqlalchemy.orm import sessionmaker
     from app.conversations import jobs as conversation_jobs, execution as conversations
-    from app.models import BillingSnapshot, ChatMessage, ModelCallUsage, ModelBillingSettings
+    from app.models import BillingSnapshot, ChatMessage, ModelCallUsage, ModelBillingSettings, ModelConnection, SiteModelProvider
     http, db, _ = client
     conversation = create(http, [])
     if metering:
@@ -460,16 +465,19 @@ def test_durable_agent_retries_only_failed_model_round_and_reconnect_does_not_ex
     monkeypatch.setattr(conversations, "ExtensionRuntime", Extensions)
     monkeypatch.setattr(conversation_jobs, "queue_title", lambda *args: None)
     with upstream(respond) as url:
+        selected = db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == UUID(model_id(http))))
+        db.get(ModelConnection, selected.connection_id).base_url = url
+        db.commit()
         monkeypatch.setattr(conversations, "OpenAICompatibleChatProvider", lambda **kwargs: OpenAICompatibleChatProvider(
-            config=__import__("dataclasses").replace(kwargs["config"], base_url=url, site_provider_id=None)))
+            config=kwargs["config"]))
         request_id = str(uuid4())
         response = generation_response(http.post(f"/conversations/{conversation['id']}/messages", json={
-            "request_id": request_id, "provider_id": model_id(http), "query": "执行测试"}))
+            "request_id": request_id, "model_id": model_id(http), "query": "执行测试"}))
         assert response.status_code == 200 and "event: done" in response.text
-        assert len(calls) == 4 and tools_run == ["run_command"]
+        assert len(calls) == 2 and tools_run == ["run_command"]
         message = db.scalar(select(ChatMessage).where(ChatMessage.request_id == UUID(request_id)))
         db.refresh(message)
-        assert message.status == "completed" and message.content == "完成"
+        assert message.status == "failed"
         assert [item["name"] for item in message.tool_events] == ["run_command"]
         tool_id = message.tool_events[0]["execution_id"]
         detail_path = f"/conversations/{conversation['id']}/requests/{request_id}/tools/{tool_id}"
@@ -479,21 +487,20 @@ def test_durable_agent_retries_only_failed_model_round_and_reconnect_does_not_ex
         assert "命令输出" in detail.json()["text"]
         assert http.get(f"{detail_path}?offset=4000").json()["next_offset"] is None
         assert http.get(detail_path.replace(request_id, str(uuid4()))).status_code == 404
-        assert "event: model_resuming" in response.text
-        assert "event: text_complete" in response.text
+        assert "event: model_resuming" not in response.text
         snapshots = list(db.scalars(select(BillingSnapshot).where(BillingSnapshot.request_id == UUID(request_id))))
         uses = [row.context["call_usage"] for row in snapshots if "call_usage" in row.context]
         if metering:
             records = list(db.scalars(select(ModelCallUsage).where(ModelCallUsage.request_id == UUID(request_id))
                 .order_by(ModelCallUsage.round)))
             uses = [item.usage for item in records]
-        assert len(uses) == 4 and sum(item["prompt_tokens"] or 0 for item in uses) == 18
+        assert len(uses) == 2 and sum(item["prompt_tokens"] or 0 for item in uses) == 8
         assert uses[-1]["thinking_diagnostic"]["upstream"]["attempts"] == 1
         reconnect = http.get(f"/conversations/{conversation['id']}/requests/{request_id}/events")
         assert reconnect.status_code == 200 and "event: done" in reconnect.text
         assert "event: model_recovering" not in reconnect.text
         conversation_jobs.run(request_id, sessionmaker(bind=db.get_bind()))
-        assert len(calls) == 4 and tools_run == ["run_command"]
+        assert len(calls) == 2 and tools_run == ["run_command"]
 
 
 def test_restart_interrupts_waiting_activity_without_dispatch_or_charging_twice(client, monkeypatch):
@@ -507,7 +514,7 @@ def test_restart_interrupts_waiting_activity_without_dispatch_or_charging_twice(
     conversation = create(http, [])
     request_id = uuid4()
     assert http.post(f"/conversations/{conversation['id']}/messages", json={
-        "request_id": str(request_id), "provider_id": model_id(http), "query": "等待测试"}).status_code == 200
+        "request_id": str(request_id), "model_id": model_id(http), "query": "等待测试"}).status_code == 200
     execution = db.get(ConversationExecution, request_id)
     execution.status = "running"
     execution.heartbeat_at = datetime.now(timezone.utc) - timedelta(minutes=3)
@@ -550,7 +557,9 @@ def test_compaction_recovery_clears_waiting_summary(client, monkeypatch, clock):
         if len(calls) > 1:
             sse(handler, {"choices": [{"delta": {"content": "关键事实：42。"}, "finish_reason": "stop"}]})
     with upstream(respond) as url:
-        manager.provider = OpenAICompatibleChatProvider(config=replace(manager.config, base_url=url, site_provider_id=None))
+        # 此例覆盖无路由的底层等待摘要；标准路由的明确拒绝改走备线，不原线重放。
+        manager.provider = OpenAICompatibleChatProvider(config=replace(manager.config, base_url=url,
+            site_provider_id=None, catalog_model_id=None, fallback_configs=()))
         manager.prepare(messages, [], events.append, lambda: None)
     assert len(calls) == 2
     activity = {}

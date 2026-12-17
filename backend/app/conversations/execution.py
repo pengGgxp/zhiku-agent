@@ -48,6 +48,7 @@ async def generate(factory, conversation_id, message_id, request_id, access, hol
     continuation = None
     disconnected = False
     last_text_save = 0.0
+    provider = None
     with factory() as metering_db:
         metered = metering_db.get(ModelUsageRequest, request_id) is not None
         from app.billing.workspace import LegacyPriceMeter
@@ -115,6 +116,9 @@ async def generate(factory, conversation_id, message_id, request_id, access, hol
                 encrypted_continuation=continuation,
                 encrypted_display_thinking=encrypt_display_thinking(thinking_blocks),
                 thinking_diagnostics=thinking_diagnostics,
+                **({"provider_id": UUID(provider.config.provider_id), "provider_name": provider.config.provider_name,
+                    "model": provider.config.model} if provider and getattr(getattr(provider, "config", None),
+                        "catalog_model_id", None) and provider.config.api_key else {}),
             ))
             if row.rowcount and status != "streaming":
                 db.execute(update(Conversation).where(
@@ -176,7 +180,17 @@ async def generate(factory, conversation_id, message_id, request_id, access, hol
         yield emit("phase", {"phase": "planning"})
         provider = OpenAICompatibleChatProvider(config=provider_config)
         provider.resource_context = (factory, access)
-        if not manual and isinstance(getattr(provider, "config", None), ChatProviderConfig):
+        if getattr(provider_config, "catalog_model_id", None):
+            from app.model_catalog.providers import load_chat_key
+
+            def load_route(config):
+                with factory() as db:
+                    access.revalidate(db)
+                    return load_chat_key(db, config)
+
+            provider.load_route = load_route
+        if (not manual and isinstance(getattr(provider, "config", None), ChatProviderConfig)
+                and not provider.config.catalog_model_id):
             from app.model_catalog.providers import refresh_chat_credentials
 
             def refresh_credentials():
@@ -349,7 +363,7 @@ async def generate(factory, conversation_id, message_id, request_id, access, hol
         citations, traces = agent_run.citations, agent_run.traces
         web_sources = agent_run.web_sources
         # 加密副本供旧版展示与导出读取，有效上下文不依赖此副本恢复。
-        continuation = encrypt_continuation(provider_config, agent_run.protocol_messages)
+        continuation = encrypt_continuation(getattr(provider, "config", provider_config), agent_run.protocol_messages)
         _, active = await run_in_threadpool(save)
         if not active:
             return

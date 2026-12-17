@@ -175,7 +175,7 @@ def test_durable_command_link_delivery_and_replay(accounts, resource_store, monk
             result = json.loads(observed[-1]["content"])
             return ToolResponse(f"请查看 [中文报告.pptx]({result['url']})。", [])
 
-    monkeypatch.setattr(conversations, "OpenAICompatibleChatProvider", lambda **_: Provider())
+    monkeypatch.setattr(conversations, "OpenAICompatibleChatProvider", Provider)
     conversation = create(http)
     from app.cloud_computer import runtime as cloud_computer
     actor = access_for(http, db)

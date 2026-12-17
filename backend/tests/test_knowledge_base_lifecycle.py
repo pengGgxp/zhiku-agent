@@ -34,10 +34,10 @@ def test_knowledge_base_can_be_edited_archived_and_restored(accounts):
     assert all(item["id"] != str(knowledge_base_id)
         for item in owner.get("/conversations/knowledge-catalog").json()["knowledge_bases"])
     blocked_mention = owner.post(f"/conversations/{conversation['id']}/messages", json={
-        "provider_id": str(uuid4()), "request_id": str(uuid4()), "query": "搜索归档资料",
+        "model_id": str(uuid4()), "request_id": str(uuid4()), "query": "搜索归档资料",
         "knowledge_base_ids": [str(knowledge_base_id)],
     })
-    assert blocked_mention.status_code == 409
+    assert blocked_mention.status_code == 409, blocked_mention.text
 
     restored = owner.post(f"/knowledge-bases/{knowledge_base_id}/restore")
     assert restored.status_code == 200, restored.text

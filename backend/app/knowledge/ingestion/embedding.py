@@ -2,6 +2,7 @@ import math
 import time
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote as url_quote
 
 import httpx
 
@@ -53,16 +54,50 @@ class OpenAICompatibleEmbeddingProvider:
     # A conservative limit also accepted by the configured DashScope endpoint.
     MAX_BATCH_SIZE = 20
 
-    def __init__(self, settings: Settings | None = None):
+    def __init__(self, settings: Settings | None = None, quote: Any | None = None):
         self.settings = settings or get_settings()
+        # route-sol 的 RoutingQuote 只在本次调用内存中携带密钥；旧环境调用
+        # 仍完全沿用 Settings，不把供应商凭据写入文档或任务。
+        self.quote = quote
+        self.last_input_tokens: int | None = None
+
+    def _quote_value(self, name: str, default: Any = None) -> Any:
+        if self.quote is None:
+            return default
+        if isinstance(self.quote, dict):
+            return self.quote.get(name, default)
+        return getattr(self.quote, name, default)
+
+    @property
+    def _base_url(self) -> str | None:
+        return self.settings.embedding_base_url if self.quote is None else self._quote_value("base_url")
+
+    @property
+    def _api_key(self) -> str | None:
+        value = self._quote_value("api_key")
+        if self.quote is not None:
+            return value.get_secret_value() if hasattr(value, "get_secret_value") else str(value) if value else None
+        return self.settings.embedding_api_key.get_secret_value() if self.settings.embedding_api_key else None
+
+    @property
+    def _model(self) -> str | None:
+        return self.settings.embedding_model if self.quote is None else self._quote_value("provider_model")
+
+    @property
+    def _dimension(self) -> int:
+        return self.settings.embedding_dimension if self.quote is None else self._quote_value("dimension")
+
+    @property
+    def _timeout(self) -> float:
+        return self._quote_value("timeout_seconds", self.settings.embedding_timeout_seconds)
 
     @property
     def status(self) -> EmbeddingStatus:
         return EmbeddingStatus(
-            configured=self.settings.embedding_configured,
-            provider="openai-compatible" if self.settings.embedding_configured else None,
-            model=self.settings.embedding_model or None,
-            dimension=self.settings.embedding_dimension,
+            configured=bool(self._base_url and self._api_key and self._model),
+            provider=self._quote_value("provider_name", "openai-compatible") if self._base_url else None,
+            model=self._model or None,
+            dimension=self._dimension,
         )
 
     def embed_texts(self, texts: list[str], *, retry_policy: RetryPolicy | None = None,
@@ -70,7 +105,7 @@ class OpenAICompatibleEmbeddingProvider:
                     batch_success=None) -> list[list[float]]:
         if not texts:
             return []
-        if not self.settings.embedding_configured:
+        if not self.status.configured:
             raise EmbeddingConfigurationError(
                 "Embedding is not configured. Set EMBEDDING_BASE_URL, "
                 "EMBEDDING_API_KEY, and EMBEDDING_MODEL."
@@ -93,7 +128,7 @@ class OpenAICompatibleEmbeddingProvider:
 
     def embed_batch(self, texts: list[str]) -> list[list[float]]:
         """Embed one provider-sized batch without layering another retry policy."""
-        if not self.settings.embedding_configured:
+        if not self.status.configured:
             raise EmbeddingConfigurationError(
                 "Embedding is not configured. Set EMBEDDING_BASE_URL, "
                 "EMBEDDING_API_KEY, and EMBEDDING_MODEL."
@@ -117,7 +152,7 @@ class OpenAICompatibleEmbeddingProvider:
                 batch_start()
             try:
                 vectors = self._embed_batch(texts, timeout=min(
-                    self.settings.embedding_timeout_seconds, remaining))
+                     self._timeout, remaining))
             except EmbeddingProviderError as error:
                 if batch_rejected and not error.uncertain:
                     batch_rejected()
@@ -145,18 +180,35 @@ class OpenAICompatibleEmbeddingProvider:
         raise failure
 
     def _embed_batch(self, texts: list[str], *, timeout: float | None = None) -> list[list[float]]:
-        url = self._embeddings_url(self.settings.embedding_base_url or "")
+        self.last_input_tokens = None
+        base_url = self._base_url or ""
+        url = self._embeddings_url(base_url)
         headers = {
-            "Authorization": f"Bearer {self.settings.embedding_api_key.get_secret_value()}",
+            "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
         }
-        payload = {"model": self.settings.embedding_model, "input": texts}
+        payload = {"model": self._model, "input": texts}
+        gemini = self._quote_value("api_protocol") in {"gemini", "gemini_embeddings"}
+        if gemini:
+            model = "models/" + url_quote(self._model.removeprefix("models/"), safe="")
+            root = base_url.rstrip("/")
+            if "/models/" in root:
+                root = root.split("/models/", 1)[0]
+            if not root.endswith(("/v1", "/v1beta")):
+                root += "/v1beta"
+            url = f"{root}/{model}:batchEmbedContents"
+            headers = {"x-goog-api-key": self._api_key}
+            payload = {"requests": [{"model": model, "content": {"parts": [{"text": text}]},
+                                     "outputDimensionality": self._dimension} for text in texts]}
+        elif self.quote is not None:
+            from app.model_runtime.responses import api_root
+            url = self._embeddings_url(api_root(base_url))
         try:
             response = httpx.post(
                 url,
                 headers=headers,
                 json=payload,
-                timeout=self.settings.embedding_timeout_seconds if timeout is None else timeout,
+                 timeout=self._timeout if timeout is None else timeout,
             )
         except httpx.HTTPError as exc:
             safe_connection = isinstance(
@@ -189,7 +241,16 @@ class OpenAICompatibleEmbeddingProvider:
         except ValueError as exc:
             raise EmbeddingProviderError("Embedding provider returned invalid JSON", uncertain=True) from exc
         try:
-            return self._parse_embeddings(body, expected_count=len(texts))
+            if gemini and isinstance(body, dict) and isinstance(body.get("embeddings"), list):
+                body = {**body, "data": [{"index": index, "embedding": row.get("values")}
+                    for index, row in enumerate(body["embeddings"]) if isinstance(row, dict)]}
+            vectors = self._parse_embeddings(body, expected_count=len(texts))
+            usage = body.get("usage") or body.get("usageMetadata")
+            if isinstance(usage, dict):
+                self.last_input_tokens = next((usage[key] for key in (
+                    "input_tokens", "prompt_tokens", "total_tokens", "promptTokenCount", "totalTokenCount")
+                    if type(usage.get(key)) is int and 0 <= usage[key] <= 2_147_483_647), None)
+            return vectors
         except EmbeddingProviderError as exc:
             exc.uncertain = True
             raise
@@ -213,9 +274,9 @@ class OpenAICompatibleEmbeddingProvider:
             values = item.get("embedding")
             if index < 0 or index >= expected_count or not isinstance(values, list):
                 raise EmbeddingProviderError("Embedding response contains an invalid item")
-            if len(values) != self.settings.embedding_dimension:
+            if len(values) != self._dimension:
                 raise EmbeddingProviderError(
-                    f"Expected embedding dimension {self.settings.embedding_dimension}, got {len(values)}"
+                    f"Expected embedding dimension {self._dimension}, got {len(values)}"
                 )
             try:
                 vector = [float(value) for value in values]
