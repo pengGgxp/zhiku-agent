@@ -1,0 +1,132 @@
+import type { ChatPrices, ModelPrice, ModelPrices } from "../../lib/unified-models/types";
+import {
+  capabilityLabels, chatPriceParent, chatPriceWithInheritance, chatSegments, defaultPriceUnit,
+  unitLabel, type ImageCapability,
+} from "../models/unified-types";
+
+export type ImagePriceMode = "images" | "spec";
+export type ImagePriceDrafts = Partial<Record<ImageCapability, Partial<Record<ImagePriceMode, ModelPrice | null>>>>;
+export type PricingSide = "sale" | "cost";
+
+/** 切换时仅保留当前计价方式可提交的字段；未选方式的草稿单独暂存。 */
+export function switchImageMode(
+  prices: ModelPrices, drafts: ImagePriceDrafts, capability: ImageCapability, mode: ImagePriceMode,
+): { prices: ModelPrices; drafts: ImagePriceDrafts } {
+  const current = prices[capability] ?? { ...defaultPriceUnit(capability), credits_per_unit: null };
+  if (current.unit === mode) return { prices, drafts };
+  const modes = drafts[capability] ?? {};
+  const previous = current.unit === "spec" ? "spec" : "images";
+  const remembered = modes[mode];
+  const next = { ...prices };
+  if (remembered === null) delete next[capability];
+  else next[capability] = cleanImagePrice(remembered ?? { unit: mode, unit_size: 1, credits_per_unit: null, enabled: current.enabled });
+  return {
+    prices: next,
+    drafts: { ...drafts, [capability]: { ...modes, [previous]: prices[capability] ? cleanImagePrice(current) : null } },
+  };
+}
+
+function cleanImagePrice(price: ModelPrice): ModelPrice {
+  const { specs, ...scalar } = price;
+  return price.unit === "spec"
+    ? { ...scalar, unit_size: 1, credits_per_unit: null, specs: specs ?? [] }
+    : scalar;
+}
+
+/** 对齐服务端回读空规格数组与切换后草稿的形状，不把恢复原方式误判为改价。 */
+export function normalizePriceDraft(source: ModelPrices): ModelPrices {
+  const prices = { ...source };
+  if (source.image_generation) prices.image_generation = cleanImagePrice(source.image_generation);
+  if (source.image_edit) prices.image_edit = cleanImagePrice(source.image_edit);
+  return prices;
+}
+
+export function validUnitSize(value: number) {
+  return Number.isInteger(value) && value >= 1 && value <= 2_147_483_647;
+}
+
+export function validCredits(value: string) {
+  return /^\d+(?:\.\d{1,4})?$/.test(value.trim()) && Number(value) <= 2_147_483_647;
+}
+
+type PricePayload = { prices: ModelPrices; error?: never } | { prices?: never; error: string };
+
+/** 只提交已配置的价格；成本可单项覆盖，售价的对话输入/输出必须成对。 */
+export function pricingPayload(draft: ModelPrices, side: PricingSide): PricePayload {
+  const { chat, ...others } = draft;
+  const prices: ModelPrices = {};
+  const tokens: ChatPrices = {};
+  for (const { key, label } of chatSegments) {
+    const price = chat?.[key];
+    if (!price) continue;
+    if (price.credits_per_unit === null || price.credits_per_unit.trim() === "") {
+      if (side === "cost" || chatPriceParent(key)) continue;
+      return { error: `请填写${label}的基准积分，免费请输入 0。` };
+    }
+    if (!validUnitSize(price.unit_size) || !validCredits(price.credits_per_unit)) {
+      return { error: `请检查${label}的单位数量和积分（最多四位小数）。` };
+    }
+    tokens[key] = { unit: "tokens", unit_size: price.unit_size,
+      credits_per_unit: price.credits_per_unit.trim(), enabled: price.enabled };
+  }
+  if (Object.keys(tokens).length) {
+    if (side === "sale" && (!tokens.input_tokens || !tokens.output_tokens)) {
+      return { error: "请同时填写对话输入和输出的基准积分，免费请输入 0。" };
+    }
+    prices.chat = tokens;
+  }
+
+  for (const key of ["image_generation", "image_edit", "embedding", "rerank"] as const) {
+    const entry = others[key];
+    if (!entry) continue;
+    const label = capabilityLabels[key];
+    const price = key === "image_generation" || key === "image_edit" ? cleanImagePrice(entry) : entry;
+    if (price.unit === "spec") {
+      const specs = price.specs ?? [];
+      if (specs.length < 1 || specs.length > 100) return { error: `${label}须填写 1–100 个规格价格。` };
+      const keys = new Set<string>();
+      const sanitized = [];
+      for (const [index, spec] of specs.entries()) {
+        const key = spec.key.trim();
+        if (key.length > 120 || !/^[^\s:]+:[^\s:]+$/.test(key) || keys.has(key)) {
+          return { error: `${label}第 ${index + 1} 项须填写唯一的规格标识（尺寸:质量）。` };
+        }
+        if (!validUnitSize(spec.unit_size) || spec.credits_per_unit === null || !validCredits(spec.credits_per_unit)) {
+          return { error: `${label}规格 ${key} 的积分无效，免费请输入 0。` };
+        }
+        keys.add(key);
+        sanitized.push({ ...spec, key, credits_per_unit: spec.credits_per_unit.trim() });
+      }
+      prices[key] = { ...price, specs: sanitized };
+      continue;
+    }
+    const credits = price.credits_per_unit?.trim() || null;
+    if (credits === null && side === "cost" && price.unit !== "free" && !key.startsWith("image_") && price.enabled) continue;
+    if (credits === null && price.enabled && price.unit !== "free") {
+      return { error: `请填写${label}的${side === "sale" ? "基准" : "成本"}积分，免费请输入 0。` };
+    }
+    if (!validUnitSize(price.unit_size) || (credits !== null && !validCredits(credits))) {
+      return { error: `请检查${label}的单位数量和积分（最多四位小数）。` };
+    }
+    prices[key] = { ...price, credits_per_unit: credits };
+  }
+  return { prices };
+}
+
+/** 保存前预览与旧价冲突复用同一口径，显示实际继承来源、金额及单位。 */
+export function describePrice(prices: unknown): string {
+  if (!prices || typeof prices !== "object") return "—";
+  if (!("unit" in prices)) {
+    return chatSegments.map(({ key, label }) => {
+      const { price, inheritedFrom } = chatPriceWithInheritance(prices as ChatPrices, key);
+      const rate = price ? `${price.credits_per_unit ?? "待配置"} / ${unitLabel(price.unit, price.unit_size)}` : "待配置";
+      const source = inheritedFrom && chatSegments.find((segment) => segment.key === inheritedFrom)?.label;
+      return `${label} ${rate}${source ? `（继承${source}）` : ""}`;
+    }).join("；");
+  }
+  const price = prices as ModelPrice;
+  if (price.unit === "spec" && price.specs?.length) {
+    return price.specs.map((spec) => `${spec.key} ${spec.credits_per_unit ?? "待配置"} / ${unitLabel("images", spec.unit_size)}`).join("；");
+  }
+  return `${price.credits_per_unit ?? "待配置"} / ${unitLabel(price.unit, price.unit_size)}`;
+}

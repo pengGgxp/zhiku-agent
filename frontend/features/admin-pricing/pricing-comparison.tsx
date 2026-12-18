@@ -11,6 +11,7 @@ import {
   comparisonStatusText,
   costMultiplierText,
   costSourceText,
+  inheritanceText,
   lineReasonText,
   quoteText,
 } from "./pricing-comparison-labels";
@@ -49,6 +50,7 @@ export function ComparisonView({ rows }: { rows: PricingComparisonRow[] }) {
             <span className="unified-sale-caption">标准售价</span>
             <strong className="unified-margin-value">{saleText}</strong>
             {unitText && <small>{unitText}</small>}
+            {row.sale?.inherited_from && <small>{inheritanceText(row.sale)}</small>}
           </div>
         </div>
         {row.lines.length === 0 && <p className="admin-empty unified-comparison-empty">该维度暂无关联线路。</p>}
@@ -74,6 +76,7 @@ function ComparisonLineView({ line }: { line: PricingComparisonLine }) {
       <span className="unified-cell-label">线路成本</span>
       <strong>{quoteText(line.cost)}</strong>
       <small>{costSourceText(line.cost_source)}</small>
+      {line.cost?.inherited_from && <small>{inheritanceText(line.cost)}</small>}
     </div>
     <div className="unified-comparison-cell" role="cell">
       <span className="unified-cell-label">换算到售价单位</span>
@@ -94,7 +97,8 @@ function ComparisonLineView({ line }: { line: PricingComparisonLine }) {
       <span className="unified-cell-label">应用后（试算）</span>
       {line.cost_changes_on_apply
         ? <>
-          <strong>{line.after_cost?.credits_per_unit ?? "待配置"}</strong>
+          <strong>{quoteText(line.after_cost)}</strong>
+          {line.after_cost?.inherited_from && <small>{inheritanceText(line.after_cost)}</small>}
           <small>毛利 {line.after_gross_margin_credits ?? "—"}</small>
         </>
         : <span className="unified-muted">不变</span>}

@@ -6,6 +6,7 @@
 
 import {
   capabilityLabels,
+  chatSegmentLabel,
   chatSegments,
   compactDecimal,
   unitLabel,
@@ -79,4 +80,8 @@ export function comparisonDimLabel(row: PricingComparisonRow) {
 export function quoteText(quote: PriceQuote | null) {
   if (!quote) return "—";
   return `${quote.credits_per_unit ?? "待配置"} / ${unitLabel(quote.unit, quote.unit_size)}`;
+}
+
+export function inheritanceText(quote: PriceQuote | null) {
+  return quote?.inherited_from ? `继承${chatSegmentLabel(quote.inherited_from)}` : "";
 }
