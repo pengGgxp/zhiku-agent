@@ -398,7 +398,9 @@ def compact(conversation_id: UUID, payload: ContextRequest,
         raise HTTPException(409, "请先停止或等待当前操作完成")
     config = request_chat_config(db, access.user_id, payload.model_id,
         payload.thinking_option_id, payload.thinking_config_version)
-    if not config.context_capacity or not config.max_output_tokens:
+    from app.agent.conversation_context import input_budget
+
+    if input_budget(config) is None:
         raise HTTPException(409, "上下文保护未就绪，请联系管理员配置模型容量")
     factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
     runtime = ExtensionRuntime(factory, access,

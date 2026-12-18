@@ -133,7 +133,7 @@ def operations_overview(db=Depends(get_db), actor=Depends(site_admin)):
         *within(SiteAuditEvent.created_at, today, now))
     active_accounts = db.scalar(select(func.count()).select_from(metered.union(sign_ins).subquery()))
     metered_accounts = db.scalar(select(func.count()).select_from(metered.distinct().subquery()))
-    models = db.scalars(select(CatalogModel)).all()
+    models = db.scalars(select(CatalogModel).where(CatalogModel.retired_at.is_(None))).all()
     statuses = Counter(item["status"] for item in load_model_readiness(db, models).values())
     readiness = {"total": len(models), **{status: statuses[status] for status in ("ready", "partial", "blocked")}}
     todos = [

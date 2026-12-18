@@ -7,7 +7,8 @@ from sqlalchemy import select
 
 from app.knowledge import routes
 from app.model_runtime.client import OpenAICompatibleChatProvider
-from app.models import CatalogModel, KnowledgeBase, LLMProviderConfig, ModelBillingSettings, ModelCallUsage, ModelConnection, SiteModelProvider, UsageEvent
+from app.models import (CatalogModel, CreditLedgerEntry, KnowledgeBase, LLMProviderConfig, ModelBillingSettings,
+                        ModelCallUsage, ModelConnection, SiteModelProvider, UsageEvent)
 from test_auth import accounts
 from test_conversations import add_document
 from test_shared_providers import provider, setup_site
@@ -61,3 +62,38 @@ def test_answer_fallback_freezes_sale_and_records_actual_mapping(accounts, monke
         assert len(attempts) == 2 and attempts[-1].provider_id == binding.id
         assert {value["mapping_id"] for value in attempts[-1].prices.values()} == {str(alternate.id)}
         assert {Decimal(value["cost_credits_per_unit"]) for value in attempts[-1].prices.values()} == {Decimal(6)}
+
+
+def test_rag_budget_only_sends_whole_selected_evidence_and_never_charges_for_budget_refusal(accounts, monkeypatch):
+    http, db, _ = setup_site(accounts, monkeypatch)
+    mapping = provider(http)
+    catalog = db.get(CatalogModel, UUID(mapping["model_id"]))
+    catalog.technical_parameters = {"context_window": 4096, "max_input_tokens": 650, "max_output_tokens": 120}
+    db.commit()
+    library = http.post("/knowledge-bases", json={"name": "Evidence"}).json()
+    library_row = db.get(KnowledgeBase, UUID(library["id"]))
+    add_document(db, library_row, "needle island " + "too large full source " * 100)
+    add_document(db, library_row, "needle is supported evidence")
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append(kwargs["json"])
+        return httpx.Response(200, json={"choices": [{"message": {"content": "supported answer"}}],
+            "usage": {"prompt_tokens": 200, "completion_tokens": 10}})
+
+    monkeypatch.setattr(httpx, "post", post)
+    path = f"/knowledge-bases/{library['id']}/answer"
+    data = {"model_id": mapping["model_id"], "query": "needle"}
+    response = http.post(path, json=data)
+    assert response.status_code == 200 and not response.json()["refused"], response.text
+    assert [citation["text"] for citation in response.json()["citations"]] == ["needle is supported evidence"]
+    assert len(calls) == 1 and calls[0]["max_tokens"] == 120
+    assert "too large full source" not in str(calls[0])
+    assert response.json()["citations"][0]["chunk_id"] in str(calls[0])
+    baseline = len(db.scalars(select(CreditLedgerEntry)).all())
+    catalog.technical_parameters = {**catalog.technical_parameters, "max_input_tokens": 20}
+    db.commit()
+    refusal = http.post(path, json=data)
+    assert refusal.status_code == 200 and refusal.json()["refused"], refusal.text
+    assert refusal.json()["refusal_reason"] == "context_capacity_exceeded" and refusal.json()["citations"] == []
+    assert len(calls) == 1 and len(db.scalars(select(CreditLedgerEntry)).all()) == baseline

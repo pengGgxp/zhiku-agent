@@ -258,7 +258,7 @@ def test_skill_and_mcp_results_only_count_when_sent_to_model(metered, monkeypatc
     generation_response(response)
     db.expire_all()
     events = db.scalars(select(UsageEvent).where(UsageEvent.request_id == identifier)).all()
-    assert {row.capability for row in events} == set(billing.CAPABILITIES)
+    assert {row.capability for row in events} == {"llm_input_tokens", "llm_output_tokens"}
     assert sum(row.units for row in events if row.capability == "llm_input_tokens") == 600
     assert sum(row.units for row in events if row.capability == "llm_output_tokens") == 60
     assert db.get(ModelUsageRequest, identifier).credits == Decimal("0.78")

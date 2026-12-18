@@ -50,7 +50,10 @@ def main():
     if sys.argv[1:] == ["models", "migrate"]:
         from app.model_catalog.shared_providers import migrate_connections
         with SessionLocal() as db:
-            count = migrate_connections(db, get_settings())
+            try:
+                count = migrate_connections(db, get_settings())
+            except ValueError as exc:
+                raise SystemExit(str(exc)) from exc
             db.commit()
             print(f"Migrated {count} model associations; credentials were not printed.")
         return

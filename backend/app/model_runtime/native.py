@@ -9,7 +9,7 @@ from urllib.parse import quote
 import httpx
 from httpx_sse import EventSource
 
-from .client import LLMConfigurationError, LLMProviderError, LLMUsage, ToolCall, ToolResponse
+from .client import LLMConfigurationError, LLMProviderError, LLMUsage, ToolCall, ToolResponse, _parse_usage, token_count
 from app.infra.upstream_retries import model_post, model_astream
 
 
@@ -111,7 +111,9 @@ def request(provider, messages, tools=None, tool_choice="auto", temperature=0.0,
     if native == "anthropic":
         url = root if root.endswith("/messages") else root + "/messages"
         body = {"model": provider.model, "messages": contents, "max_tokens": config.max_output_tokens or 4096,
-                "stream": streaming, "temperature": temperature}
+                 "stream": streaming}
+        if config.supports_temperature is not False:
+            body["temperature"] = temperature
         if system:
             body["system"] = "\n\n".join(system)
         thinking = config.thinking
@@ -136,7 +138,9 @@ def request(provider, messages, tools=None, tool_choice="auto", temperature=0.0,
             root += "/v1beta"
         action = "streamGenerateContent?alt=sse" if streaming else "generateContent"
         url = f"{root}/models/{quote(provider.model.removeprefix('models/'), safe='')}:{action}"
-        body = {"contents": contents, "generationConfig": {"temperature": temperature}}
+        body = {"contents": contents, "generationConfig": {}}
+        if config.supports_temperature is not False:
+            body["generationConfig"]["temperature"] = temperature
         if config.max_output_tokens:
             body["generationConfig"]["maxOutputTokens"] = config.max_output_tokens
         thinking = config.thinking
@@ -159,27 +163,69 @@ def request(provider, messages, tools=None, tool_choice="auto", temperature=0.0,
     return url, headers, body
 
 
+def anthropic_usage(usage):
+    """Messages 的普通输入、读取和创建互斥；按明确回执拆分期限。"""
+    if not isinstance(usage, dict) or not usage:
+        return None
+    diagnostics = []
+
+    def count(raw, key):
+        value = raw.get(key)
+        parsed = token_count(value)
+        if value is not None and parsed is None:
+            diagnostics.append(f"invalid_{key}")
+        return parsed
+
+    ordinary = count(usage, "input_tokens")
+    output = count(usage, "output_tokens")
+    cached = count(usage, "cache_read_input_tokens")
+    total_write = count(usage, "cache_creation_input_tokens")
+    ttl = usage.get("cache_creation")
+    if ttl is not None and not isinstance(ttl, dict):
+        diagnostics.append("invalid_cache_creation_breakdown")
+    five = count(ttl, "ephemeral_5m_input_tokens") if isinstance(ttl, dict) else None
+    hour = count(ttl, "ephemeral_1h_input_tokens") if isinstance(ttl, dict) else None
+    tier_units = (five or 0) + (hour or 0)
+    if total_write is not None and (
+            tier_units > total_write or (five is not None and hour is not None and tier_units != total_write)):
+        # 明细与总量矛盾时只采用已确认的总量，不猜具体期限。
+        five = hour = None
+        diagnostics.append("conflicting_cache_creation_breakdown")
+    creation_status = ("reported" if any(value is not None for value in (total_write, five, hour)) else
+                       "invalid" if any("cache_creation" in reason or "ephemeral" in reason for reason in diagnostics)
+                       else "missing")
+    if all(value is None for value in (ordinary, output, cached, total_write, five, hour)):
+        return None
+    prompt = (ordinary + (cached or 0) + (total_write if total_write is not None else (five or 0) + (hour or 0))
+              if ordinary is not None else None)
+    return LLMUsage(prompt_tokens=prompt, ordinary_input_tokens=ordinary, completion_tokens=output,
+                    cached_input_tokens=cached, cache_status=("reported" if cached is not None else
+                    "invalid" if usage.get("cache_read_input_tokens") is not None else "missing"),
+                    cache_creation_input_tokens=total_write, cache_creation_5m_input_tokens=five,
+                    cache_creation_1h_input_tokens=hour, cache_creation_status=creation_status,
+                    diagnostics=tuple(diagnostics))
+
+
 def observe_usage(provider, body):
-    """Keep confirmed cumulative usage even if the accepted response later breaks."""
+    """保留已确认的累计用量，即使接受后的流中断。"""
     native = provider.config.api_protocol
     if native == "anthropic":
-        usage = body.get("usage", {})
-        if not usage:
-            return
-        cached = usage.get("cache_read_input_tokens", 0)
-        prompt = usage.get("input_tokens")
-        provider.last_usage = LLMUsage(prompt_tokens=(prompt + cached + usage.get("cache_creation_input_tokens", 0)) if prompt is not None else None,
-            completion_tokens=usage.get("output_tokens"), cached_input_tokens=cached, cache_status="reported")
+        measured = anthropic_usage(body.get("usage"))
     else:
-        usage = body.get("usageMetadata", {})
-        if not usage:
+        usage = body.get("usageMetadata")
+        if not isinstance(usage, dict):
             return
-        cached = usage.get("cachedContentTokenCount", 0)
-        completion = usage.get("candidatesTokenCount")
-        thoughts = usage.get("thoughtsTokenCount", 0)
-        provider.last_usage = LLMUsage(prompt_tokens=usage.get("promptTokenCount"),
-            completion_tokens=completion + thoughts if completion is not None else None,
-            cached_input_tokens=cached, cache_status="reported", reasoning_tokens=thoughts)
+        # Gemini 缓存读取是总提示词的子集；GenerateContent 不上报本次创建量。
+        completion = token_count(usage.get("candidatesTokenCount"))
+        thoughts = token_count(usage.get("thoughtsTokenCount"))
+        measured = _parse_usage({"prompt_tokens": usage.get("promptTokenCount"),
+            "completion_tokens": completion + (thoughts or 0) if completion is not None else thoughts,
+            "total_tokens": usage.get("totalTokenCount"),
+            "prompt_tokens_details": {"cached_tokens": usage["cachedContentTokenCount"]}
+            if "cachedContentTokenCount" in usage else None,
+            "completion_tokens_details": {"reasoning_tokens": thoughts}})
+    if measured is not None:
+        provider.last_usage = measured
 
 
 def result(provider, body):
@@ -254,6 +300,8 @@ class NativeStream:
             raise LLMProviderError("模型流式返回错误，请重试")
         if kind == "message_start":
             self.body.update(event["message"])
+            if not isinstance(self.body.get("usage"), dict):
+                self.body["usage"] = {}
             observe_usage(self.provider, self.body)
         elif kind == "content_block_start":
             self.blocks[event["index"]] = {"part": deepcopy(event["content_block"]), "json": ""}
@@ -273,7 +321,12 @@ class NativeStream:
                 yield ("delta" if field == "text" else "thinking_delta"), {"text": text}
         elif kind == "message_delta":
             self.body.update(event.get("delta", {}))
-            self.body["usage"].update(event.get("usage", {}))
+            usage = event.get("usage")
+            if isinstance(usage, dict):
+                previous = self.body["usage"].get("cache_creation")
+                if isinstance(previous, dict) and isinstance(usage.get("cache_creation"), dict):
+                    usage = {**usage, "cache_creation": {**previous, **usage["cache_creation"]}}
+                self.body["usage"].update(usage)
             observe_usage(self.provider, self.body)
         elif kind == "message_stop":
             self.finished = True

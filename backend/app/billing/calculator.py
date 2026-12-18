@@ -17,7 +17,9 @@ Money = Annotated[str, Field(pattern=r"^(?:0|[1-9][0-9]{0,8})(?:\.[0-9]{1,8})?$"
 
 class QuoteInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    capability: Literal["llm_input_tokens", "llm_cached_input_tokens", "llm_output_tokens", "ocr_pages", "embedding_tokens", "web_search", "web_fetch", "storage_package"]
+    capability: Literal["llm_input_tokens", "llm_cached_input_tokens", "llm_cache_creation_input_tokens",
+                        "llm_cache_creation_5m_input_tokens", "llm_cache_creation_1h_input_tokens",
+                        "llm_output_tokens", "ocr_pages", "embedding_tokens", "web_search", "web_fetch", "storage_package"]
     unit_size: int = Field(ge=1, le=2_147_483_647)
     cost_yuan: Money
     profit_yuan: Money

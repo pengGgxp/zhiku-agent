@@ -115,7 +115,10 @@ class ContextManager:
             return "steered", block
 
     def output_budget(self, calls=1):
-        return max(300, min(4000, (input_budget(self.config) or 24000) // 4 // max(1, calls)))
+        budget = input_budget(self.config)
+        if budget is None:
+            budget = 24000
+        return max(1, min(4000, budget // 4 // max(1, calls)))
 
     def result_projections(self, db=None):
         complete, pending = groups(self.items)
@@ -483,7 +486,7 @@ class ContextManager:
             # System/tool schemas cannot be compacted. Shrink history while
             # leaving a bounded handoff allowance above that fixed floor.
             budget = min(budget, before - 1, max(math.floor(before * .65), fixed + 1024))
-        trigger = min(budget, math.floor(self.config.context_capacity * 0.9))
+        trigger = min(budget, self.config.context_capacity * 9 // 10) if self.config.context_capacity else budget
         if not self.manual and not force and before < trigger:
             return messages
         if not force and self.attempted_revision == self.revision:
@@ -537,6 +540,10 @@ class ContextManager:
                     check_active()
                     result = metered_invoke()
             check_active()
+            effective_budget = input_budget(self.config)
+            if effective_budget is not None:
+                budget = min(budget, effective_budget)
+                trigger = min(trigger, budget)
             replacement = self._candidate(result.content, messages[:1], tools, budget)
             compacted = messages[:1] + project(replacement, self.config)
             after = estimate_request(self.config, compacted, tools)

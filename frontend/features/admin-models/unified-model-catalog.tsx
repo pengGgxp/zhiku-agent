@@ -1,33 +1,29 @@
 "use client";
 
-// 标准模型列表（task-96 / #175）：搜索、能力与就绪筛选、用户售价、真实就绪状态，
-// 以及公开模型导入入口。
-//
-// 这一页只表达管理员维护的标准模型与对外售价：供应商、渠道与内部成本在各自入口
-// 维护，不在这里出现。就绪状态一律来自后端按实际线路、能力配置、凭据与售价计算的
-// `readiness`，界面不自行推断「已开放」。
+// 标准模型列表；供应商、渠道与内部成本在各自入口维护。就绪状态以后端为准。
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Plus, Search } from "lucide-react";
-import { ModelImportPanel } from "../pricing/model-import-panel";
-import { AdminHeading, AdminLoad, Pagination, useAdminResource } from "../../admin/admin-ui";
-import { useAdminChanges } from "../admin-changes";
-import { type CatalogModel, type ModelList } from "../../../lib/unified-models";
+import { Search } from "lucide-react";
+import { AdminHeading, AdminLoad, Pagination, useAdminResource } from "../../app/admin/admin-ui";
+import { useAdminChanges } from "../../app/admin/admin-changes";
+import { type CatalogModel, type ModelList } from "../../lib/unified-models";
 import {
   MODEL_CAPABILITIES,
   capabilityLabels,
   compactDecimal,
   publicPriceRows,
   type ModelCapability,
-} from "../../../features/models/unified-types";
+} from "../models/unified-types";
 import {
   READINESS_FILTERS,
   readinessSummaryText,
   type ReadinessFilter,
-} from "../../../features/admin-models/model-readiness";
-import "./unified-models.css";
+} from "./model-readiness";
+import { AddModelMenu, modelAddTrigger } from "./add-model-menu";
+import { PublicModelDialog } from "./public-model-dialog";
+import { supplierReturnPath } from "./public-model-catalog";
 
 const pageSize = 20;
 
@@ -38,7 +34,11 @@ export function UnifiedModelCatalog() {
   const capability = (params.get("capability") ?? "") as ModelCapability | "";
   const readiness = (params.get("readiness") ?? "") as ReadinessFilter | "";
   const page = Math.max(1, Number(params.get("page") ?? 1) || 1);
+  const addMode = params.get("catalog");
+  const initialQuery = params.get("catalog_query")?.slice(0, 200) ?? "";
+  const returnTo = supplierReturnPath(params.get("return_to"));
   const [query, setQuery] = useState(search);
+  const [receipt, setReceipt] = useState<{ model: CatalogModel; message: string } | null>(null);
   useEffect(() => setQuery(search), [search]);
 
   // 搜索、筛选与分页都写进查询串，刷新、前进后退与概览待办的深链接都能还原。
@@ -49,7 +49,35 @@ export function UnifiedModelCatalog() {
   const resource = useAdminResource<ModelList>(path);
   useAdminChanges(false, resource.loading);
 
-  const reload = useCallback(() => resource.reload(), [resource]);
+  const { reload } = resource;
+
+  function setPublicOpen(open: boolean) {
+    const values = new URLSearchParams(params.toString());
+    if (open) values.set("catalog", "1");
+    else values.delete("catalog");
+    router.replace(`/admin/unified-models${values.size ? `?${values}` : ""}`, { scroll: false });
+  }
+
+  function closePublic() {
+    if (returnTo) router.replace(returnTo);
+    else setPublicOpen(false);
+  }
+
+  const openManual = useCallback(() => {
+    const values = new URLSearchParams();
+    if (returnTo) values.set("return_to", returnTo);
+    if (initialQuery) values.set("catalog_query", initialQuery);
+    router.push(`/admin/unified-models/new${values.size ? `?${values}` : ""}`);
+  }, [router, returnTo, initialQuery]);
+  useEffect(() => { if (addMode === "manual") openManual(); }, [addMode, openManual]);
+
+  function finishAdding(model: CatalogModel, message: string) {
+    const back = supplierReturnPath(returnTo, model.id);
+    if (back) { router.replace(back); return; }
+    setPublicOpen(false);
+    setReceipt({ model, message });
+    void reload();
+  }
 
   const navigate = useCallback((next: { q?: string; capability?: string; readiness?: string; page?: number }) => {
     const values = new URLSearchParams();
@@ -61,16 +89,20 @@ export function UnifiedModelCatalog() {
     if (cap) values.set("capability", cap);
     if (ready) values.set("readiness", ready);
     if (current > 1) values.set("page", String(current));
+    if (returnTo) values.set("return_to", returnTo);
+    if (initialQuery) values.set("catalog_query", initialQuery);
     router.replace(`/admin/unified-models${values.size ? `?${values}` : ""}`, { scroll: false });
-  }, [router, search, capability, readiness, page]);
+  }, [router, search, capability, readiness, page, returnTo, initialQuery]);
 
   const items = resource.data?.items ?? [];
   const filtersActive = Boolean(search || capability || readiness);
 
   return <>
     <AdminHeading title="标准模型">
-      <Link className="primary" href="/admin/unified-models/new"><Plus size={16} />新增标准模型</Link>
+      <AddModelMenu onPublic={() => { setReceipt(null); setPublicOpen(true); }} onManual={openManual} />
     </AdminHeading>
+    {returnTo && <Link className="admin-back" href={returnTo}>返回供应商线路</Link>}
+    {receipt && <p role="status">{receipt.message}：<Link href={`/admin/unified-models/${receipt.model.id}`}>{receipt.model.name}</Link></p>}
     <p className="unified-description">
       标准模型是用户能看到和选择的唯一对象，能力与规格由这里统一维护。用户售价＝基准价 × 销售倍率，默认 1 倍。
       就绪状态按实际关联线路、能力配置与售价判定，缺价或无可用线路时不显示为已开放。
@@ -78,7 +110,7 @@ export function UnifiedModelCatalog() {
 
     <form className="admin-filters" onSubmit={(event) => { event.preventDefault(); navigate({ q: query.trim(), page: 1 }); }}>
       <label>搜索模型
-        <input placeholder="名称" value={query} aria-label="搜索模型名称"
+        <input placeholder="名称或模型 ID" value={query} aria-label="搜索标准模型"
           onChange={(event) => setQuery(event.target.value)} />
       </label>
       <label>能力
@@ -116,13 +148,8 @@ export function UnifiedModelCatalog() {
         page={page} pageSize={pageSize} change={(next) => navigate({ page: next })} />}
     </AdminLoad>
 
-    <section className="unified-section unified-import" aria-labelledby="unified-import-title">
-      <div className="unified-section-heading">
-        <h2 id="unified-import-title">公开模型导入</h2>
-        <p>从公开模型目录导入已有定价；导入只写入标准售价，不创建或启用线路，也不重算历史账单。</p>
-      </div>
-      <ModelImportPanel onApplied={() => void reload()} />
-    </section>
+    {addMode === "1" && <PublicModelDialog mode="add" initialQuery={initialQuery} onManual={openManual}
+      restoreFocusSelector={modelAddTrigger} onSuccess={finishAdding} onClose={closePublic} />}
   </>;
 }
 
@@ -133,6 +160,7 @@ function ModelRow({ model }: { model: CatalogModel }) {
   return <div className="unified-catalog-row" role="row">
     <div className="unified-identity" role="cell">
       <Link href={`/admin/unified-models/${model.id}`}>{model.name}</Link>
+      <small>{model.model_key}</small>
     </div>
     <div className="unified-chips" role="cell">
       <span className="unified-cell-label">能力</span>
@@ -143,8 +171,8 @@ function ModelRow({ model }: { model: CatalogModel }) {
     <div className="unified-sale" role="cell">
       <span className="unified-cell-label">用户售价</span>
       {rows.length === 0 && <small>—</small>}
-      {rows.map((row) => <span key={`${row.capability}-${row.segmentLabel}`} className="unified-sale-row">
-        <span>{row.label}{row.capability === "chat" ? ` · ${row.segmentLabel}` : ""}</span>
+      {rows.map((row) => <span key={`${row.capability}:${row.key}`} className="unified-sale-row">
+        <span>{row.label}{row.segmentLabel ? ` · ${row.segmentLabel}` : ""}</span>
         {/* 缺价如实显示「待配置」，不展示任何价格。 */}
         <strong>{row.sale ?? "待配置"}</strong>
         <small>{row.unit}</small>

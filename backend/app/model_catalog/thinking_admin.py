@@ -60,13 +60,21 @@ def parameter_preview(config):
 @router.post("/{identifier}/thinking/preview")
 def preview(identifier: UUID, payload: PreviewInput, db=Depends(get_db), actor=Depends(site_admin)):
     from app.model_catalog.connections import lock_connection
+    from app.model_catalog.runtime_parameters import effective_parameters, effective_thinking
 
     lock_model_admission(db)
     row = lock_provider(db, identifier, payload.version)
-    lock_connection(db, payload.connection_id or row.connection_id, payload.connection_version)
+    if payload.connection_id not in (None, row.connection_id):
+        raise HTTPException(409, "已绑定线路的供应商连接不可更换")
+    lock_connection(db, row.connection_id, payload.connection_version)
+    params = effective_parameters(row)
+    limits = [value for value in (payload.max_output_tokens, params.get("max_output_tokens")) if value is not None]
+    try:
+        thinking = effective_thinking(select_thinking(payload.thinking.model_dump(), row.thinking_version, payload.option_id), params)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
     config = ChatProviderConfig("", "", row.model,
-        thinking=select_thinking(payload.thinking.model_dump(), row.thinking_version, payload.option_id),
-        max_output_tokens=payload.max_output_tokens, api_protocol=row.chat_protocol)
+        thinking=thinking, max_output_tokens=min(limits) if limits else None, api_protocol=row.chat_protocol)
     return {"parameters": parameter_preview(config), "version": row.version,
         "thinking_version": row.thinking_version}
 
@@ -104,6 +112,15 @@ def test_configuration(identifier: UUID, payload: TestInput, request: Request,
         raise HTTPException(409, "供应商已更新，请重新加载后测试")
     config = replace(config, max_output_tokens=min(config.max_output_tokens or 1024, 1024),
         timeout_seconds=min(config.timeout_seconds, 90))
+    from app.agent.conversation_context import estimate_request, input_budget, request_output_limit
+
+    messages = [{"role": "user", "content": "计算17乘23，只输出结果。"}]
+    budget = input_budget(config)
+    measured = estimate_request(config, messages) if budget is not None else 0
+    if budget is not None and measured > budget:
+        raise HTTPException(422, "此模型的输入容量不足，未发起测试")
+    config = replace(config, max_output_tokens=request_output_limit(config, measured))
+    parameters = parameter_preview(config)
     metered = model_billing.enabled(db)
     hold = authorization_hold_amount()
     if metered:
@@ -124,11 +141,10 @@ def test_configuration(identifier: UUID, payload: TestInput, request: Request,
     meter = (model_billing.ModelMeter(factory, payload.request_id) if metered else
         LegacyPriceMeter(factory, access.user_id, payload.request_id))
     provider = OpenAICompatibleChatProvider(config=config)
-    messages = [{"role": "user", "content": "计算17乘23，只输出结果。"}]
     result = {"request_id": str(payload.request_id), "version": payload.version,
         "connection_version": config.connection_version,
         "thinking_version": payload.thinking_config_version, "option_id": payload.option_id,
-        "parameters": parameter_preview(config), "completed": False, "error": None}
+        "parameters": parameters, "completed": False, "error": None}
     try:
         def invoke():
             response = None

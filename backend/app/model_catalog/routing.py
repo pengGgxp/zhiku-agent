@@ -10,12 +10,14 @@ from uuid import UUID
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from app.billing.catalog_prices import CHAT, LEGACY_CHAT, token_rate
 from app.model_catalog import providers
+from app.model_catalog.runtime_parameters import accepts_text, effective_parameters, effective_thinking, supports_images
 from app.model_catalog.thinking import ThinkingSelection, public_capability, select_thinking
 from app.models import CatalogModel, ModelBillingSettings, ModelConnection, SiteModelProvider, UserModelPolicy
 
 T = TypeVar("T")
-CHAT_PRICES = ("llm_input_tokens", "llm_cached_input_tokens", "llm_output_tokens")
+CHAT_PRICES = tuple(CHAT)
 CAPABILITIES = {"chat", "image_generation", "image_edit", "embedding", "rerank"}
 
 
@@ -42,6 +44,10 @@ class RoutingQuote:
     thinking: ThinkingSelection | None = None
     context_capacity: int | None = None
     max_output_tokens: int | None = None
+    max_input_tokens: int | None = None
+    supports_attachments: bool | None = None
+    supports_temperature: bool | None = None
+    supports_structured_output: bool | None = None
     sale_quote: dict = field(default_factory=dict)
     sale_signature: str = ""
     estimated_cost: Decimal = field(default=Decimal("Infinity"), repr=False)
@@ -61,6 +67,8 @@ class RoutingQuote:
             provider_name=self.provider_name, site_provider_id=str(self.mapping_id),
             thinking=self.thinking or select_thinking({}, 0),
             context_capacity=self.context_capacity, max_output_tokens=self.max_output_tokens,
+            max_input_tokens=self.max_input_tokens, supports_attachments=self.supports_attachments,
+            supports_temperature=self.supports_temperature, supports_structured_output=self.supports_structured_output,
             config_version=self.mapping_version, connection_id=str(self.connection_id),
             connection_version=self.connection_version, api_protocol=self.api_protocol,
             supports_images=self.supports_images, catalog_model_id=str(self.model_id),
@@ -114,7 +122,7 @@ def _sale_quote(db, account_id, catalog, mapping, capabilities, spec_key=None):
     return result
 
 
-def _sale_signature(quote) -> str:
+def _sale_signature(quote, *, normalize_chat_tokens=False) -> str:
     """仅以用户销售价相关数据构造稳定签名，不含成本、连接或凭据。"""
     import hashlib
     import json
@@ -122,6 +130,10 @@ def _sale_signature(quote) -> str:
     safe = {capability: {key: price[key] for key in ("unit", "unit_size", "credits_per_unit", "account_multiplier_percent")
                         if key in price} for capability, price in quote.items()}
     for capability, price in quote.items():
+        if normalize_chat_tokens and capability in CHAT_PRICES and price["unit"] == "tokens":
+            # 目录价与历史映射价可能采用不同单位量；同一实际单价不能丢失主备线路。
+            safe[capability].pop("unit_size")
+            safe[capability]["credits_per_unit"] = str(token_rate(price))
         if price.get("specs") and not price.get("spec_key"):
             safe[capability]["specs"] = sorted((spec["key"], spec["unit_size"], spec["credits_per_unit"])
                                                for spec in price["specs"])
@@ -150,7 +162,7 @@ def resolve_candidates(
         raise HTTPException(404, "站点尚未选择此能力的标准模型")
 
     catalog = db.get(CatalogModel, model_id)
-    if catalog is None:
+    if catalog is None or catalog.retired_at is not None:
         raise HTTPException(404, "未找到该标准模型")
     if capability not in (catalog.capabilities or []):
         raise HTTPException(422, "当前标准模型不支持所需能力")
@@ -174,8 +186,12 @@ def resolve_candidates(
         if capability not in (supported or []):
             continue
         # 迁移期间仍遵守各能力已有的启用标志。
-        if capability == "chat" and not mapping.supports_chat:
-            continue
+        params = effective_parameters(mapping) if capability == "chat" else {}
+        if capability == "chat":
+            from app.model_catalog.connections import CHAT_PROTOCOLS
+
+            if not mapping.supports_chat or mapping.chat_protocol not in CHAT_PROTOCOLS or not accepts_text(params):
+                continue
         if capability in ("image_generation", "image_edit"):
             key = "generate" if capability == "image_generation" else "edit"
             if not (mapping.image_config or {}).get(key):
@@ -193,7 +209,7 @@ def resolve_candidates(
         if not api_key:
             continue
         try:
-            thinking = select_thinking(mapping.thinking_config, mapping.thinking_version)
+            thinking = effective_thinking(select_thinking(mapping.thinking_config, mapping.thinking_version), params)
             sale = _sale_quote(db, account_id, catalog, mapping, price_keys, spec_key)
         except (TypeError, ValueError):
             continue
@@ -201,10 +217,13 @@ def resolve_candidates(
             if exc.status_code == 503:
                 continue
             raise
-        signature = _sale_signature(sale)
+        normalize = capability == "chat" and (catalog.source_metadata or {}).get("source") == "models.dev"
+        signature = _sale_signature(sale, normalize_chat_tokens=normalize)
         if pricing_signature is not None and signature != pricing_signature:
-            continue
-        candidates.append((mapping, connection, api_key, thinking, sale, signature,
+            if capability != "chat" or pricing_signature != _sale_signature(
+                    {key: sale[key] for key in LEGACY_CHAT}, normalize_chat_tokens=normalize):
+                continue
+        candidates.append((mapping, connection, api_key, thinking, sale, signature, params,
                            _decimal_cost(db, mapping, price_keys, spec_key)))
 
     # 固定映射不回退；其余按优先级降序、标准化成本升序和 UUID 稳定排序。
@@ -217,7 +236,7 @@ def resolve_candidates(
         # 未确认统一旧售价前，不以优先级排序静默改变账号已有报价。
         candidates.sort(key=lambda item: item[0].id not in previous)
     result = []
-    for mapping, connection, api_key, thinking, sale, signature, cost in candidates:
+    for mapping, connection, api_key, thinking, sale, signature, params, cost in candidates:
         if result and signature != result[0].sale_signature:
             # 尚未确认异价的历史映射不能接替当前报价。
             continue
@@ -230,8 +249,10 @@ def resolve_candidates(
             base_url=connection.base_url, api_key=api_key,
             timeout_seconds=connection.timeout_seconds,
             api_protocol=mapping.chat_protocol if capability == "chat" else connection.api_protocol,
-            supports_images=mapping.supports_images, thinking=thinking,
-            context_capacity=mapping.context_capacity, max_output_tokens=mapping.max_output_tokens,
+            supports_images=supports_images(mapping, params), thinking=thinking,
+            context_capacity=params.get("context_window"), max_input_tokens=params.get("max_input_tokens"),
+            max_output_tokens=params.get("max_output_tokens"), supports_attachments=params.get("supports_attachments"),
+            supports_temperature=params.get("supports_temperature"), supports_structured_output=params.get("supports_structured_output"),
             sale_quote=sale if capability == "chat" else sale[capability], sale_signature=signature, estimated_cost=cost,
             embedding_revision=mapping.embedding_revision, embedding_dimension=mapping.embedding_dimension,
             image_config=mapping.image_config or {}, platform=connection.platform,
@@ -255,10 +276,11 @@ def _catalog_id(db, value):
         identifier = UUID(str(value))
     except ValueError:
         return None
-    if db.get(CatalogModel, identifier):
+    model = db.get(CatalogModel, identifier)
+    if model is not None and model.retired_at is None:
         return identifier
     mapping = db.get(SiteModelProvider, identifier)
-    return mapping.model_id if mapping else None
+    return mapping.model_id if mapping and mapping.catalog_model.retired_at is None else None
 
 
 def _allowed_models(db, policy):
@@ -272,10 +294,10 @@ def public_models(db, account_id):
     policy = db.get(UserModelPolicy, account_id)
     allowed = _allowed_models(db, policy)
     models = []
-    for catalog in db.scalars(select(CatalogModel).order_by(CatalogModel.name, CatalogModel.id)):
+    for catalog in db.scalars(select(CatalogModel).where(CatalogModel.retired_at.is_(None)).order_by(CatalogModel.name, CatalogModel.id)):
         if allowed is not None and str(catalog.id) not in allowed:
             continue
-        item = {"id": str(catalog.id), "name": catalog.name, "version": catalog.version,
+        item = {"id": str(catalog.id), "name": catalog.name, "model_key": catalog.model_key, "version": catalog.version,
                 "capabilities": [], "prices": {}, "available": True}
         for capability in catalog.capabilities or []:
             try:
@@ -291,7 +313,10 @@ def public_models(db, account_id):
                 item["prices"][capability] = prices[capability]
             if capability == "chat":
                 thinking = public_capability(mapping.thinking_config, mapping.thinking_version)
+                if top.thinking.kind == "unsupported":
+                    thinking = {**thinking, "kind": "unsupported", "default_option_id": None, "options": []}
                 item.update(supports_images=top.supports_images, supports_tools=top.thinking.supports_tools,
+                            supports_attachments=top.supports_attachments, max_input_tokens=top.max_input_tokens,
                             thinking=thinking, context_capacity=top.context_capacity,
                             max_output_tokens=top.max_output_tokens)
         if item["capabilities"]:

@@ -221,17 +221,45 @@ class ModelConnection(SupplierArchive, Base):
 
 class CatalogModel(Base):
     __tablename__ = "catalog_models"
-    __table_args__ = (CheckConstraint("sales_multiplier BETWEEN 0 AND 1000", name="ck_catalog_model_sales_multiplier"),)
+    __table_args__ = (
+        CheckConstraint("sales_multiplier BETWEEN 0 AND 1000", name="ck_catalog_model_sales_multiplier"),
+        Index("uq_active_catalog_model_key", "model_key", unique=True,
+              postgresql_where=text("retired_at IS NULL"), sqlite_where=text("retired_at IS NULL")),
+        Index("uq_active_catalog_canonical_id", "canonical_model_id", unique=True,
+              postgresql_where=text("retired_at IS NULL"), sqlite_where=text("retired_at IS NULL")),
+        Index("uq_active_catalog_source_key", "source_key", unique=True,
+              postgresql_where=text("retired_at IS NULL"), sqlite_where=text("retired_at IS NULL")),
+    )
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    model_key: Mapped[str] = mapped_column(String(200), default=lambda: f"legacy:{uuid4().hex}")
+    canonical_model_id: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     name: Mapped[str] = mapped_column(String(120))
     capabilities: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
+    technical_parameters: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     prices: Mapped[dict] = mapped_column(JSON, default=dict)
     cost_prices: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     sales_multiplier: Mapped[Decimal] = mapped_column(Numeric(8, 4), default=Decimal(1), server_default="1")
     template_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     version: Mapped[int] = mapped_column(Integer, default=1)
-    source_key: Mapped[str | None] = mapped_column(String(500), nullable=True, unique=True)
+    source_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
     source_metadata: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+
+
+class CatalogModelSource(Base):
+    """一个来源条目只能关联一个活动标准模型，标准模型可拥有多个来源别名。"""
+
+    __tablename__ = "catalog_model_sources"
+    __table_args__ = (Index("uq_active_catalog_model_source", "source", "source_key", unique=True,
+                            postgresql_where=text("retired_at IS NULL"), sqlite_where=text("retired_at IS NULL")),)
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    model_id: Mapped[UUID] = mapped_column(ForeignKey("catalog_models.id"), index=True)
+    source: Mapped[str] = mapped_column(String(100))
+    source_key: Mapped[str] = mapped_column(String(500))
+    source_metadata: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    parameter_baseline: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    price_baseline: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class SiteModelProvider(SupplierArchive, Base):
@@ -270,6 +298,7 @@ class SiteModelProvider(SupplierArchive, Base):
     supports_images: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     context_capacity: Mapped[int | None] = mapped_column(Integer, nullable=True)
     max_output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    technical_parameters: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 

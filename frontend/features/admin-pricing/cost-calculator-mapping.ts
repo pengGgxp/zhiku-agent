@@ -2,23 +2,26 @@
 //
 // 原 Chat 基准价表单提供「按成本计算」，入口迁移到唯一售价编辑器后仍要保留。
 // 后端 `/site/admin/pricing-calculator` 按旧能力标识计价，本文件只负责把标准模型的
-// 对话三段映射到该契约，并把换算结果还原成售价草稿可用的十进制字符串。
+// 对话各段映射到该契约，并把换算结果还原成售价草稿可用的十进制字符串。
 // 这里不做任何写入：结果只回填草稿，仍需预览与确认才会保存。
 
 import type { ModelPrice } from "../../lib/unified-models/types";
 import type { ChatSegmentKey } from "../models/unified-types";
 
-/** 对话三段对应的定价能力标识（后端 pricing-calculator 契约）。 */
+/** 对话各段对应的定价能力标识（后端 pricing-calculator 契约）。 */
 export const CHAT_CALCULATOR_CAPABILITY: Record<ChatSegmentKey, string> = {
   input_tokens: "llm_input_tokens",
   cached_input_tokens: "llm_cached_input_tokens",
+  cache_creation_input_tokens: "llm_cache_creation_input_tokens",
+  cache_creation_5m_input_tokens: "llm_cache_creation_5m_input_tokens",
+  cache_creation_1h_input_tokens: "llm_cache_creation_1h_input_tokens",
   output_tokens: "llm_output_tokens",
 };
 
 /**
  * 该对话段是否可用按成本计算。
  *
- * 对话三段固定按 Token 计价，都有单一基准积分可换算；显式免费（0）同样允许换算，
+ * 对话各段固定按 Token 计价，都有单一基准积分可换算；显式免费（0）同样允许换算，
  * 因为「把原本免费的计价项改为按成本定价」是正常编辑动作，不该被挡在工具外。
  *
  * Args:

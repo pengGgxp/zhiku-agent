@@ -304,6 +304,8 @@ def select_attachments(db, access, identifiers, config):
 
 
 def validate_images(rows, config):
+    if rows and getattr(config, "supports_attachments", None) is False:
+        raise HTTPException(422, "当前模型不支持附件，请移除附件或选择其他模型")
     if not config.supports_images and any(row.kind == "image" for row in rows):
         raise HTTPException(422, "当前模型不支持图片，请选择支持图片的模型")
 

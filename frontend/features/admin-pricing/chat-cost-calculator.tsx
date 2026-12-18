@@ -3,7 +3,7 @@
 // 对话基准价的「按成本计算」入口：复用既有 PricingCalculator，把换算结果只回填售价草稿。
 //
 // PricingCalculator 沿用旧定价契约（按 capability 标识与数值积分），本组件负责在两者之间
-// 做一次适配：把标准模型的对话三段映射成可计算的 Policy，再把结果还原成十进制字符串草稿。
+// 做一次适配：把标准模型的对话各段映射成可计算的 Policy，再把结果还原成十进制字符串草稿。
 // 它不发起任何写入——回填后仍需「预览影响」并确认才会保存，与单一编辑器的流程一致。
 
 import { PricingCalculator } from "../../app/pricing-calculator";
@@ -36,7 +36,7 @@ export function ChatCostCalculator({ segment, price, version, busy, restoreFocus
 }) {
   const policy = {
     capability: CHAT_CALCULATOR_CAPABILITY[segment],
-    // 对话三段固定按 Token 计价，与草稿中的单位一致。
+    // 对话各段固定按 Token 计价，与草稿中的单位一致。
     unit: "tokens",
     unit_size: price?.unit_size ?? 1000,
     credits_per_unit: price?.credits_per_unit === null || price?.credits_per_unit === undefined
