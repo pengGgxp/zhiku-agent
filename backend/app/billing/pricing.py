@@ -11,6 +11,7 @@ from app.models import (ContextOperation, Conversation, LLMProviderConfig, Model
 from app.identity.site_auth import site_admin
 from app.operations.site_audit import record
 from app.billing.amounts import CreditRate
+from app.billing.catalog_prices import CHAT, sale_basis
 
 router = APIRouter(prefix="/site/admin/pricing-template", tags=["site-admin"])
 DOCUMENT_CAPABILITIES = ("ocr_pages", "embedding_tokens")
@@ -19,7 +20,7 @@ TEMPLATE_CAPABILITIES = (*CAPABILITIES, *DOCUMENT_CAPABILITIES)
 
 class ModelPrice(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    capability: str = Field(pattern=r"^llm_(input|cached_input|output)_tokens$")
+    capability: str = Field(pattern=r"^llm_(input|cached_input|cache_creation_(?:(?:5m|1h)_)?input|output)_tokens$")
     unit: str = Field(pattern=r"^tokens$")
     unit_size: int = Field(ge=1, le=2_147_483_647)
     credits_per_unit: CreditRate
@@ -60,11 +61,9 @@ def prices_read(rows, *, all_model=True):
 
 
 def complete(template):
-    from app.billing.catalog_prices import price_for
-
     try:
-        return all(ModelPrice.model_validate({**(price_for(template, key) or {}), "capability": key}).enabled
-                   for key in CAPABILITIES)
+        return all(ModelPrice.model_validate({**(sale_basis(template, None, key)[0] or {}), "capability": key}).enabled
+                   for key in CHAT)
     except (ValueError, KeyError, TypeError):
         return False
 
@@ -136,9 +135,9 @@ def switch_billing(db, operation):
                 SiteModelProvider.enabled.is_(True), ModelConnection.enabled.is_(True)))
             for provider in providers:
                 if not complete(provider.catalog_model.prices):
-                    raise ValueError(f"Configure all three model prices for {provider.name} ({provider.id}).")
+                    raise ValueError(f"请为 {provider.name} ({provider.id}) 配置有效的对话价格。")
         else:
-            if not complete({k: v for k, v in row.template.items() if k in CAPABILITIES}):
+            if not all(key in row.template for key in CAPABILITIES) or not complete(row.template):
                 raise ValueError("Configure the complete model pricing template first.")
             for user in db.scalars(select(User).where(User.is_suspended.is_(False))):
                 active = db.scalar(select(LLMProviderConfig).where(LLMProviderConfig.account_id == user.id,

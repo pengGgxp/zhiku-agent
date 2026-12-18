@@ -14,7 +14,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from app.billing import model_pricing_import, model_readiness, model_usage, workspace
-from app.billing.catalog_prices import CHAT, resolve_mapping_cost, token_rate
+from app.billing.catalog_prices import CHAT, LEGACY_CHAT, resolve_mapping_cost, token_rate
 from app.billing.credits import ensure_account
 from app.infra.db import Base
 from app.model_catalog import providers, routing
@@ -54,7 +54,7 @@ def test_migration_matches_actual_debit_and_preserves_frozen_prices(db, monkeypa
     db.flush()
     ensure_account(db, actor.id, initial=100)
     db.add(ModelBillingSettings(id=1, enabled=True, shared_pricing_enabled=True))
-    input_key, cached_key, output_key = CHAT
+    input_key, cached_key, output_key = LEGACY_CHAT
     independent = {cached_key: rate("0.2345")}
     non_chat = rate("0.6789")
     imported = {input_key: rate("0.1000"), cached_key: rate(0), output_key: rate("300", 1_000_000)}
@@ -143,7 +143,12 @@ def test_migration_matches_actual_debit_and_preserves_frozen_prices(db, monkeypa
     args["mapping_scope"] = {primary.id, old.id, other_old.id, same_old.id}
     expected = routing.resolve_candidates(db, **args)
     assert [q.mapping_id for q in expected] == [primary.id, old.id, other_old.id, same_old.id]
-    assert model_pricing_import._manual_warning(catalog)
+
+    def manual_fields():
+        imported = model_pricing_import._chat_policy(catalog.source_metadata["imported_prices"])
+        return model_pricing_import._manual_fields(model_pricing_import._chat_policy(catalog.prices), imported, imported)
+
+    assert manual_fields() == {input_key}
 
     migration = migrate(db.connection())
     db.commit()
@@ -158,7 +163,7 @@ def test_migration_matches_actual_debit_and_preserves_frozen_prices(db, monkeypa
     assert catalog.source_metadata["cost_usd_per_1m"] == metadata["cost_usd_per_1m"]
     assert catalog.source_metadata["fetched_at"] == "historical"
     assert catalog.source_metadata["imported_prices"][input_key] == rate("100", 1_000_000)
-    assert model_pricing_import._manual_warning(catalog)
+    assert manual_fields() == {input_key}
     assert old.version == 1 and old.multiplier_override == 0 and old.legacy_prices == {input_key: rate("0.1851")}
     for (line_id, key), prior in line_costs.items():
         current = resolve_mapping_cost(db, line_id, key)
@@ -178,11 +183,11 @@ def test_migration_matches_actual_debit_and_preserves_frozen_prices(db, monkeypa
     assert all(event.policy_snapshot == prior for event, prior in historical)
     assert {row.id: (row.amount, row.balance_after) for row in db.scalars(
         select(CreditLedgerEntry).where(CreditLedgerEntry.id.in_(ledger)))} == ledger
-    # 已冻结旧映射售价的请求仍按原有条件校验备用线路，不重新报价。
+    # 新请求按等值单价冻结旧映射与备用线路成本；迁移不会重新报价。
     frozen_prices = workspace.chat_attempt_prices(db, actor.id, same_legacy_binding.id, frozen_legacy.billing_context)
     assert frozen_prices[input_key]["unit_size"] == 1000
-    with pytest.raises(HTTPException, match="不同的旧售价"):
-        workspace.chat_attempt_prices(db, actor.id, other_legacy_binding.id, frozen_legacy.billing_context)
+    other_prices = workspace.chat_attempt_prices(db, actor.id, other_legacy_binding.id, frozen_legacy.billing_context)
+    assert other_prices[input_key]["unit_size"] == 1000
 
     record_calls(frozen_old, rounds - 1)
     assert settle(frozen_old) == before
