@@ -82,7 +82,7 @@ def read_mapping(row, model, connection):
 
 def get_model(db, identifier, *, version=None):
     row = db.get(CatalogModel, identifier, with_for_update=version is not None, populate_existing=True)
-    if row is None:
+    if row is None or row.retired_at is not None:
         raise HTTPException(404, "共享模型不存在")
     if version is not None and row.version != version:
         raise HTTPException(409, "模型定价已更新，请重新加载后保存")
@@ -91,10 +91,14 @@ def get_model(db, identifier, *, version=None):
 
 @router.get("")
 def list_prices(db=Depends(get_db), actor=Depends(site_admin)):
-    models = db.scalars(select(CatalogModel).order_by(CatalogModel.name, CatalogModel.id)).all()
-    connections = db.scalars(select(ModelConnection).order_by(ModelConnection.name, ModelConnection.id)).all()
+    models = db.scalars(select(CatalogModel).where(CatalogModel.retired_at.is_(None))
+                        .order_by(CatalogModel.name, CatalogModel.id)).all()
+    connections = db.scalars(select(ModelConnection).where(ModelConnection.deleted_at.is_(None))
+                             .order_by(ModelConnection.name, ModelConnection.id)).all()
     mappings = db.execute(select(SiteModelProvider, CatalogModel, ModelConnection)
-        .join(CatalogModel).join(ModelConnection).order_by(SiteModelProvider.created_at, SiteModelProvider.id))
+        .join(CatalogModel).join(ModelConnection).where(CatalogModel.retired_at.is_(None),
+            SiteModelProvider.deleted_at.is_(None), ModelConnection.deleted_at.is_(None))
+        .order_by(SiteModelProvider.created_at, SiteModelProvider.id))
     return {"models": [read_model(row) for row in models],
             "connections": [read_connection(row) for row in connections],
             "mappings": [read_mapping(*rows) for rows in mappings]}
@@ -110,7 +114,12 @@ def update_base(identifier: UUID, payload: BasePriceInput, db=Depends(get_db), a
     if any(price_for(mapping.legacy_prices, key) for mapping in db.scalars(select(SiteModelProvider).where(
             SiteModelProvider.model_id == row.id)) for key in CHAT):
         raise HTTPException(409, "存在旧售价，请在统一模型中预览并确认")
-    row.prices = {**{key: value for key, value in row.prices.items() if key != "chat"}, **complete_prices(payload.policies)}
+    previous = row.prices or {}
+    # 旧三项售价编辑器不会清掉独立配置的缓存创建价。
+    nested = {key: value for key, value in (previous.get("chat") or {}).items()
+              if key not in {"input_tokens", "cached_input_tokens", "output_tokens"}}
+    replacement = {key: value for key, value in previous.items() if key != "chat"}
+    row.prices = {**replacement, **({"chat": nested} if nested else {}), **complete_prices(payload.policies)}
     row.capabilities = row.capabilities or ["chat"]
     row.version += 1
     record(db, actor, "models.base_prices_updated", "catalog_model", row.id, details={"fields": list(row.prices)})
@@ -151,10 +160,10 @@ def update_override(identifier: UUID, payload: OverrideInput, db=Depends(get_db)
 def preview(payload: PreviewInput, db=Depends(get_db), actor=Depends(site_admin)):
     model = get_model(db, payload.model_id)
     connection = db.get(ModelConnection, payload.connection_id)
-    if connection is None:
+    if connection is None or connection.deleted_at is not None:
         raise HTTPException(404, "供应商连接不存在")
     mapping = db.get(SiteModelProvider, payload.mapping_id) if payload.mapping_id is not None else None
-    if payload.mapping_id is not None and mapping is None:
+    if payload.mapping_id is not None and (mapping is None or mapping.deleted_at is not None):
         raise HTTPException(404, "模型映射不存在")
     override = payload.multiplier_override if "multiplier_override" in payload.model_fields_set else (
         mapping.multiplier_override if mapping is not None else None)

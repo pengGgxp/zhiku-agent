@@ -170,6 +170,25 @@ def test_site_admin_routes_enforce_real_identity_and_preserve_existing_account_o
     assert regular.get("/usage").status_code == 200
 
 
+def test_overview_excludes_retired_model_without_hiding_historical_usage(app_and_db):
+    admin, _, _, db, owner, _ = app_and_db
+    model = make_model(db)
+    ensure_account(db, owner.id, initial=100)
+    event = priced_usage(db, owner, model)
+    db.commit()
+    assert http_json(admin, "/operations/overview")["model_readiness"]["total"] == 1
+    historical = http_json(admin, "/model-usage/events", model_id=str(model.id))
+    ledger = http_json(admin, "/consumption", model_id=str(model.id))
+    assert historical["items"][0]["id"] == str(event.id) and ledger["consumed_credits"] == "2.375"
+    model.retired_at = datetime.now(UTC)
+    db.commit()
+    overview = http_json(admin, "/operations/overview")
+    assert overview["model_readiness"] == {"total": 0, "ready": 0, "partial": 0, "blocked": 0}
+    assert next(item for item in overview["todos"] if item["key"] == "blocked_models")["count"] == 0
+    assert http_json(admin, "/model-usage/events", model_id=str(model.id)) == historical
+    assert http_json(admin, "/consumption", model_id=str(model.id)) == ledger
+
+
 def test_chat_reconciles_across_pagination_model_and_date_but_does_not_duplicate_debits(app_and_db):
     admin, _, _, db, owner, _ = app_and_db
     a, b = make_model(db, "A", ("chat",)), make_model(db, "B", ("chat",))
