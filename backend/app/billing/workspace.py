@@ -102,7 +102,7 @@ def resolve_prices(db, account_id, capabilities, provider_id=None, *, context=No
         values = {key: quote for key, (quote, _, _) in bases.items() if quote is not None}
         if required and all(key in MODEL_CAPABILITIES for key in capabilities):
             quotes = chat_admission_prices(db, account_id, provider_id, context, model_id=model.id, capabilities=capabilities,
-                                           freeze_costs=False)
+                                            freeze_routes=False)
             return quotes
     elif shared:
         if any(key in MODEL_CAPABILITIES for key in capabilities):
@@ -150,7 +150,7 @@ def resolve_prices(db, account_id, capabilities, provider_id=None, *, context=No
 
 
 def chat_admission_prices(db, account_id, provider_id, context, *, model_id=None, capabilities=MODEL_CAPABILITIES,
-                          freeze_costs=True):
+                          freeze_routes=True):
     """冻结标准模型的 Chat 售价；历史冲突时冻结主路实际旧价。"""
     binding = db.get(LLMProviderConfig, provider_id, populate_existing=True) if provider_id else None
     mapping = db.get(SiteModelProvider, binding.site_provider_id, populate_existing=True) if binding and binding.site_provider_id else None
@@ -170,56 +170,56 @@ def chat_admission_prices(db, account_id, provider_id, context, *, model_id=None
               for key in MODEL_CAPABILITIES}
     context["catalog_model_id"] = str(mapping.model_id)
     context["catalog_primary_mapping_id"] = str(mapping.id)
-    if freeze_costs:
-        candidates = db.execute(select(SiteModelProvider, ModelConnection).join(ModelConnection).where(
+    if freeze_routes:
+        candidates = db.scalars(select(SiteModelProvider).join(ModelConnection).where(
             SiteModelProvider.model_id == mapping.model_id, SiteModelProvider.enabled.is_(True),
             ModelConnection.enabled.is_(True)).execution_options(populate_existing=True)).all()
-        # 只封存兼容售价的现行线路；运行时仍须重新核对线路可用及访问权限。
-        costs = {}
+        # 只封存报价相同的线路身份；实际采购价与倍率留到每次尝试读取。
+        compatible = []
         signature = tuple(token_rate(item) for item in prices.values())
-        for line, connection in candidates:
+        for line in candidates:
             try:
                 if line.id != mapping.id and (
                     tuple(token_rate(model_sale_quote(model, line, key, context))
                           for key in MODEL_CAPABILITIES) != signature
                 ):
                     continue
-                costs[str(line.id)] = {
-                    key: {name: value for name, value in mapping_cost_quote(line, connection, model, key).items()
-                          if name in COST_FIELDS}
-                    for key in MODEL_CAPABILITIES}
+                compatible.append(str(line.id))
             except (TypeError, ValueError, ArithmeticError, HTTPException):
                 if line.id == mapping.id:
                     raise
-        context["chat_mapping_costs"] = costs
-    return prices if freeze_costs else {key: prices[key] for key in capabilities}
+        context["chat_compatible_mapping_ids"] = sorted(compatible)
+    return prices if freeze_routes else {key: prices[key] for key in capabilities}
 
 
 def chat_attempt_prices(db, account_id, provider_id, context, capabilities=MODEL_CAPABILITIES):
-    """按实用供应商冻结成本，不重新计算已接纳的用户售价。"""
-    binding = db.get(LLMProviderConfig, provider_id, populate_existing=True)
-    mapping = db.get(SiteModelProvider, binding.site_provider_id, populate_existing=True) if binding and binding.site_provider_id else None
-    if not binding or binding.account_id != account_id or not mapping or str(mapping.model_id) != context["catalog_model_id"]:
+    """一次读取实际线路采购价和倍率，不重新计算已接纳的用户售价。"""
+    actual = db.execute(select(SiteModelProvider, ModelConnection, CatalogModel)
+        .join(LLMProviderConfig, LLMProviderConfig.site_provider_id == SiteModelProvider.id)
+        .join(ModelConnection, ModelConnection.id == SiteModelProvider.connection_id)
+        .join(CatalogModel, CatalogModel.id == SiteModelProvider.model_id)
+        .where(LLMProviderConfig.id == provider_id, LLMProviderConfig.account_id == account_id,
+               CatalogModel.retired_at.is_(None)).execution_options(populate_existing=True)).one_or_none()
+    if actual is None or str(actual[0].model_id) != context["catalog_model_id"]:
         raise HTTPException(503, "供应商与已接纳的模型不匹配")
-    if "chat_mapping_costs" in context:
-        costs = context["chat_mapping_costs"].get(str(mapping.id))
-        if costs is None:
+    mapping, connection, model = actual
+    # 兼容已有准入快照的线路集合，不沿用尚未发生尝试的旧采购价。
+    compatible = context.get("chat_compatible_mapping_ids", context.get("chat_mapping_costs"))
+    if compatible is not None:
+        if str(mapping.id) not in compatible:
             raise HTTPException(503, "备用线路未包含在本次计费快照中")
-        return {key: {**context["model_prices"][key], **costs[key]} for key in capabilities}
-    if any(context["model_prices"][key]["source"] == "legacy_mapping_sale" for key in capabilities):
-        if str(mapping.id) != context["catalog_primary_mapping_id"]:
-            model = db.get(CatalogModel, mapping.model_id)
-            for key in capabilities:
-                frozen = context["model_prices"][key]
-                if frozen["source"] != "legacy_mapping_sale":
-                    continue
-                base, legacy, _ = sale_basis(model.prices, mapping.legacy_prices, key)
-                live = rate(base) if legacy else None
-                if not live or any(live[field] != frozen[field] for field in ("unit", "unit_size", "credits_per_unit")):
-                    raise HTTPException(503, "备用线路仍保留不同的旧售价")
+    elif str(mapping.id) != context["catalog_primary_mapping_id"]:
+        for key in capabilities:
+            frozen = context["model_prices"][key]
+            if frozen["source"] != "legacy_mapping_sale":
+                continue
+            base, legacy, _ = sale_basis(model.prices, mapping.legacy_prices, key)
+            live = rate(base) if legacy else None
+            if not live or any(live[field] != frozen[field] for field in ("unit", "unit_size", "credits_per_unit")):
+                raise HTTPException(503, "备用线路仍保留不同的旧售价")
     prices = {}
     for key in capabilities:
-        cost = resolve_mapping_cost(db, mapping.id, key)
+        cost = mapping_cost_quote(mapping, connection, model, key)
         prices[key] = {**context["model_prices"][key], **{field: cost[field] for field in COST_FIELDS if field in cost}}
     return prices
 

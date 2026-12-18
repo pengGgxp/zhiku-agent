@@ -183,7 +183,7 @@ def test_migration_matches_actual_debit_and_preserves_frozen_prices(db, monkeypa
     assert all(event.policy_snapshot == prior for event, prior in historical)
     assert {row.id: (row.amount, row.balance_after) for row in db.scalars(
         select(CreditLedgerEntry).where(CreditLedgerEntry.id.in_(ledger)))} == ledger
-    # 新请求按等值单价冻结旧映射与备用线路成本；迁移不会重新报价。
+    # 请求冻结等值售价线路的身份；迁移不改变已接纳的售价计量单位。
     frozen_prices = workspace.chat_attempt_prices(db, actor.id, same_legacy_binding.id, frozen_legacy.billing_context)
     assert frozen_prices[input_key]["unit_size"] == 1000
     other_prices = workspace.chat_attempt_prices(db, actor.id, other_legacy_binding.id, frozen_legacy.billing_context)

@@ -165,36 +165,54 @@ def status(binding):
     return SimpleNamespace(status=SimpleNamespace(provider_id=str(binding.id), provider_key=binding.key, model=binding.model))
 
 
-def test_precise_two_rounds_freeze_rates_use_actual_line_and_reconcile_once(catalog):
-    db, account, model, (conn, _, binding), (_, backup, second), (_, _, invalid_binding) = catalog
+@pytest.mark.parametrize("legacy_admission", [False, True])
+def test_precise_two_rounds_freeze_actual_costs_separately_and_reconcile_once(catalog, legacy_admission):
+    db, account, model, (conn, primary, binding), (_, backup, second), (_, _, invalid_binding) = catalog
     request_id = uuid4()
     model_usage.start_request(db, account, account, request_id, binding.id, 1, model_id=model.id)
     db.commit()
     row = db.get(ModelUsageRequest, request_id)
     assert row.hold == 1 and ensure_account(db, account).balance == 0
     assert set(row.billing_context["model_prices"]) == set(CHAT)
-    conn.default_multiplier = Decimal(99)
-    backup.multiplier_override = Decimal(99)
+    assert set(row.billing_context["chat_compatible_mapping_ids"]) == {str(primary.id), str(backup.id)}
+    assert "chat_mapping_costs" not in row.billing_context
+    if legacy_admission:
+        prior = dict(row.billing_context)
+        routes = prior.pop("chat_compatible_mapping_ids")
+        prior["chat_mapping_costs"] = {key: {FIVE: {"cost_credits_per_unit": "999"}} for key in routes}
+        row.billing_context = prior
+    conn.default_multiplier = Decimal("0.5")
     model.prices = {INPUT: rate(100), OUTPUT: rate(100)}
-    model.cost_prices = {WRITE: rate(50)}
+    model.cost_prices = {WRITE: rate(2), HOUR: rate(0)}
     db.commit()
     with pytest.raises(HTTPException, match="未包含在本次计费快照"):
         model_usage.begin_call(db, request_id, status(invalid_binding))
     first = model_usage.begin_call(db, request_id, status(binding))
     model_usage.finish_call(db, request_id, first, measured(), "completed")
     model_usage.finish_call(db, request_id, first, measured(write=700), "completed")
+    conn.default_multiplier = Decimal("7")
+    backup.multiplier_override = Decimal("0.25")
+    model.cost_prices = {WRITE: rate(4), FIVE: rate(9), HOUR: rate(9)}
+    db.commit()
     last = model_usage.begin_call(db, request_id, status(second))
     model_usage.finish_call(db, request_id, last, measured(write=8, five=None, hour=None, read=None), "completed")
+    backup.multiplier_override = Decimal(8)
+    model.cost_prices = {WRITE: rate(50)}
+    db.commit()
     assert accrued(db, row) == Decimal("0.378")
     for _ in range(2):
         assert model_usage.finalize_request(db, request_id, "completed") == Decimal("0.378")
         db.commit()
     events = db.scalars(select(UsageEvent).where(UsageEvent.request_id == request_id)).all()
     five = next(event for event in events if event.capability == FIVE)
+    hour = next(event for event in events if event.capability == HOUR)
     default = next(event for event in events if event.capability == WRITE)
     assert (five.units, five.credits, five.policy_snapshot["cost_credits"], five.policy_snapshot["gross_margin_credits"]) == (
-        30, 0, "0.045", "-0.045")
-    assert (default.units, default.credits, default.policy_snapshot["cost_credits"]) == (8, Decimal("0.048"), "0.016")
+        30, 0, "0.03", "-0.03")
+    assert five.policy_snapshot["cost_multiplier"] == "0.5"
+    assert hour.policy_snapshot["cost_credits"] == "0"
+    assert (default.units, default.credits, default.policy_snapshot["cost_credits"]) == (8, Decimal("0.048"), "0.008")
+    assert default.policy_snapshot["cost_multiplier"] == "0.25"
     charges = db.scalars(select(CreditLedgerEntry).where(CreditLedgerEntry.kind == "usage_settlement")).all()
     assert len(charges) == 1 and charges[0].amount == -sum(event.credits for event in events)
     assert ensure_account(db, account).balance == Decimal("0.622")
@@ -207,21 +225,24 @@ def test_precise_two_rounds_freeze_rates_use_actual_line_and_reconcile_once(cata
 
 @pytest.mark.parametrize("old", [False, True])
 def test_disabled_and_historic_meter_do_not_change_old_read_gate(catalog, old):
-    db, account, model, (_, _, binding), _, _ = catalog
+    db, account, model, (connection, _, binding), _, _ = catalog
     request_id = uuid4()
     head = workspace.operation_snapshot(db, account, request_id, "model", capabilities=LEGACY_CHAT,
                                         provider_id=binding.id, model_id=model.id)
     if old:
-        prior = {key: value for key, value in head.context.items() if key != "chat_mapping_costs"}
+        prior = {key: value for key, value in head.context.items() if key != "chat_compatible_mapping_ids"}
         for field in ("model_prices", "prices"):
             prior[field] = {key: prior[field][key] for key in LEGACY_CHAT}
         head.context = prior
     authorization_hold(db, account, account, request_id, 1)
+    connection.default_multiplier = Decimal("0.5")
+    db.flush()
     prices = workspace.resolve_prices(db, account, tuple(head.context["model_prices"]), binding.id, context=head.context)
     snap = BillingSnapshot(account_id=account, request_id=request_id, event_key="model:0", context={
                            **head.context, "prices": prices})
     db.add(snap)
     db.flush()
+    connection.default_multiplier = Decimal(9)
     payload = {**measured(), "billing_snapshot_id": str(snap.id), "provider_id": str(binding.id)}
     expected = Decimal("0.22" if old else "0.24")
     for _ in range(2):
@@ -229,6 +250,7 @@ def test_disabled_and_historic_meter_do_not_change_old_read_gate(catalog, old):
         db.commit()
     events = {event.capability: event.units for event in db.scalars(select(UsageEvent))}
     assert events == ({INPUT: 100, OUTPUT: 10} if old else {INPUT: 50, FIVE: 30, HOUR: 20, OUTPUT: 10})
+    assert {event.policy_snapshot["cost_multiplier"] for event in db.scalars(select(UsageEvent))} == {"0.5"}
 
 
 def test_old_precise_frozen_prices_fold_write_into_input(catalog):
@@ -236,7 +258,7 @@ def test_old_precise_frozen_prices_fold_write_into_input(catalog):
     request_id = uuid4()
     model_usage.start_request(db, account, account, request_id, binding.id, 1, model_id=model.id)
     row = db.get(ModelUsageRequest, request_id)
-    config = {key: value for key, value in row.billing_context.items() if key != "chat_mapping_costs"}
+    config = {key: value for key, value in row.billing_context.items() if key != "chat_compatible_mapping_ids"}
     config["model_prices"] = {key: config["model_prices"][key] for key in LEGACY_CHAT}
     row.billing_context = config
     db.flush()
