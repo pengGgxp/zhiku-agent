@@ -28,19 +28,32 @@ def set_base(client, mapping, version, values):
 
 
 def test_shared_base_preview_and_scoped_multiplier_updates(accounts, monkeypatch):
-    admin, db, _ = setup_site(accounts, monkeypatch)
+    admin, db, session = setup_site(accounts, monkeypatch)
     original = provider(admin, "A")
     supplier = connection(admin)
     first = admin.post(MAPPING, json=mapping_input(supplier, "upstream-alias-B",
         model_id=original["model_id"], enabled=True))
     assert first.status_code == 201, first.text
-    draft = admin.post(MAPPING, json=mapping_input(supplier, "second-alias-B", enabled=False)).json()
-    second = admin.put(f"{MAPPING}/{draft['id']}", json={**mapping_input(supplier, "second-alias-B",
-        model_id=original["model_id"], enabled=True), "version": draft["version"]})
+    draft_payload = mapping_input(supplier, "second-alias-B", enabled=False)
+    del draft_payload["model_id"]
+    rejected = admin.post(MAPPING, json=draft_payload)
+    assert rejected.status_code == 422, rejected.text
+    assert db.scalar(select(SiteModelProvider.id).where(SiteModelProvider.connection_id == UUID(supplier["id"]),
+        SiteModelProvider.model == draft_payload["model"])) is None
+    bound_payload = {**draft_payload, "model_id": original["model_id"]}
+    response = admin.post(MAPPING, json=bound_payload)
+    assert response.status_code == 201, response.text
+    draft = response.json()
+    assert draft["model_id"] == original["model_id"] and not draft["enabled"]
+    repeated = admin.post(MAPPING, json=bound_payload)
+    assert repeated.status_code == 201 and repeated.json()["id"] == draft["id"], repeated.text
+    second = admin.put(f"{MAPPING}/{draft['id']}", json={**bound_payload,
+        "enabled": True, "version": draft["version"]})
     assert second.status_code == 200, second.text
     first, second = first.json(), second.json()
     assert first["model"] != original["model"]
     assert first["model_id"] == second["model_id"] == original["model_id"]
+    assert second["id"] == draft["id"] and second["enabled"]
     assert "prices" not in first and "policies" not in second
     assert set_base(admin, original, 2, (100, "0.1234", 400)).status_code == 200
 
@@ -74,6 +87,25 @@ def test_shared_base_preview_and_scoped_multiplier_updates(accounts, monkeypatch
     assert set(amounts(zero).values()) == {"0"}
     assert all(db.get(SiteModelProvider, UUID(row["id"])).catalog_model is
                db.get(CatalogModel, UUID(original["model_id"])) for row in (original, first, second))
+    assert db.scalars(select(CatalogModel.id)).all() == [UUID(original["model_id"])]
+    assert set(db.scalars(select(SiteModelProvider.id).where(
+        SiteModelProvider.connection_id == UUID(supplier["id"])))) == {UUID(first["id"]), UUID(second["id"])}
+
+    user_id = UUID(session["user"]["id"])
+    association = choose(admin, second["id"])
+    request = uuid4()
+    model_usage.start_request(db, user_id, user_id, request, association.id, 1, model_id=UUID(second["model_id"]))
+    call = model_usage.begin_call(db, request, SimpleNamespace(status=SimpleNamespace(
+        provider_id=str(association.id), provider_key=association.key, model=second["model"])))
+    model_usage.finish_call(db, request, call, {"input_tokens": 10, "completion_tokens": 10}, "completed")
+    assert model_usage.finalize_request(db, request, "completed") == Decimal("5")
+    db.commit()
+    events = db.scalars(select(UsageEvent).where(UsageEvent.request_id == request)).all()
+    assert {event.capability: event.credits for event in events} == {
+        "llm_input_tokens": Decimal("1"), "llm_output_tokens": Decimal("4"),
+    }
+    assert {event.policy_snapshot["mapping_id"] for event in events} == {second["id"]}
+    assert {event.policy_snapshot["cost_multiplier"] for event in events} == {"0"}
 
 
 @pytest.mark.parametrize("value", [True, "-0.1", "1.00001", "1000.0001", "NaN", "Infinity", None])
