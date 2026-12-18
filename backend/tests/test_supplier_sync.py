@@ -72,7 +72,7 @@ def test_supplier_sync_preview_is_read_only_and_matches_shared_model(accounts, m
     data = response.json()
     assert data["connection_version"] == 1
     assert [row["upstream_model"] for row in data["candidates"]] == ["Shared Model", "new-alias"]
-    assert data["candidates"][0]["action"] == "add"
+    assert data["candidates"][0]["action"] == "match"
     assert data["candidates"][0]["matches"][0]["model_id"] == str(catalog.id)
     assert data["candidates"][1]["action"] == "unmatched"
     assert calls and calls[0][3] == "chat_completions"
@@ -168,7 +168,7 @@ def test_cross_connection_alias_is_not_confirmed_and_cannot_hide_exact_conflict(
     catalog.source_metadata = {"source_model_id": alias}
     db.commit()
     candidate = _preview(client, connection)["candidates"][0]
-    assert candidate["action"] == "add" and candidate["model_id"] == str(catalog.id)
+    assert candidate["action"] == "match" and candidate["model_id"] == str(catalog.id)
     assert candidate["confirmed_model_id"] is None and len(candidate["matches"]) == 1
     catalog.source_metadata = {}
     exact = _catalog(db, "Exact directory version", ["chat"])

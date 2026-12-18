@@ -766,8 +766,8 @@ def test_model_budget_admin_validation_versions_and_public_redaction(client):
     original = http.get(f"/site/admin/llm-providers/{mapping.id}").json()
     payload = {key: original[key] for key in ("connection_id", "connection_version", "name", "model", "version", "enabled", "thinking")}
     path = f"/site/admin/llm-providers/{mapping.id}"
-    for changes in ({"context_capacity": 16000}, {"context_capacity": True, "max_output_tokens": 100},
-                    {"context_capacity": 16000, "max_output_tokens": 15999}):
+    for changes in ({"context_capacity": True, "max_output_tokens": 100},
+                    {"max_output_tokens": 0}, {"technical_parameters": {"context_window": 10, "max_input_tokens": 20}}):
         assert http.put(path, json={**payload, **changes}).status_code == 422
     updated = http.put(path, json={**payload, "context_capacity": 16000, "max_output_tokens": 2000})
     assert updated.status_code == 200, updated.text
@@ -779,7 +779,9 @@ def test_model_budget_admin_validation_versions_and_public_redaction(client):
     assert model["max_output_tokens"] == 2000
     public = response.text
     assert "base_url" not in public and "api_key" not in public and "cost" not in public
-    cleared = http.put(path, json={**payload, "version": updated.json()["version"]})
+    partial = http.put(path, json={**payload, "version": updated.json()["version"]})
+    assert partial.status_code == 200 and partial.json()["max_output_tokens"] == 2000
+    cleared = http.put(path, json={**payload, "version": partial.json()["version"], "technical_parameters": None})
     assert cleared.status_code == 200
     model = next(item for item in http.get("/models/available").json()["models"] if item["id"] == identifier)
     assert model["context_capacity"] is None and model["max_output_tokens"] is None
