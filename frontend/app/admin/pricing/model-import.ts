@@ -36,6 +36,9 @@ export type ImportReference = {
 /** 基准价集合；同步接口统一用对象包裹，避免与数组形状混用。 */
 export type PriceSet = { policies: Policy[] };
 
+/** 原始美元报价；无法无损转成 JSON 数字时由后端保留十进制文本。 */
+type RawUsdPrices = Partial<Record<"input" | "output" | "cache_read", number | string | null>>;
+
 /** 目录里的一个上游模型及其公开报价。 */
 export type PublicModel = {
   provider_id: string;
@@ -54,7 +57,7 @@ export type PublicModel = {
   context_limit?: number | null;
   output_limit?: number | null;
   /** 原始报价，单位为美元每百万 Token。 */
-  prices: { input?: number | null; output?: number | null; cache_read?: number | null } | null;
+  prices: RawUsdPrices | null;
   currency: "USD";
   unit: "per_1m_tokens";
   /** 只表示目录中的存在状态，不表达可同步性。 */
@@ -115,7 +118,7 @@ export type ImportPreviewItem = {
   output_limit?: number | null;
   modalities?: { input?: string[]; output?: string[] } | null;
   /** 原始美元报价（每百万 Token），用于对照换算结果。 */
-  quoted?: { input?: number | null; output?: number | null; cache_read?: number | null } | null;
+  prices?: RawUsdPrices | null;
   source?: { id: string; name: string } | null;
 };
 
@@ -279,13 +282,19 @@ export function fetchedAtText(value: string | null | undefined) {
 /**
  * 美元每百万 Token 报价的展示文本。
  *
- * 直接展示原始数值，让管理员核对来源，不做任何货币换算。
+ * 合法十进制文本原样展示，让管理员核对来源，不做任何货币换算。
  *
  * Args:
- *   value: 美元报价数值。
+ *   value: 数字或后端保留的原始十进制文本。
  */
-export function usdPriceText(value: number | null | undefined) {
-  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+export function usdPriceText(value: number | string | null | undefined) {
+  if (typeof value === "string") {
+    // 后端保留的是 JSON 数字的原始写法（包括指数）；不转成浮点数，以免丢失有效位。
+    return /^(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(value)
+      ? `$${value} / 百万 Token`
+      : "—";
+  }
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return "—";
   return `$${formatDecimal(value)} / 百万 Token`;
 }
 

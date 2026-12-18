@@ -12,6 +12,11 @@ CHAT = {f"llm_{kind}_tokens": f"{kind}_tokens" for kind in ("input", "cached_inp
 CAPABILITIES = ("chat", "image_generation", "image_edit", "embedding", "rerank")
 
 
+def token_rate(price):
+    """返回精确的每 Token 积分，供不同计量单位的报价做等价比较。"""
+    return Fraction(str(price["credits_per_unit"])) / price["unit_size"]
+
+
 def margin_fields(price, units, revenue):
     if "cost_credits_per_unit" not in price:
         return {}

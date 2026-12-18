@@ -1,4 +1,6 @@
 from decimal import Decimal
+import hashlib
+import json
 from uuid import UUID
 
 import pytest
@@ -10,11 +12,12 @@ from sqlalchemy.pool import StaticPool
 
 from app.billing import model_pricing_import as importer
 from app.infra.db import get_db
-from app.infra.db import Base
 from app.models import CatalogModel, ModelConnection, SiteModelProvider
+from app.payments.orders import RechargePackage
 
 SOURCE = "source-v1"
 FINGERPRINT = "package-v1"
+REAL_REFERENCE = importer._reference
 
 
 def fake_source():
@@ -22,7 +25,7 @@ def fake_source():
         "provider-a": {"name": "Provider A", "models": {
             "model-a": {"name": "Model A", "modalities": {"input": ["text"], "output": ["text"]},
                          "limit": {"context": 8192, "output": 1024},
-                         "cost": {"input": 0.3, "cache_read": 0.03, "output": 1.5}},
+                         "cost": {"input": 0.3, "cache_read": 0, "output": 1.5}},
         }},
     }
 
@@ -68,7 +71,11 @@ def test_preview_new_repeat_update_and_fingerprint_guard(admin_app, monkeypatch)
     preview = client.post("/site/admin/model-pricing/import/preview", json={"source_version": SOURCE})
     assert preview.status_code == 200
     item = preview.json()["items"][0]
-    assert item["action"] == "new" and item["after"]["policies"][0]["unit_size"] == 1000
+    assert item["action"] == "new"
+    assert item["prices"] == {"input": 0.3, "cache_read": 0, "output": 1.5}
+    assert {p["unit_size"] for p in item["after"]["policies"]} == {1_000_000}
+    assert [p["credits_per_unit"] for p in item["after"]["policies"]] == ["30", "0", "150"]
+    assert preview.json()["reference"]["credits_per_cny"] == "100"
 
     applied = apply_new(client)
     assert applied.status_code == 200 and applied.json()["applied"][0]["action"] == "new"
@@ -137,7 +144,10 @@ def test_import_keeps_independent_image_prices_and_cannot_replace_legacy_chat_sa
     image_price = {"unit": "images", "unit_size": 1, "credits_per_unit": "2", "enabled": True}
     model.capabilities = ["chat", "image_generation"]
     model.prices = {"image_generation": image_price,
-                    "chat": {key.removeprefix("llm_"): value for key, value in model.prices.items()}}
+                     "chat": {key.removeprefix("llm_"): value for key, value in model.prices.items()}}
+    cost_prices = {"llm_input_tokens": {"unit": "tokens", "unit_size": 1000, "credits_per_unit": "0.1"}}
+    model.cost_prices = cost_prices
+    model.sales_multiplier = Decimal("1.25")
     db.commit()
     endpoint = "/site/admin/model-pricing/import"
     preview = client.post(f"{endpoint}/preview", json={"source_version": SOURCE}).json()["items"][0]
@@ -149,6 +159,7 @@ def test_import_keeps_independent_image_prices_and_cannot_replace_legacy_chat_sa
     assert client.post(f"{endpoint}/apply", json=payload).json()["applied"]
     db.refresh(model)
     assert model.prices["image_generation"] == image_price
+    assert model.cost_prices == cost_prices and model.sales_multiplier == Decimal("1.25")
     connection = ModelConnection(name="legacy", base_url="https://example.invalid", encrypted_api_key="fixture")
     db.add(connection)
     db.flush()
@@ -179,4 +190,47 @@ def test_imported_price_is_stored_in_existing_catalog_shape(admin_app):
     result = apply_new(client)
     assert result.status_code == 200
     row = db.scalar(select(CatalogModel).where(CatalogModel.source_key == "provider-a:model-a"))
-    assert row.prices["llm_input_tokens"]["credits_per_unit"] == "0.03"
+    assert row.prices["llm_input_tokens"]["credits_per_unit"] == "30"
+    assert row.prices["llm_cached_input_tokens"]["credits_per_unit"] == "0"
+    assert row.source_metadata["imported_prices"] == row.prices
+    assert row.source_metadata["cost_usd_per_1m"] == fake_source()["provider-a"]["models"]["model-a"]["cost"]
+
+
+def test_stale_thousand_unit_preview_cannot_apply_new_model(admin_app, monkeypatch):
+    client, db, _ = admin_app
+    # 用实际套餐指纹算法验证旧版预览；新增模型没有可用于排除旧预览的模型版本。
+    package = RechargePackage(id="starter", name="Starter", amount_fen=300, credits=100)
+    monkeypatch.setattr(importer, "_reference", REAL_REFERENCE)
+    monkeypatch.setattr(importer, "reference_package", lambda _: package)
+    raw = json.dumps(importer.package_read(package), sort_keys=True, separators=(",", ":")).encode()
+    old_fingerprint = hashlib.sha256(raw).hexdigest()
+    root = "/site/admin/model-pricing/import"
+    body = {"source_version": SOURCE, "reference_fingerprint": old_fingerprint}
+    response = client.post(f"{root}/preview", json=body)
+    assert response.status_code == 409
+    selection = {"model_id": "provider-a:model-a", "action": "new"}
+    response = client.post(f"{root}/apply", json={**body, "selections": [selection]})
+    assert response.status_code == 409
+    assert db.scalar(select(CatalogModel)) is None
+
+    preview = client.post(f"{root}/preview", json={"source_version": SOURCE}).json()
+    assert preview["reference"]["package"]["amount_fen"] == 300
+    result = client.post(f"{root}/apply", json={**body, "selections": [selection],
+                         "reference_fingerprint": preview["reference"]["fingerprint"]})
+    assert result.status_code == 200 and result.json()["applied"]
+
+
+def test_unrepresentable_import_shows_reason_and_cannot_apply(admin_app, monkeypatch):
+    client, db, _ = admin_app
+    body = fake_source()
+    model = body["provider-a"]["models"]["model-a"]
+    # 旧算法可按千 Token 表示，但不能按百万存入现有费率区间。
+    model["cost"]["output"] = 21474836.471
+    source = importer._fetch()[1]
+    monkeypatch.setattr(importer, "_fetch", lambda **_: (body, source))
+    url = "/site/admin/model-pricing/import/preview"
+    preview = client.post(url, json={"source_version": SOURCE}).json()["items"][0]
+    assert preview["reason"] == "precision_overflow" and preview["after"] is None
+    applied = apply_new(client).json()
+    assert applied["applied"] == [] and applied["skipped"][0]["reason"] == "precision_overflow"
+    assert db.scalar(select(CatalogModel)) is None

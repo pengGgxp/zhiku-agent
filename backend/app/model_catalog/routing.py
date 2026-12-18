@@ -10,6 +10,7 @@ from uuid import UUID
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from app.billing.catalog_prices import token_rate
 from app.model_catalog import providers
 from app.model_catalog.thinking import ThinkingSelection, public_capability, select_thinking
 from app.models import CatalogModel, ModelBillingSettings, ModelConnection, SiteModelProvider, UserModelPolicy
@@ -114,7 +115,7 @@ def _sale_quote(db, account_id, catalog, mapping, capabilities, spec_key=None):
     return result
 
 
-def _sale_signature(quote) -> str:
+def _sale_signature(quote, *, normalize_chat_tokens=False) -> str:
     """仅以用户销售价相关数据构造稳定签名，不含成本、连接或凭据。"""
     import hashlib
     import json
@@ -122,6 +123,10 @@ def _sale_signature(quote) -> str:
     safe = {capability: {key: price[key] for key in ("unit", "unit_size", "credits_per_unit", "account_multiplier_percent")
                         if key in price} for capability, price in quote.items()}
     for capability, price in quote.items():
+        if normalize_chat_tokens and capability in CHAT_PRICES and price["unit"] == "tokens":
+            # 目录价与历史映射价可能采用不同单位量；同一实际单价不能丢失主备线路。
+            safe[capability].pop("unit_size")
+            safe[capability]["credits_per_unit"] = str(token_rate(price))
         if price.get("specs") and not price.get("spec_key"):
             safe[capability]["specs"] = sorted((spec["key"], spec["unit_size"], spec["credits_per_unit"])
                                                for spec in price["specs"])
@@ -201,7 +206,8 @@ def resolve_candidates(
             if exc.status_code == 503:
                 continue
             raise
-        signature = _sale_signature(sale)
+        signature = _sale_signature(sale, normalize_chat_tokens=(
+            capability == "chat" and (catalog.source_metadata or {}).get("source") == "models.dev"))
         if pricing_signature is not None and signature != pricing_signature:
             continue
         candidates.append((mapping, connection, api_key, thinking, sale, signature,
