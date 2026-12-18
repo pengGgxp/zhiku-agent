@@ -11,6 +11,8 @@ import type { ChatProtocol, ImageConfig, ThinkingConfig } from "../../app/model-
 import { emptyImageConfig } from "../../app/model-types";
 import { validMultiplier } from "../models/unified-types";
 import type { SupplierMapping } from "./supplier-types";
+import type { ModelTechnicalParameters } from "../../lib/unified-models";
+import { limitDraftOf, lineLimitError, parseLimits, type LineLimitDraft } from "./supplier-limits";
 
 /** 映射编辑草稿：全部为界面可编辑字段的字符串/枚举表示。 */
 export type MappingDraft = {
@@ -23,8 +25,7 @@ export type MappingDraft = {
   multiplier: string;
   /** 收窄后的能力；空数组表示继承标准模型能力。 */
   capabilities: string[];
-  context_capacity: string;
-  max_output_tokens: string;
+  limits: LineLimitDraft;
   /** 图片能力的传输配置；价格不在这里维护。 */
   image_config: ImageConfig;
   /** 向量空间版本；空串表示未设置。 */
@@ -39,6 +40,7 @@ export type MappingReadback = {
   /** 写入时用于并发校验的连接版本，必须取自服务端读回值。 */
   connection_version: number;
   model_id: string;
+  model?: string;
   chat_protocol: ChatProtocol;
   supports_chat: boolean;
   supports_images: boolean;
@@ -56,10 +58,11 @@ export function draftOf(mapping: SupplierMapping): MappingDraft {
     priority: String(mapping.priority ?? 100),
     multiplier: mapping.multiplier_override ?? "",
     capabilities: [...(mapping.capabilities ?? [])],
-    context_capacity: mapping.context_capacity === null || mapping.context_capacity === undefined
-      ? "" : String(mapping.context_capacity),
-    max_output_tokens: mapping.max_output_tokens === null || mapping.max_output_tokens === undefined
-      ? "" : String(mapping.max_output_tokens),
+    limits: limitDraftOf({
+      ...mapping.technical_parameters,
+      context_window: mapping.technical_parameters?.context_window ?? mapping.context_capacity,
+      max_output_tokens: mapping.technical_parameters?.max_output_tokens ?? mapping.max_output_tokens,
+    }),
     image_config: {
       ...emptyImageConfig,
       ...mapping.image_config,
@@ -120,9 +123,10 @@ export function imageConfigError(config: ImageConfig) {
  * Returns:
  *   首条错误信息；空串表示可以提交。
  */
-export function draftError(draft: MappingDraft, catalogCapabilities: string[]) {
+export function draftError(draft: MappingDraft, catalogCapabilities: string[], standard: ModelTechnicalParameters = {},
+  thinkingAdapter?: string) {
   if (!draft.name.trim()) return "请填写显示名称";
-  if (!draft.model.trim()) return "请填写上游模型名";
+  if (!draft.model.trim()) return "请填写上游模型 ID";
   if (!/^-?\d+$/.test(draft.priority.trim())) return "优先级须为整数";
   const priority = Number(draft.priority);
   if (priority < -100000 || priority > 100000) return "优先级须在 −100000 到 100000 之间";
@@ -160,28 +164,7 @@ export function draftError(draft: MappingDraft, catalogCapabilities: string[]) {
       if (dimension < 1 || dimension > 65536) return "向量维度须在 1 到 65536 之间";
     }
   }
-  const capacity = capacityValue(draft.context_capacity);
-  const output = capacityValue(draft.max_output_tokens);
-  if (capacity.error) return `上下文容量：${capacity.error}`;
-  if (output.error) return `最大输出：${output.error}`;
-  if ((capacity.value === null) !== (output.value === null)) return "请同时填写或同时清空上下文容量与最大输出";
-  if (capacity.value !== null && output.value !== null && output.value >= capacity.value * 0.95) {
-    return "最大输出须小于上下文容量减去 5% 安全余量";
-  }
-  return "";
-}
-
-/**
- * 容量字段：空串表示未设置（null），否则必须是范围内的整数。
- *
- * Args:
- *   text: 输入文本。
- */
-export function capacityValue(text: string): { value: number | null; error?: string } {
-  const trimmed = text.trim();
-  if (!trimmed) return { value: null };
-  if (!/^\d+$/.test(trimmed)) return { value: null, error: "须为正整数" };
-  return { value: Number(trimmed) };
+  return lineLimitError(draft.limits, standard, thinkingAdapter);
 }
 
 /**
@@ -205,7 +188,8 @@ export function mappingPayload(draft: MappingDraft, readback: MappingReadback, v
     connection_version: readback.connection_version,
     model_id: readback.model_id,
     name: draft.name.trim(),
-    model: draft.model.trim(),
+    // 编辑时身份取自读回，不接受草稿中的上游 ID。
+    model: readback.model ?? draft.model.trim(),
     enabled: draft.enabled,
     published: draft.published,
     priority: Number(draft.priority),
@@ -223,8 +207,7 @@ export function mappingPayload(draft: MappingDraft, readback: MappingReadback, v
       embedding_revision: draft.embedding_revision.trim() || null,
       embedding_dimension: draft.embedding_dimension.trim() ? Number(draft.embedding_dimension.trim()) : null,
     } : {}),
-    context_capacity: capacityValue(draft.context_capacity).value,
-    max_output_tokens: capacityValue(draft.max_output_tokens).value,
+    technical_parameters: parseLimits(draft.limits).parameters,
     version,
   };
 }
@@ -243,6 +226,7 @@ export function readbackOf(mapping: SupplierMapping): MappingReadback {
     connection_id: mapping.connection_id,
     connection_version: mapping.connection_version,
     model_id: mapping.model_id,
+    model: mapping.id ? mapping.model : undefined,
     chat_protocol: (mapping.chat_protocol ?? mapping.api_protocol ?? "chat_completions") as ChatProtocol,
     supports_chat: mapping.supports_chat ?? true,
     supports_images: mapping.supports_images ?? false,

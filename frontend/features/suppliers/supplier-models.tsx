@@ -5,7 +5,7 @@
 // 事实边界（与 backend/app/model_catalog 一致）：
 // - 发现只读取上游模型列表，不调用任何模型；同步只应用管理员勾选的行。
 // - 上游已下架的映射不会被自动删除，只能由管理员停用或移除。
-// - 歧义候选必须人工指定标准模型，不按同名推测。
+// - 发现和手动添加只绑定已有标准模型；已绑定的身份不可改写。
 // - 映射写入是整体覆盖，必须带回读到的连接版本、协议与图片/思考配置。
 // - 能力测试会真实调用一次上游，可能产生费用；只在管理员显式确认后发出，
 //   并固定 request_id 以避免重复计费。
@@ -55,7 +55,6 @@ import {
   type RequestOwner,
 } from "./supplier-removal";
 import { deleteMappingWithToken, previewMappingRemoval } from "./supplier-removal-api";
-import { MODEL_CAPABILITIES } from "../models/unified-types";
 import {
   actionOptions,
   buildSyncPlan,
@@ -63,8 +62,10 @@ import {
   multiplierField,
   planSummary,
   previewCounts,
+  restoreSyncSelection,
   type SyncRow,
 } from "./supplier-sync-plan";
+import { catalogBindingHref, duplicateUpstream, SUPPLIER_PAGE as PAGE } from "./supplier-binding";
 import {
   draftError,
   draftOf,
@@ -76,9 +77,12 @@ import {
 } from "./supplier-mapping";
 import { emptyImageConfig } from "../../app/model-types";
 import { SupplierImageConfig } from "./supplier-image-config";
+import {
+  FLAG_FIELDS, MODALITY_FIELDS, TOKEN_FIELDS, limitDraftOf, limitText, parseLimits, resolveLineLimits,
+  type LineLimitDraft,
+} from "./supplier-limits";
 import "./supplier-admin.css";
 
-const PAGE = "/admin/model-connections";
 const API = "/site/admin";
 
 export function SupplierModels({ id }: { id: string }) {
@@ -93,6 +97,9 @@ export function SupplierModels({ id }: { id: string }) {
   // 旧 `?add=1` 会直接把管理员带进「添加模型」流程；新页对应的真实流程是
   // 「发现并同步上游模型」（只读上游列表，不调用模型、不产生费用）。
   const wantsAdd = location.get("add") === "1";
+  const returnMode = location.get("binding");
+  const returnUpstream = location.get("upstream_model") ?? "";
+  const returnModelId = location.get("catalog_model_id") ?? "";
   const [locateNotice, setLocateNotice] = useState("");
   const rowRefs = useRef<Map<string, HTMLDivElement | null>>(new Map());
   // 标准模型可能超过单页 200 条：这里按页追加以覆盖全部可绑定项。
@@ -124,7 +131,11 @@ export function SupplierModels({ id }: { id: string }) {
       }
     }
   }, []);
-  useEffect(() => { void loadCatalog(); }, [loadCatalog]);
+  useEffect(() => {
+    void loadCatalog();
+    return () => { catalogEpoch.current += 1; };
+  }, [loadCatalog]);
+  const catalogById = useMemo(() => new Map(catalog.map((model) => [model.id, model])), [catalog]);
 
   const own = useMemo(
     () => (mappings.data ?? []).filter((mapping) => mapping.connection_id === id),
@@ -174,17 +185,19 @@ export function SupplierModels({ id }: { id: string }) {
   // 只在连接就绪后自动打开一次；流程关闭后清掉该瞬时参数，避免刷新时反复弹窗。
   const [addConsumed, setAddConsumed] = useState(false);
   useEffect(() => {
-    if (!wantsAdd || addConsumed || !connection.data) return;
+    if (addConsumed || !connection.data || !mappings.data || !catalogDone) return;
+    if (!wantsAdd && returnMode !== "discover" && returnMode !== "manual") return;
     setAddConsumed(true);
-    setSyncOpen(true);
-  }, [wantsAdd, addConsumed, connection.data]);
+    if (returnMode === "manual") setEditing("new");
+    else setSyncOpen(true);
+  }, [wantsAdd, addConsumed, connection.data, mappings.data, catalogDone, returnMode]);
   useEffect(() => {
-    if (!addConsumed || syncOpen || !location.has("add")) return;
+    if (!addConsumed || syncOpen || editing || (!wantsAdd && !returnMode)) return;
     router.replace(`${PAGE}/${encodeURIComponent(id)}/models${locateId ? `?mapping_id=${encodeURIComponent(locateId)}` : ""}`, { scroll: false });
-  }, [addConsumed, syncOpen, location, id, locateId, router]);
+  }, [addConsumed, syncOpen, editing, wantsAdd, returnMode, id, locateId, router]);
 
   /** 按连接内的映射名去重，避免同步时重复提交同一上游别名。 */
-  const existingAliases = useMemo(() => new Set(own.map((mapping) => mapping.model)), [own]);
+  const existingAliases = useMemo(() => new Set(own.map((mapping) => mapping.model.trim())), [own]);
 
   if (connection.error) {
     return <>
@@ -234,16 +247,17 @@ export function SupplierModels({ id }: { id: string }) {
         </div>}
 
         {own.length === 0
-          ? <p className="admin-empty">尚未绑定上游模型。可先发现候选，或手动添加已知的模型名。</p>
+          ? <p className="admin-empty">尚未绑定上游模型。可先发现候选，或手动添加已知的上游模型 ID。</p>
           : <div className="supplier-mappings" role="table" aria-label="上游模型列表">
               <div className="supplier-mapping-head" role="row">
-                <span role="columnheader">上游模型 / 标准模型</span>
+                <span role="columnheader">上游模型 ID / 标准模型 ID</span>
                 <span role="columnheader">能力</span>
                 <span role="columnheader">优先级</span>
                 <span role="columnheader">成本倍率</span>
                 <span role="columnheader" className="sr-only">操作</span>
               </div>
               {own.map((mapping) => <MappingRow key={mapping.id} mapping={mapping} disabled={busy}
+                standard={catalogById.get(mapping.model_id)}
                 rowRef={(node) => { rowRefs.current.set(mapping.id, node); }}
                 highlight={locateId === mapping.id}
                 edit={() => { setEditing(mapping); setError(""); }}
@@ -253,7 +267,9 @@ export function SupplierModels({ id }: { id: string }) {
     </AdminLoad>
 
     {syncOpen && connection.data && <SyncDialog connection={connection.data}
-      existingAliases={existingAliases}
+      catalog={catalogById} returnUpstream={returnMode === "discover" ? returnUpstream : ""}
+      returnModelId={returnMode === "discover" ? returnModelId : ""}
+      openCatalog={(upstream) => router.push(catalogBindingHref(id, "discover", upstream))}
       close={() => setSyncOpen(false)}
       done={async (result) => {
         setSyncOpen(false);
@@ -264,6 +280,10 @@ export function SupplierModels({ id }: { id: string }) {
     {editing && connection.data && <MappingDialog connection={connection.data}
       mapping={editing === "new" ? null : editing}
       catalog={catalog}
+      existingAliases={existingAliases}
+      returnUpstream={returnMode === "manual" ? returnUpstream : ""}
+      returnModelId={returnMode === "manual" ? returnModelId : ""}
+      openCatalog={(upstream) => router.push(catalogBindingHref(id, "manual", upstream))}
       close={() => setEditing(null)}
       done={async (message) => { setEditing(null); setNotice(message); await mappings.reload(); }} />}
 
@@ -442,8 +462,9 @@ function RemovalDialog({ mapping, close, done, stale }: {
 }
 
 /** 单个映射行。 */
-function MappingRow({ mapping, disabled, edit, remove, rowRef, highlight }: {
+function MappingRow({ mapping, standard, disabled, edit, remove, rowRef, highlight }: {
   mapping: SupplierMapping; disabled: boolean; edit: () => void; remove: () => void;
+  standard: CatalogModel | undefined;
   rowRef?: (node: HTMLDivElement | null) => void; highlight?: boolean;
 }) {
   const capabilities = mapping.effective_capabilities ?? [];
@@ -452,8 +473,9 @@ function MappingRow({ mapping, disabled, edit, remove, rowRef, highlight }: {
     aria-label={`${mapping.name}，${mapping.model}，标准模型 ${mapping.model_name}`}>
     <div className="supplier-mapping-name" role="cell">
       <strong>{mapping.name}</strong>
-      <code>{mapping.model}</code>
+      <small>上游模型 ID：<code>{mapping.model}</code></small>
       <small>标准模型：{mapping.model_name}</small>
+      <small>标准模型 ID：<code>{mapping.model_key || standard?.model_key || "未找到"}</code></small>
       {!mapping.available && <span className="supplier-state" data-warning="true">
         不可用：{mappingAvailabilityLabel(mapping.unavailable_reason)}
       </span>}
@@ -497,9 +519,12 @@ function MappingRow({ mapping, disabled, edit, remove, rowRef, highlight }: {
  * 预览是只读的，令牌绑定当时的候选与连接版本；提交时必须带回同一令牌，
  * 否则说明上游列表或映射已变化，需要重新预览后再决定。
  */
-function SyncDialog({ connection, existingAliases, close, done }: {
+function SyncDialog({ connection, catalog, returnUpstream, returnModelId, openCatalog, close, done }: {
   connection: SupplierConnection;
-  existingAliases: Set<string>;
+  catalog: ReadonlyMap<string, CatalogModel>;
+  returnUpstream: string;
+  returnModelId: string;
+  openCatalog: (upstream: string) => void;
   close: () => void;
   done: (message: string) => Promise<void>;
 }) {
@@ -512,15 +537,17 @@ function SyncDialog({ connection, existingAliases, close, done }: {
   const [result, setResult] = useState<SupplierSyncApplyResult | null>(null);
   const [rowErrors, setRowErrors] = useState<{ upstream_model: string; message: string }[]>([]);
   const [epoch, setEpoch] = useState(0);
+  const modelIds = useMemo(() => new Set(catalog.keys()), [catalog]);
+  const candidateById = useMemo(() => new Map(preview?.candidates.map((candidate) => [candidate.upstream_model, candidate])), [preview]);
 
   useEffect(() => {
     let alive = true;
-    setLoading(true); setError(""); setConflict(false); setPreview(null); setRows([]); setResult(null);
+    setLoading(true); setError(""); setConflict(false); setPreview(null); setRows([]); setResult(null); setRowErrors([]);
     previewSupplierModels(connection.id, connection.version)
       .then((data) => {
         if (!alive) return;
         setPreview(data);
-        setRows(initialRows(data));
+        setRows(restoreSyncSelection(initialRows(data), returnUpstream, returnModelId, modelIds));
       })
       .catch((caught: unknown) => {
         if (!alive) return;
@@ -529,7 +556,7 @@ function SyncDialog({ connection, existingAliases, close, done }: {
       })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [connection.id, connection.version, epoch]);
+  }, [connection.id, connection.version, epoch, returnUpstream, returnModelId, modelIds]);
 
   const summary = planSummary(rows);
   const counts = preview ? previewCounts(preview) : null;
@@ -541,7 +568,7 @@ function SyncDialog({ connection, existingAliases, close, done }: {
 
   async function apply() {
     if (!preview) return;
-    const plan = buildSyncPlan(rows);
+    const plan = buildSyncPlan(rows, modelIds);
     if (plan.errors.length) { setRowErrors(plan.errors); return; }
     setBusy(true); setError(""); setConflict(false);
     try {
@@ -583,32 +610,35 @@ function SyncDialog({ connection, existingAliases, close, done }: {
       </ul>}
 
       <AdminLoad loading={loading} error="" retry={() => setEpoch((value) => value + 1)}>
-        {result ? <SyncResult result={result} close={close} /> : preview && <>
+        {result ? <SyncResult result={result}
+          close={() => void done(`同步完成：新建 ${result.created.length} 个映射，更新 ${result.updated.length} 个映射，${result.conflicts.length} 项未应用`)} /> : preview && <>
           <div className="supplier-sync-summary">
-            <span><strong>{counts!.add}</strong> 可精确匹配</span>
+            <span><strong>{counts!.match}</strong> 有精确匹配</span>
             <span><strong>{counts!.ambiguous}</strong> 需要人工确认</span>
             <span><strong>{counts!.unmatched}</strong> 未匹配</span>
             <span><strong>{counts!.existing}</strong> 已绑定</span>
             <span><strong>{counts!.removals}</strong> 上游已移除</span>
           </div>
           <p className="billing-muted">
-            只应用你勾选的行。上游已移除的映射不会被自动删除，只能停用或暂不处理。
+            仅应用明确选择的处理。上游已移除的映射只能停用或暂不处理。
             新建的映射默认停用，需要单独启用。
           </p>
+          {returnModelId && !rows.some((row) => row.upstream_model === returnUpstream && row.kind === "unbound")
+            && <p className="billing-muted" role="status">返回后未找到可绑定的上游模型 ID「{returnUpstream}」。如供应商仍支持它，可关闭后手动添加。</p>}
 
           {rows.length === 0 && <p className="admin-empty">上游没有返回任何模型，可关闭后手动添加。</p>}
           {rows.length > 0 && <div className="supplier-sync-list">
             {rows.map((row, index) => {
-              const candidate = preview.candidates.find((item) => item.upstream_model === row.upstream_model);
+              const candidate = candidateById.get(row.upstream_model);
               return <SyncRowEditor key={`${row.upstream_model}-${index}`} row={row} candidate={candidate}
-                alreadyBound={existingAliases.has(row.upstream_model)} disabled={busy}
+                catalog={catalog} openCatalog={() => openCatalog(row.upstream_model)} disabled={busy}
                 change={(values) => patch(index, values)} />;
             })}
           </div>}
 
           <div className="supplier-dialog-footer">
             <span className="billing-muted" style={{ marginRight: "auto" }}>
-              已选择 {summary.total} 项：绑定 {summary.bind}、新建 {summary.create}、停用 {summary.disable}
+              已选择 {summary.total} 项：绑定 {summary.bind}、更新 {summary.update}、停用 {summary.disable}
             </span>
             <button type="button" className="secondary" disabled={busy} onClick={close}>取消</button>
             <button type="button" className="primary" disabled={busy || summary.total === 0} onClick={() => void apply()}>
@@ -621,33 +651,38 @@ function SyncDialog({ connection, existingAliases, close, done }: {
   </Dialog>;
 }
 
-/** 单条候选的确认控件：处理方式、标准模型、能力、优先级与成本倍率。 */
-function SyncRowEditor({ row, candidate, alreadyBound, disabled, change }: {
-  row: SyncRow; candidate: SupplierCandidate | undefined; alreadyBound: boolean;
+/** 单条候选的确认控件：处理方式、标准模型、优先级与成本倍率。 */
+function SyncRowEditor({ row, candidate, catalog, openCatalog, disabled, change }: {
+  row: SyncRow; candidate: SupplierCandidate | undefined;
+  catalog: ReadonlyMap<string, CatalogModel>; openCatalog: () => void;
   disabled: boolean; change: (values: Partial<SyncRow>) => void;
 }) {
-  const options = actionOptions(candidate, row.removal);
+  const options = actionOptions(row.kind);
   const active = row.action !== "skip";
+  const selected = catalog.get(row.model_id);
   return <div className="supplier-sync-row" data-active={active ? "true" : "false"}>
     <div className="supplier-sync-identity">
-      <strong>{row.upstream_model}</strong>
-      {row.removal
+      <strong>上游模型 ID：{row.upstream_model}</strong>
+      {row.kind === "removed"
         ? <small>上游已不再返回此模型；可直接停用以避免继续被路由选中。</small>
         : <small>
             {candidate?.action === "ambiguous"
               ? `存在 ${candidate.matches.length} 个候选标准模型，必须人工指定，系统不会按同名猜测。`
               : candidate?.action === "existing"
                 ? `已绑定标准模型「${candidate.matches.find((match) => match.match === "confirmed_alias")?.name ?? ""}」。`
-                : candidate?.action === "add"
-                  ? "名称与标准模型精确匹配，可直接绑定。"
-                  : "未找到匹配的标准模型；可新建标准模型，或暂不处理。"}
+                : candidate?.action === "match"
+                  ? "找到精确匹配，请确认要绑定的标准模型。"
+                  : "未匹配，可选择已有的标准模型。"}
           </small>}
       {candidate && candidate.matches.length > 0 && <div className="supplier-chips">
         {candidate.matches.map((match) => <span className="supplier-chip" data-tone="muted" key={`${match.model_id}-${match.match}`}>
-          {match.name} · {matchSourceLabel(match.match)}
+          {match.name}（{catalog.get(match.model_id)?.model_key ?? "未找到标准模型 ID"}） · {matchSourceLabel(match.match)}
         </span>)}
       </div>}
-      {alreadyBound && !row.removal && <span className="supplier-chip" data-tone="warning">此连接已有同名映射</span>}
+      {row.kind === "unbound" && !selected && (candidate?.action === "unmatched" || row.action === "bind")
+        && <div className="supplier-footer-actions">
+          <button type="button" className="secondary" disabled={disabled} onClick={openCatalog}>去添加标准模型</button>
+        </div>}
     </div>
 
     <div className="supplier-sync-controls">
@@ -657,23 +692,13 @@ function SyncRowEditor({ row, candidate, alreadyBound, disabled, change }: {
           {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
         </select>
       </label>
-      {row.action === "bind" && candidate?.action !== "existing" && <label className="supplier-field">绑定标准模型
-        <select value={row.model_id} disabled={disabled}
-          onChange={(event) => change({ model_id: event.target.value })}>
-          <option value="">请选择标准模型</option>
-          {candidate?.matches.map((match) => <option key={match.model_id} value={match.model_id}>
-            {match.name}
-          </option>)}
-        </select>
-      </label>}
-      {row.action === "create" && <label className="supplier-field">新标准模型名称
-        <input required maxLength={120} value={row.name} disabled={disabled}
-          placeholder="用户可见的名称" onChange={(event) => change({ name: event.target.value })} />
-      </label>}
+      {row.action === "bind" && <StandardModelSelect models={catalog.values()} value={selected?.id ?? ""}
+        suggested={candidate?.matches.map((match) => match.model_id)} disabled={disabled}
+        change={(model_id) => change({ model_id })} />}
     </div>
 
     <div className="supplier-sync-controls">
-      {(row.action === "bind" || row.action === "create") && <>
+      {(row.action === "bind" || row.action === "update") && <>
         <label className="supplier-field">优先级
           <input inputMode="numeric" value={row.priority} disabled={disabled} placeholder="保持当前（默认 100）"
             onChange={(event) => change({ priority: event.target.value })} />
@@ -697,7 +722,7 @@ function SyncRowEditor({ row, candidate, alreadyBound, disabled, change }: {
         <label className="supplier-field">启用状态
           <select value={row.enableMode} disabled={disabled}
             onChange={(event) => change({ enableMode: event.target.value as SyncRow["enableMode"] })}>
-            <option value="keep">{row.action === "create" ? "保存为停用" : "保持当前"}</option>
+            <option value="keep">{row.action === "bind" ? "默认停用" : "保持当前"}</option>
             <option value="on">启用</option>
             <option value="off">停用</option>
           </select>
@@ -705,26 +730,29 @@ function SyncRowEditor({ row, candidate, alreadyBound, disabled, change }: {
       </>}
     </div>
 
-    {row.action === "create" && <div className="supplier-sync-extra">
-        <div className="supplier-field">新标准模型能力
-          <div className="supplier-capability-picker">
-          {MODEL_CAPABILITIES.map((capability) =>
-            <label key={capability}>
-              <input type="checkbox" disabled={disabled} checked={row.capabilities.includes(capability)}
-                onChange={(event) => change({
-                  capabilities: event.target.checked
-                    ? [...row.capabilities, capability]
-                    : row.capabilities.filter((item) => item !== capability),
-                })} />
-              {capabilityLabel(capability)}
-            </label>)}
-        </div>
-        <span className="supplier-field-hint">
-          能力决定用户可用场景；新标准模型的售价需到「模型定价」配置后才可对用户开放。
-        </span>
-      </div>
-    </div>}
   </div>;
+}
+
+function StandardModelSelect({ models, value, suggested, disabled, change }: {
+  models: Iterable<CatalogModel>;
+  value: string;
+  suggested?: string[];
+  disabled?: boolean;
+  change: (value: string) => void;
+}) {
+  const candidates = Array.from(models);
+  const hints = new Set(suggested);
+  const options = (items: CatalogModel[]) => items.map((item) =>
+    <option key={item.id} value={item.id}>{item.name}（{item.model_key}）</option>);
+  return <label className="supplier-field">绑定标准模型
+    <select required value={value} disabled={disabled} onChange={(event) => change(event.target.value)}>
+      <option value="">请选择标准模型</option>
+      {hints.size > 0
+        ? <><optgroup label="匹配线索">{options(candidates.filter((item) => hints.has(item.id)))}</optgroup>
+          <optgroup label="其他标准模型">{options(candidates.filter((item) => !hints.has(item.id)))}</optgroup></>
+        : options(candidates)}
+    </select>
+  </label>;
 }
 
 /** 同步结果回执：逐类列出新建、更新、忽略与未应用原因。 */
@@ -759,27 +787,32 @@ function SyncResult({ result, close }: { result: SupplierSyncApplyResult; close:
  * 付费能力测试只在管理员勾选确认后发出，且 request_id 固定，
  * 重复点击同一个“测试”不会产生第二次上游调用。
  */
-function MappingDialog({ connection, mapping, catalog, close, done }: {
+function MappingDialog({ connection, mapping, catalog, existingAliases, returnUpstream, returnModelId, openCatalog, close, done }: {
   connection: SupplierConnection;
   mapping: SupplierMapping | null;
   catalog: CatalogModel[];
+  existingAliases: ReadonlySet<string>;
+  returnUpstream: string;
+  returnModelId: string;
+  openCatalog: (upstream: string) => void;
   close: () => void;
   done: (message: string) => Promise<void>;
 }) {
   const [draft, setDraft] = useState<MappingDraft>(
     mapping ? draftOf(mapping) : {
-      name: "", model: "", enabled: false, published: true, priority: "100", multiplier: "",
-      capabilities: [], context_capacity: "", max_output_tokens: "",
+      name: returnUpstream.slice(0, 120), model: returnUpstream, enabled: false, published: true, priority: "100", multiplier: "",
+      capabilities: [], limits: limitDraftOf(),
       image_config: emptyImageConfig, embedding_revision: "", embedding_dimension: "",
     });
-  const [modelId, setModelId] = useState(mapping?.model_id ?? "");
+  const [modelId, setModelId] = useState(mapping?.model_id
+    ?? (catalog.some((item) => item.id === returnModelId) ? returnModelId : ""));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
-  const [conflict, setConflict] = useState(false);
 
   const catalogModel = catalog.find((item) => item.id === modelId);
   const catalogCapabilities = catalogModel?.capabilities ?? [];
+  const standardLimits = catalogModel?.technical_parameters ?? {};
+  const duplicateAlias = !mapping && duplicateUpstream(draft.model, existingAliases);
   const blocked = probeBlockedReason(mapping ?? undefined);
   /** 最终生效能力：留空继承标准模型。 */
   const effective = effectiveCapabilities(draft, catalogCapabilities);
@@ -787,16 +820,17 @@ function MappingDialog({ connection, mapping, catalog, close, done }: {
   const needsEmbedding = effective.includes("embedding");
 
   async function save() {
-    const issue = draftError(draft, catalogCapabilities);
+    if (!catalogModel) { setError("请选择要绑定的已有标准模型"); return; }
+    if (duplicateAlias) { setError("此上游模型 ID 已绑定，请到列表配置现有线路"); return; }
+    const issue = draftError(draft, catalogCapabilities, standardLimits, mapping?.thinking?.adapter);
     if (issue) { setError(issue); return; }
-    if (!mapping && !modelId) { setError("请选择要绑定的标准模型"); return; }
-    setBusy(true); setError(""); setNotice(""); setConflict(false);
+    setBusy(true); setError("");
     try {
       const readback = readbackOf(mapping ?? {
         // 新建时读回字段取连接与协议默认值，其余由标准模型继承。
         id: "", connection_id: connection.id, connection_version: connection.version,
         connection_name: connection.name, model_id: modelId, model_name: catalogModel?.name ?? "",
-        name: "", model: "", enabled: false, published: true, priority: 100,
+        model_key: catalogModel.model_key, name: "", model: "", enabled: false, published: true, priority: 100,
         multiplier_override: null, effective_multiplier: null, capabilities: null,
         effective_capabilities: [], embedding_revision: null, embedding_dimension: null,
         available: false, unavailable_reason: null, version: 0,
@@ -805,13 +839,12 @@ function MappingDialog({ connection, mapping, catalog, close, done }: {
         await updateMapping(mapping.id, mappingPayload(draft, readback, mapping.version) as Parameters<typeof updateMapping>[1]);
         await done("上游模型已更新");
       } else {
-        const payload = { ...mappingPayload(draft, { ...readback, model_id: modelId }, 0), version: undefined };
+        const payload = { ...mappingPayload(draft, readback, 0), version: undefined };
         await createMapping(payload as Parameters<typeof createMapping>[0]);
         await done("已添加上游模型");
       }
     } catch (caught: unknown) {
       setError(caught instanceof Error ? caught.message : "保存失败，请重试");
-      setConflict(isVersionConflict(caught));
     } finally { setBusy(false); }
   }
 
@@ -822,30 +855,33 @@ function MappingDialog({ connection, mapping, catalog, close, done }: {
         <span>可以保存映射配置，但在供应商启用前不会开始新调用。</span>
       </div>}
       {error && <div className="admin-error" role="alert"><span>{error}</span></div>}
-      {notice && <p className="billing-notice" role="status">{notice}</p>}
 
       <fieldset className="provider-form-fields" disabled={busy}>
         <div className="supplier-dialog-section">
           <h3>标识与绑定</h3>
           <div className="supplier-grid">
-            {!mapping && <label className="supplier-field supplier-field-wide">标准模型
-              <select required value={modelId} onChange={(event) => setModelId(event.target.value)}>
-                <option value="">请选择标准模型</option>
-                {catalog.map((item) => <option key={item.id} value={item.id}>
-                  {item.name}{item.capabilities.length ? `（${item.capabilities.map(capabilityLabel).join("、")}）` : ""}
-                </option>)}
-              </select>
-              <span className="supplier-field-hint">
-                多个供应商可绑定同一标准模型以共用基准价；用户只看到标准模型名称。
-              </span>
-            </label>}
+            {mapping ? <label className="supplier-field">标准模型 ID
+              <input readOnly value={mapping.model_key || catalogModel?.model_key || "未找到"} />
+              <span className="supplier-field-hint">{mapping.model_name} · 绑定后不可更改</span>
+            </label> : <StandardModelSelect models={catalog} value={modelId} change={(value) => {
+              setModelId(value);
+              setDraft((current) => ({ ...current, capabilities: [] }));
+              setError("");
+            }} />}
+            <label className="supplier-field" data-invalid={duplicateAlias}>
+              上游模型 ID
+              <input required aria-label="上游模型 ID" maxLength={200} value={draft.model} readOnly={Boolean(mapping)}
+                aria-invalid={duplicateAlias || undefined} aria-describedby={duplicateAlias ? "supplier-duplicate-upstream" : undefined}
+                placeholder="接口中的完整模型 ID"
+                onChange={(event) => setDraft({ ...draft, model: event.target.value })} />
+              {duplicateAlias && <span id="supplier-duplicate-upstream" className="form-error">此上游模型 ID 已绑定，请到列表配置现有线路。</span>}
+            </label>
+            {!mapping && !catalogModel && <div className="supplier-field-wide supplier-footer-actions">
+              <button type="button" className="secondary" onClick={() => openCatalog(draft.model)}>去添加标准模型</button>
+            </div>}
             <label className="supplier-field">显示名称
               <input required maxLength={120} value={draft.name}
                 onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
-            </label>
-            <label className="supplier-field">上游模型名
-              <input required maxLength={200} value={draft.model} placeholder="接口中的完整模型名"
-                onChange={(event) => setDraft({ ...draft, model: event.target.value })} />
             </label>
             <label className="supplier-field">优先级
               <input inputMode="numeric" value={draft.priority}
@@ -878,7 +914,7 @@ function MappingDialog({ connection, mapping, catalog, close, done }: {
               {capabilityLabel(capability)}
             </label>)}
           </div>
-          {catalogCapabilities.length === 0 && <p className="supplier-field-hint">
+          {catalogModel && catalogCapabilities.length === 0 && <p className="supplier-field-hint">
             所选标准模型还没有能力，请先在「标准模型」中配置。
           </p>}
         </div>
@@ -896,20 +932,9 @@ function MappingDialog({ connection, mapping, catalog, close, done }: {
           </p>
         </div>
 
-        <div className="supplier-dialog-section">
-          <h3>上下文容量</h3>
-          <p>用于截断超长请求；两项需同时填写，最大输出须小于容量减去 5% 余量。</p>
-          <div className="supplier-grid">
-            <label className="supplier-field">上下文容量（Token）
-              <input inputMode="numeric" value={draft.context_capacity} placeholder="未设置"
-                onChange={(event) => setDraft({ ...draft, context_capacity: event.target.value })} />
-            </label>
-            <label className="supplier-field">最大输出（Token）
-              <input inputMode="numeric" value={draft.max_output_tokens} placeholder="未设置"
-                onChange={(event) => setDraft({ ...draft, max_output_tokens: event.target.value })} />
-            </label>
-          </div>
-        </div>
+        {catalogModel && <LineLimits standard={standardLimits} saved={mapping?.effective_technical_parameters}
+          draft={draft.limits} original={mapping ? draftOf(mapping).limits : undefined}
+          change={(key, value) => setDraft((current) => ({ ...current, limits: { ...current.limits, [key]: value } }))} />}
       </fieldset>
 
       {needsImage && <fieldset className="provider-form-fields" disabled={busy}>
@@ -952,12 +977,52 @@ function MappingDialog({ connection, mapping, catalog, close, done }: {
 
       <div className="supplier-dialog-footer">
         <button type="button" className="secondary" disabled={busy} onClick={close}>取消</button>
-        <button type="button" className="primary" disabled={busy} onClick={() => void save()}>
+        <button type="button" className="primary" disabled={busy || duplicateAlias || !catalogModel} onClick={() => void save()}>
           {busy ? <Loader2 size={16} className="spin" /> : null}{mapping ? "保存配置" : "添加上游模型"}
         </button>
       </div>
     </div>
   </Dialog>;
+}
+
+function LineLimits({ standard, saved, draft, original, change }: {
+  standard: NonNullable<CatalogModel["technical_parameters"]>;
+  saved: SupplierMapping["effective_technical_parameters"];
+  draft: LineLimitDraft;
+  original?: LineLimitDraft;
+  change: (key: keyof LineLimitDraft, value: string) => void;
+}) {
+  const { parameters, error } = parseLimits(draft);
+  const unchanged = original && (Object.keys(original) as (keyof LineLimitDraft)[]).every((key) => original[key] === draft[key]);
+  const effective = unchanged && saved ? saved : resolveLineLimits(standard, parameters);
+  const hint = (key: keyof LineLimitDraft) => <span className="supplier-field-hint">
+    标准：{limitText(standard[key])} · {unchanged && saved ? "已生效" : "预计生效"}：{error ? "—" : limitText(effective[key])}
+  </span>;
+  return <div className="supplier-dialog-section">
+    <h3>线路运行限制</h3>
+    <p>留空继承标准模型。两处都设置时，上限取较小值，模态和能力只保留两处允许的部分。实际能力还受线路协议和配置限制。</p>
+    <div className="supplier-grid">
+      {TOKEN_FIELDS.map(([key, label]) => <label key={key} className="supplier-field">{label}
+          <input aria-label={label} inputMode="numeric" value={draft[key]} placeholder="继承标准模型"
+          onChange={(event) => change(key, event.target.value)} />
+        {hint(key)}
+      </label>)}
+      {MODALITY_FIELDS.map(([key, label]) => <label key={key} className="supplier-field">{label}
+        <input aria-label={label} value={draft[key]} placeholder="留空继承；例如 text, image"
+          onChange={(event) => change(key, event.target.value)} />
+        {hint(key)}
+      </label>)}
+      {FLAG_FIELDS.map(([key, label]) => <label key={key} className="supplier-field">{label}
+        <select aria-label={label} value={draft[key]} onChange={(event) => change(key, event.target.value)}>
+          <option value="">继承标准模型</option>
+          <option value="true">支持</option>
+          <option value="false">不支持</option>
+        </select>
+        {hint(key)}
+      </label>)}
+    </div>
+    {error && <p className="form-error" role="status">{error}</p>}
+  </div>;
 }
 
 /**

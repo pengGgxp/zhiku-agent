@@ -66,7 +66,7 @@ export function mappingAvailabilityLabel(reason: string | null | undefined) {
 export function candidateActionLabel(action: string) {
   return {
     existing: "已绑定",
-    add: "精确匹配",
+    match: "精确匹配",
     ambiguous: "需要人工确认",
     unmatched: "未匹配",
   }[action] ?? action;
@@ -77,7 +77,7 @@ export function matchSourceLabel(match: string) {
   return {
     confirmed_alias: "当前连接已确认的别名",
     cross_connection_alias: "其他连接的同名别名（只是线索）",
-    exact_name: "标准模型名称精确匹配",
+    exact_name: "标准模型标识精确匹配",
   }[match] ?? match;
 }
 
@@ -85,9 +85,8 @@ export function matchSourceLabel(match: string) {
 export function conflictLabel(reason: string) {
   return {
     upstream_unavailable: "上游已无此模型，只能停用或忽略",
-    mapping_identity_conflict: "该上游别名已绑定其他标准模型，请先取消绑定",
+    mapping_identity_conflict: "该上游模型 ID 已绑定其他标准模型，不可更换",
     standard_model_required: "请明确选择一个标准模型后再提交",
-    new_standard_model_requires_name_and_capabilities: "新建标准模型需要填写名称和至少一项能力",
   }[reason] ?? "该行未能应用，请重新预览后重试";
 }
 
