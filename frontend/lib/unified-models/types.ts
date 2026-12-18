@@ -20,7 +20,9 @@ export type ModelPrice = {
   specs?: ImagePriceSpec[];
 };
 
-export type ChatPrices = Partial<Record<"input_tokens" | "cached_input_tokens" | "output_tokens", ModelPrice>>;
+export type ChatPriceDimension = "input_tokens" | "cached_input_tokens" | "output_tokens"
+  | "cache_creation_input_tokens" | "cache_creation_5m_input_tokens" | "cache_creation_1h_input_tokens";
+export type ChatPrices = Partial<Record<ChatPriceDimension, ModelPrice | null>>;
 export type ModelPrices = Partial<Record<Exclude<ModelCapability, "chat">, ModelPrice>> & { chat?: ChatPrices };
 
 export type ImagePriceSpec = {
@@ -30,9 +32,31 @@ export type ImagePriceSpec = {
   credits_per_unit: DecimalString | null;
 };
 
+export type ModelTechnicalParameters = {
+  context_window?: number | null;
+  max_input_tokens?: number | null;
+  max_output_tokens?: number | null;
+  input_modalities?: string[] | null;
+  output_modalities?: string[] | null;
+  supports_tools?: boolean | null;
+  supports_reasoning?: boolean | null;
+  supports_structured_output?: boolean | null;
+  supports_temperature?: boolean | null;
+  supports_attachments?: boolean | null;
+};
+
+export type ModelSource = {
+  source: string;
+  source_key: string;
+  source_metadata: Record<string, unknown>;
+};
+
 export type CatalogModel = {
   id: string;
+  model_key: string;
+  canonical_model_id: string | null;
   name: string;
+  technical_parameters: ModelTechnicalParameters;
   capabilities: ModelCapability[];
   prices: ModelPrices;
   cost_prices: ModelPrices;
@@ -40,6 +64,7 @@ export type CatalogModel = {
   version: number;
   source_key?: string | null;
   source_metadata?: Record<string, unknown>;
+  sources?: ModelSource[];
   /** 站点就绪摘要；列表接口返回，详情更完整。 */
   readiness?: ModelReadiness | null;
   /** 关联线路；仅详情返回。 */
@@ -85,6 +110,8 @@ export type PriceQuote = {
   credits_per_unit: DecimalString | null;
   /** 规格价条目存在时，标识本次报价对应的规格键。 */
   spec_key?: string | null;
+  /** 对话缓存价格若由其他计价项继承，标明实际使用的维度。 */
+  inherited_from?: ChatPriceDimension;
 };
 
 /** 一条线路在某一维度上的成本与毛利试算。 */
@@ -121,7 +148,7 @@ export type PricingComparisonLine = {
 /** 一个能力/维度的售价与各线路成本对照行。 */
 export type PricingComparisonRow = {
   capability: ModelCapability;
-  /** Chat 为 input_tokens|cached_input_tokens|output_tokens，其他为 null。 */
+  /** 对话 Token 计价维度，其他能力为 null。 */
   dimension: string | null;
   spec_key: string | null;
   spec_label: string | null;
@@ -157,8 +184,10 @@ export type ImageModelDefaults = {
 };
 
 export type ModelWrite = {
+  model_key: string;
   name: string;
   capabilities: ModelCapability[];
+  technical_parameters?: ModelTechnicalParameters | null;
   prices?: ModelPrices;
   cost_prices?: ModelPrices;
   sales_multiplier?: DecimalString;
@@ -184,7 +213,7 @@ export type PricePreview = {
 export type ModelUsage = {
   id: string;
   request_id: string | null;
-  /** Chat 使用底层三段 Token 事件，其余按能力逐次记录。 */
+  /** 对话按 Token 计价维度记录，其余按能力逐次记录。 */
   capability: string;
   units: number;
   unit: string | null;
@@ -252,7 +281,10 @@ export type ModelMapping = {
   connection_version: number;
   connection_name: string;
   model_id: string;
+  model_key: string;
   model_name: string;
+  technical_parameters?: ModelTechnicalParameters | null;
+  effective_technical_parameters?: ModelTechnicalParameters | null;
   name: string;
   model: string;
   enabled: boolean;
@@ -275,6 +307,7 @@ export type MappingWrite = {
   connection_id: string;
   connection_version: number;
   model_id: string;
+  technical_parameters?: ModelTechnicalParameters | null;
   name: string;
   model: string;
   enabled: boolean;
@@ -296,9 +329,8 @@ export type MappingWrite = {
 
 export type MappingMatch = {
   upstream_model: string;
-  action: "map" | "add" | "ignore";
+  action: "map" | "ignore";
   model_id?: string;
-  name?: string;
   capabilities?: ModelCapability[] | null;
   enabled?: boolean;
   priority?: number;
@@ -307,7 +339,7 @@ export type MappingMatch = {
 
 export type SupplierCandidate = {
   upstream_model: string;
-  action: "add" | "existing" | "ambiguous" | "unmatched";
+  action: "match" | "existing" | "ambiguous" | "unmatched";
   mapping_id?: string | null;
   model_id?: string | null;
   matches: { model_id: string; name: string;
@@ -348,7 +380,7 @@ export type PublicModel = {
   max_output_tokens?: number | null;
 };
 
-export type PublicModelPrice = Omit<ModelPrice, "enabled">;
+export type PublicModelPrice = Omit<ModelPrice, "enabled"> & Pick<PriceQuote, "inherited_from">;
 export type PublicModelPrices = Partial<Record<Exclude<ModelCapability, "chat">, PublicModelPrice>> & {
   chat?: Partial<Record<keyof ChatPrices, PublicModelPrice>>;
 };
