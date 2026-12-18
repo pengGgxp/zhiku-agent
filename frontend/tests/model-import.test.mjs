@@ -22,6 +22,16 @@ test("公开查询正确编码关键词，并按服务端分页取下一批", ()
   assert.equal(url.searchParams.get("limit"), "15");
 });
 
+test("公开目录将厂商和能力作为独立筛选，并与关键词和分页一起传给服务端", () => {
+  const url = new URL(directoryPath("model/m", 2, " 厂商 + ID ", "embedding"), "https://local.invalid");
+  assert.deepEqual(Object.fromEntries(url.searchParams), {
+    q: "model/m", limit: "15", offset: "15", provider: "厂商 + ID", capability: "embedding",
+  });
+  const empty = new URL(directoryPath("", 1, "  "), "https://local.invalid");
+  assert.equal(empty.searchParams.has("provider"), false);
+  assert.equal(empty.searchParams.has("capability"), false);
+});
+
 test("单项添加默认不同时写参数或价格，并且只发送一个带令牌的来源", () => {
   assert.deepEqual(applyRequest(preview("new"), { source_key: "p:org/m", model_key: "org/m" }, "add", emptyImportSelection), {
     source_key: "p:org/m", preview_token: "single-preview", model_key: "org/m",
@@ -99,4 +109,17 @@ test("价格预览保留精确 Token 单位并显示缓存、零报价与不可�
   assert.equal(rows[3].after, "未设置");
   assert.deepEqual(priceIssueText({ output_tokens: "missing_cost", reference: "reference_unavailable" }),
     ["输出：公开目录未提供报价", "请先配置可用的充值参考套餐"]);
+});
+
+test("没有参考套餐时仍保留公开原价、超长小数及缓存创建的零价", () => {
+  const original = "0.1234567891234567890123456789012";
+  const rows = priceRows({ before: {}, after: {}, manual_fields: [], available: false,
+    issues: { reference: "reference_unavailable" } }, {
+    input: original, output: [0.25], cache_read: "1e-23", cache_write: 0,
+  });
+  assert.deepEqual(rows.map((row) => row.sourcePrice), [
+    `$${original} / 百万 Token`, "$1e-23 / 百万 Token", "$0 / 百万 Token", "无单一报价",
+  ]);
+  assert.equal(rows[0].after, "未设置");
+  assert.equal(priceRows({ before: {}, after: {}, manual_fields: [] }, {})[0].sourcePrice, "未提供");
 });

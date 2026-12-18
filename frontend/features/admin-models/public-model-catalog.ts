@@ -1,4 +1,4 @@
-import type { CatalogModel, ModelPrices, ModelTechnicalParameters } from "../../lib/unified-models/types";
+import type { CatalogModel, ModelCapability, ModelPrices, ModelTechnicalParameters } from "../../lib/unified-models/types";
 
 export const publicImportEndpoint = "/site/admin/model-pricing/import";
 export const publicPageSize = 15;
@@ -22,6 +22,8 @@ export type PublicItem = PublicSource & {
   model_key: string;
   catalog_model_id: string | null;
   technical_parameters: ModelTechnicalParameters;
+  capabilities?: ModelCapability[];
+  prices?: unknown;
   sources?: PublicSource[];
 };
 
@@ -43,10 +45,13 @@ export type PublicPreview = {
 export type PublicApplyResult = { action: "new" | "updated" | "linked" | "unchanged"; model: CatalogModel };
 export type PublicMode = "add" | "parameters" | "prices";
 
-export function directoryPath(query: string, page: number) {
-  return `${publicImportEndpoint}/models.dev?${new URLSearchParams({
+export function directoryPath(query: string, page: number, provider = "", capability: ModelCapability | "" = "") {
+  const params = new URLSearchParams({
     q: query.trim(), limit: String(publicPageSize), offset: String((page - 1) * publicPageSize),
-  })}`;
+  });
+  if (provider.trim()) params.set("provider", provider.trim());
+  if (capability) params.set("capability", capability);
+  return `${publicImportEndpoint}/models.dev?${params}`;
 }
 
 /** 回跳只接受本应用的供应商线路页，不把公开站点或用户输入的路径作为导航目标。 */
@@ -63,6 +68,13 @@ const priceLabels = {
   cached_input_tokens: "缓存读取",
   cache_creation_input_tokens: "缓存创建",
   output_tokens: "输出",
+} as const;
+
+const rawPriceKeys = {
+  input_tokens: "input",
+  cached_input_tokens: "cache_read",
+  cache_creation_input_tokens: "cache_write",
+  output_tokens: "output",
 } as const;
 
 const issueLabels: Record<string, string> = {
@@ -91,11 +103,23 @@ function priceText(price: NonNullable<ModelPrices["chat"]>[keyof NonNullable<Mod
   return `${price.credits_per_unit} 积分 / ${price.unit_size.toLocaleString("zh-CN")}${unit}`;
 }
 
-export function priceRows(pricing: PublicPreview["pricing"]) {
+function sourcePriceText(value: unknown) {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) return `$${value} / 百万 Token`;
+  if (typeof value === "string" && /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(value)
+    && (!value.startsWith("-") || /^-0(?:\.0+)?(?:e[+-]?\d+)?$/i.test(value))) {
+    // 不能用 Number 转换目录保留的十进制文本，否则会丢失超出浮点精度的公开原价。
+    return `$${value} / 百万 Token`;
+  }
+  return value == null ? "未提供" : "无单一报价";
+}
+
+export function priceRows(pricing: PublicPreview["pricing"], sourcePrices?: unknown) {
   return (Object.keys(priceLabels) as (keyof typeof priceLabels)[]).map((key) => {
     const before = priceText(pricing.before?.chat?.[key]);
     const after = priceText(pricing.after?.chat?.[key]);
-    return { key, label: priceLabels[key], before, after,
+    const raw = sourcePrices && typeof sourcePrices === "object" && !Array.isArray(sourcePrices)
+      ? (sourcePrices as Record<string, unknown>)[rawPriceKeys[key]] : sourcePrices;
+    return { key, label: priceLabels[key], before, after, sourcePrice: sourcePriceText(raw),
       changed: before !== after, manual: pricing.manual_fields.includes(key) };
   });
 }

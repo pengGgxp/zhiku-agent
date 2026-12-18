@@ -5,7 +5,8 @@ import { ApiError, request } from "../../app/api";
 import { json, Pagination, useAdminResource } from "../../app/admin/admin-ui";
 import { Dialog } from "../../components/ui/dialog";
 import { SearchInput } from "../../components/ui/search-input";
-import type { CatalogModel } from "../../lib/unified-models";
+import { MODEL_CAPABILITIES, type CatalogModel, type ModelCapability } from "../../lib/unified-models";
+import { capabilityLabels } from "../models/unified-types";
 import { modelKeyError, parameterRows } from "./model-parameters";
 import {
   applyRequest, directoryPath, emptyImportSelection, priceIssueText, priceRows,
@@ -34,11 +35,14 @@ export function PublicModelDialog(props: Props) {
   const [sourceKey, setSourceKey] = useState(sources[0]?.source_key ?? "");
   const [query, setQuery] = useState(mode === "add" ? props.initialQuery ?? "" : "");
   const [search, setSearch] = useState(query.trim());
+  const [providerQuery, setProviderQuery] = useState("");
+  const [provider, setProvider] = useState("");
+  const [capability, setCapability] = useState<ModelCapability | "">("");
   const [page, setPage] = useState(1);
   const [target, setTarget] = useState<PreviewRequest | null>(() => model ? {
     source_key: sources[0]?.source_key, catalog_model_id: model.id, refresh: true,
   } : null);
-  const directory = useAdminResource<PublicPage>(mode === "add" && !target ? directoryPath(search, page) : null);
+  const directory = useAdminResource<PublicPage>(mode === "add" && !target ? directoryPath(search, page, provider, capability) : null);
   const [preview, setPreview] = useState<PublicPreview | null>(null);
   const [publicSources, setPublicSources] = useState<PublicSource[]>([]);
   const [previewError, setPreviewError] = useState("");
@@ -85,8 +89,9 @@ export function PublicModelDialog(props: Props) {
   function submitSearch(event: FormEvent) {
     event.preventDefault();
     const next = query.trim();
-    if (next === search && page === 1) void directory.reload();
-    else { setSearch(next); setPage(1); }
+    const nextProvider = providerQuery.trim();
+    if (next === search && nextProvider === provider && page === 1) void directory.reload();
+    else { setSearch(next); setProvider(nextProvider); setPage(1); }
   }
 
   async function confirm(selected: ImportSelection) {
@@ -109,7 +114,7 @@ export function PublicModelDialog(props: Props) {
   const title = mode === "add" ? "从公开目录添加" : mode === "parameters" ? "从公开目录更新参数" : "从公开目录更新价格";
   const allowImport = mode !== "add" || preview?.resolution === "new";
   const parameters = preview ? parameterRows(preview.parameters).filter((row) => row.changed || row.manual) : [];
-  const prices = preview ? priceRows(preview.pricing) : [];
+  const prices = preview ? priceRows(preview.pricing, preview.item.prices) : [];
   const issues = preview ? priceIssueText(preview.pricing.issues) : [];
   const parameterAvailable = !!preview?.parameters.available && parameters.some((row) => row.changed);
   const priceAvailable = !!preview?.pricing.available && prices.some((row) => row.changed);
@@ -134,6 +139,21 @@ export function PublicModelDialog(props: Props) {
             data-public-model-search maxLength={200} onChange={(event) => setQuery(event.target.value)}
             onClear={() => { setQuery(""); setSearch(""); setPage(1); }} />
           <button type="submit" className="secondary">搜索</button>
+          <div className="public-model-filters">
+            <label className="unified-field">厂商
+              <input value={providerQuery} maxLength={120} placeholder="厂商名称或 ID"
+                onChange={(event) => setProviderQuery(event.target.value)} />
+            </label>
+            <label className="unified-field">能力
+              <select value={capability} onChange={(event) => {
+                setCapability(event.target.value as ModelCapability | "");
+                setSearch(query.trim()); setProvider(providerQuery.trim()); setPage(1);
+              }}>
+                <option value="">全部能力</option>
+                {MODEL_CAPABILITIES.map((value) => <option key={value} value={value}>{capabilityLabels[value]}</option>)}
+              </select>
+            </label>
+          </div>
         </form>
         {directory.loading ? <p role="status">正在查询公开目录…</p>
           : directory.error ? <div className="admin-error" role="alert">
@@ -144,13 +164,15 @@ export function PublicModelDialog(props: Props) {
             {directory.data.items.length ? <ul className="public-model-results" aria-label="公开模型搜索结果">
               {directory.data.items.map((item) => <li key={item.source_key}>
                 <div><strong>{item.name}</strong><small>{item.provider_name} · {item.source_model_id}
-                  {item.sources && item.sources.length > 1 ? ` · ${item.sources.length} 个来源` : ""}</small></div>
+                  {item.sources && item.sources.length > 1 ? ` · ${item.sources.length} 个来源` : ""}</small>
+                  {item.capabilities && item.capabilities.length > 0 && <small>{item.capabilities.map((value) => capabilityLabels[value]).join("、")}</small>}
+                </div>
                 <button type="button" className="secondary" aria-label={`${item.catalog_model_id ? "查看已添加模型" : "选择模型"} ${item.name}（${item.provider_name}）`}
                   onClick={() => { setPublicSources(item.sources ?? []); showPreview({ source_key: item.source_key }); }}>
                   {item.catalog_model_id ? "已添加 · 查看" : "选择"}
                 </button>
               </li>)}
-            </ul> : <p role="status">没有找到符合条件的模型，可换个关键词搜索。</p>}
+            </ul> : <p role="status">没有找到符合条件的模型，可修改关键词或筛选条件。</p>}
             {directory.data.total > publicPageSize && <Pagination total={directory.data.total} page={page} pageSize={publicPageSize} change={setPage} />}
           </>}
         <div className="public-model-actions">
@@ -249,12 +271,14 @@ function Choice({ checked, disabled, children, onChange }: {
 }
 
 function Comparison({ rows, preserveManual }: {
-  rows: { key: string; label: string; before: string; after: string; manual: boolean }[]; preserveManual: boolean;
+  rows: { key: string; label: string; before: string; after: string; manual: boolean; sourcePrice?: string }[]; preserveManual: boolean;
 }) {
   return <dl className="public-model-comparison">
     {rows.map((row) => <div key={row.key}>
       <dt>{row.label}{row.manual && <small>手动维护</small>}</dt>
-      <dd><span>当前：{row.before}</span><span>{row.manual && preserveManual ? "保留当前值（公开值：" : "公开目录预览："}
+      <dd>{row.sourcePrice && <span>公开美元报价：{row.sourcePrice}</span>}
+        <span>当前：{row.before}</span><span>{row.manual && preserveManual ? "保留当前值（公开值："
+          : row.sourcePrice ? "基准价预览：" : "公开目录预览："}
         {row.after}{row.manual && preserveManual ? "）" : ""}</span></dd>
     </div>)}
   </dl>;
