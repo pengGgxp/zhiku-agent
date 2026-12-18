@@ -102,6 +102,19 @@ test("美元报价保留原始单位，不换算货币", () => {
   assert.doesNotMatch(usdPriceText(1.5), /¥|CNY|汇率/);
 });
 
+test("高精度美元报价按原文展示，不丢失小数位或指数", () => {
+  for (const value of ["0", "0.0000", "0.123456789012345678901", "1.234567890123456789e-40", "1E+309"]) {
+    assert.equal(usdPriceText(value), `$${value} / 百万 Token`);
+  }
+});
+
+test("无效的美元报价不会被展示为金额", () => {
+  for (const value of ["", " ", " 0.2", "0.2\n", "-1", "NaN", "Infinity", "0x10", "1e", "1.2.3",
+    -1, Number.NaN, Number.POSITIVE_INFINITY, false, [], {}]) {
+    assert.equal(usdPriceText(value), "—");
+  }
+});
+
 test("浮点尾差不进入展示", () => {
   assert.equal(formatDecimal(0.1 + 0.2), "0.3");
   assert.equal(formatDecimal(0.000001), "0.000001");
