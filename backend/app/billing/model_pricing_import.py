@@ -3,6 +3,7 @@ import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from typing import Literal
 from uuid import UUID
 
@@ -11,15 +12,17 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
+from app.billing.amounts import SCALE, decimal_string
 from app.billing.calculator import package_read, reference_package
 from app.billing.catalog_prices import CHAT, price_for
-from app.billing.pricing import ModelPrice
 from app.identity.site_auth import site_admin
 from app.infra.db import get_db
 from app.models import CatalogModel, SiteModelProvider
 
 SOURCE_URL = "https://models.dev/api.json"
 SOURCE_NAME = "models.dev"
+TOKEN_UNIT_SIZE = 1_000_000
+MAX_RATE = 2_147_483_647
 _cache = None
 CACHE_TTL = timedelta(minutes=10)
 
@@ -59,6 +62,12 @@ def _source_info(*, fetched_at=None, version=None, cached=False, stale=False, er
             "cached": cached, "stale": stale, "age_seconds": age, "error": error}
 
 
+def _source_decimal(text):
+    # 保留常见美元数值的 JSON 数字类型；不能往返的原始小数以字符串保留，避免误报可精确换算。
+    number = float(text)
+    return number if Decimal(str(number)) == Decimal(text) else text
+
+
 def _fetch(*, refresh=False):
     global _cache
     if _cache is not None and not refresh and datetime.now(timezone.utc) - _cache["fetched_at"] < CACHE_TTL:
@@ -66,7 +75,7 @@ def _fetch(*, refresh=False):
     try:
         response = httpx.get(SOURCE_URL, timeout=20, follow_redirects=True)
         response.raise_for_status()
-        body = response.json()
+        body = response.json(parse_float=_source_decimal)
         if not isinstance(body, dict):
             raise ValueError("models.dev 返回格式不是对象")
         raw = json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
@@ -94,11 +103,16 @@ def _cost(value):
 
 
 def _credits(cost, credits_per_yuan):
-    for unit_size in (1000, 1_000_000):
-        value = cost * credits_per_yuan / (Decimal(1_000_000) / unit_size)
-        if value <= Decimal("2147483647") and value == value.quantize(Decimal("0.0001")):
-            return unit_size, format(value.normalize(), "f") if value else "0"
-    return None, None
+    # 参考套餐每元积分可能是循环小数；用精确比值判定，不能先舍入换算率或单价。
+    if not cost:
+        return TOKEN_UNIT_SIZE, "0"
+    # 套餐换算率在 0.0001 到 1 亿之间；排除任何套餐均无法表示的极端指数。
+    if cost < Decimal("1e-12") or cost > MAX_RATE * SCALE:
+        return None, None
+    ticks = Fraction(cost) * Fraction(credits_per_yuan) * SCALE
+    if ticks.denominator != 1 or ticks > MAX_RATE * SCALE:
+        return None, None
+    return TOKEN_UNIT_SIZE, decimal_string(Decimal(ticks.numerator) / SCALE)
 
 
 def _iter_models(body):
@@ -149,6 +163,9 @@ def _model_entry(provider_id, provider, model_id, model, credits_per_yuan, exist
     prices = {}
     reasons = []
     for key, capability in (("input", "llm_input_tokens"), ("cache_read", "llm_cached_input_tokens"), ("output", "llm_output_tokens")):
+        if not isinstance(cost, dict):
+            reasons.append("tiered_cost" if isinstance(cost, list) else "invalid_price")
+            break
         raw, reason = _cost(cost.get(key))
         if reason:
             reasons.append(reason)
@@ -169,7 +186,7 @@ def _model_entry(provider_id, provider, model_id, model, credits_per_yuan, exist
                 "modalities": model.get("modalities", {}), "context_limit": (model.get("limit") or {}).get("context"),
                 "output_limit": (model.get("limit") or {}).get("output"), "cost_usd_per_1m": cost,
                 "last_updated": model.get("last_updated"), "release_date": model.get("release_date")}
-    if any(key not in ("input", "output", "cache_read", "cache_write") for key in cost):
+    if isinstance(cost, dict) and any(key not in ("input", "output", "cache_read", "cache_write") for key in cost):
         action, reason = "skipped", "tiered_cost"
     elif len(prices) != 3:
         action, reason = "skipped", reasons[0] if reasons else "missing_capability_price"
@@ -198,13 +215,15 @@ def _context(db):
         package = reference_package(db)
     except HTTPException as exc:
         raise HTTPException(503, exc.detail) from exc
-    return package, Decimal(str(package.credits * 100)) / Decimal(package.amount_fen)
+    return package, Fraction(package.credits * 100, package.amount_fen)
 
 
 def _reference(db):
     package, rate = _context(db)
     payload = package_read(package)
-    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    # 同一个套餐在旧计价规则下产生的预览（包括未建档模型）也不能直接应用。
+    raw = json.dumps({"package": payload, "token_unit_size": TOKEN_UNIT_SIZE},
+                     sort_keys=True, separators=(",", ":")).encode()
     fingerprint = hashlib.sha256(raw).hexdigest()
     return package, rate, payload, fingerprint
 
@@ -219,10 +238,17 @@ def _manual_warning(existing):
                 and _comparison(existing.prices) != _comparison(existing.source_metadata["imported_prices"]))
 
 
+def _reference_read(rate, package_info, fingerprint):
+    rate = Fraction(rate)
+    display = Decimal(rate.numerator) / Decimal(rate.denominator)
+    return {"credits_per_cny": decimal_string(display), "unit": "CNY", "usd_cny_rate": "1",
+            "package": package_info, "fingerprint": fingerprint}
+
+
 @router.get("/models.dev")
 def directory(refresh: bool = False, db=Depends(get_db), actor=Depends(site_admin)):
     body, source = _fetch(refresh=refresh)
-    package, rate, package_info, fingerprint = _reference(db)
+    _, rate, package_info, fingerprint = _reference(db)
     lookup = _catalog_lookup(db)
     entries = [_model_entry(pid, p, mid, m, rate, lookup.get(_source_key(pid, mid))) for pid, p, mid, m in _iter_models(body)]
     for entry in entries:
@@ -233,7 +259,7 @@ def directory(refresh: bool = False, db=Depends(get_db), actor=Depends(site_admi
             entry.setdefault("warnings", []).append("manual_pricing")
         if _legacy_conflict(db, existing):
             entry.setdefault("warnings", []).append("legacy_price_conflict")
-    return {"source": source, "reference": {"credits_per_cny": format(rate.normalize(), "f"), "unit": "CNY", "usd_cny_rate": "1", "package": package_info, "fingerprint": fingerprint}, "models": entries}
+    return {"source": source, "reference": _reference_read(rate, package_info, fingerprint), "models": entries}
 
 
 @router.post("/preview")
@@ -241,9 +267,9 @@ def preview(payload: PreviewInput, db=Depends(get_db), actor=Depends(site_admin)
     body, source = _fetch(refresh=payload.refresh)
     if source["version"] != payload.source_version:
         raise HTTPException(409, "models.dev 数据已变化，请重新预览")
-    package, rate, package_info, fingerprint = _reference(db)
+    _, rate, package_info, fingerprint = _reference(db)
     if payload.reference_fingerprint is not None and payload.reference_fingerprint != fingerprint:
-        raise HTTPException(409, "参考充值套餐已变化，请重新预览")
+        raise HTTPException(409, "参考充值套餐或计价规则已变化，请重新预览")
     wanted = set(payload.model_ids) if payload.model_ids is not None else None
     lookup = _catalog_lookup(db)
     items = [_model_entry(pid, p, mid, m, rate, lookup.get(_source_key(pid, mid))) for pid, p, mid, m in _iter_models(body) if wanted is None or _source_key(pid, mid) in wanted]
@@ -255,7 +281,7 @@ def preview(payload: PreviewInput, db=Depends(get_db), actor=Depends(site_admin)
             entry.setdefault("warnings", []).append("manual_pricing")
         if _legacy_conflict(db, existing):
             entry.setdefault("warnings", []).append("legacy_price_conflict")
-    return {"source": source, "reference": {"credits_per_cny": format(rate.normalize(), "f"), "unit": "CNY", "usd_cny_rate": "1", "package": package_info, "fingerprint": fingerprint}, "items": items}
+    return {"source": source, "reference": _reference_read(rate, package_info, fingerprint), "items": items}
 
 
 @router.post("/apply")
@@ -269,8 +295,7 @@ def apply(payload: ApplyInput, db=Depends(get_db), actor=Depends(site_admin)):
         raise HTTPException(409, "models.dev 数据已变化，请重新预览")
     _, rate, _, fingerprint = _reference(db)
     if fingerprint != payload.reference_fingerprint:
-        raise HTTPException(409, "参考充值套餐已变化，请重新预览")
-    lookup = _catalog_lookup(db)
+        raise HTTPException(409, "参考充值套餐或计价规则已变化，请重新预览")
     source_items = {_source_key(pid, mid): (pid, p, mid, m) for pid, p, mid, m in _iter_models(body)}
     applied, skipped = [], []
     for selection in payload.selections:
@@ -278,7 +303,8 @@ def apply(payload: ApplyInput, db=Depends(get_db), actor=Depends(site_admin)):
         if item is None:
             skipped.append({"model_id": selection.model_id, "reason": "source_unavailable"}); continue
         pid, provider, source_model_id, model = item
-        existing = db.scalar(select(CatalogModel).where(CatalogModel.source_key == selection.model_id).with_for_update())
+        existing = db.scalar(select(CatalogModel).where(CatalogModel.source_key == selection.model_id)
+                             .with_for_update().execution_options(populate_existing=True))
         entry = _model_entry(pid, provider, source_model_id, model, rate, existing)
         if selection.action == "update" and (selection.catalog_model_id is None or selection.version is None):
             skipped.append({"model_id": selection.model_id, "reason": "version_conflict"}); continue
@@ -311,7 +337,7 @@ def apply(payload: ApplyInput, db=Depends(get_db), actor=Depends(site_admin)):
             entry["metadata"]["imported_prices"] = policies
             row = CatalogModel(name=entry["name"], capabilities=["chat"], prices=policies,
                                source_metadata=entry["metadata"], source_key=selection.model_id, version=1)
-            db.add(row); db.flush(); lookup[selection.model_id] = row
+            db.add(row); db.flush()
             applied.append({"model_id": selection.model_id, "catalog_model_id": str(row.id), "version": 1, "action": "new"})
     db.commit()
     return {"source": source, "applied": applied, "skipped": skipped}
