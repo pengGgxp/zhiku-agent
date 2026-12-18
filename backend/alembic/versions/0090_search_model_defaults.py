@@ -6,6 +6,9 @@ revision = "0090_search_model_defaults"
 down_revision = "0089_unified_model_contract"
 branch_labels = depends_on = None
 
+# 旧版本无法保留管理员选定的检索模型；生产回滚不得静默清除选择。
+RESTORE_BACKUP_REQUIRED = True
+
 
 def upgrade():
     defaults = op.create_table(

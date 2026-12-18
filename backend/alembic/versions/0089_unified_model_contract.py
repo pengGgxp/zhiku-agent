@@ -10,6 +10,10 @@ from pgvector.sqlalchemy import Vector
 revision = "0089_unified_model_contract"
 down_revision = "0088_pricing_plugins_merge"
 branch_labels = depends_on = None
+
+# 新模型、报价或向量生效后不能无损降级；生产回滚必须还原迁移前备份。
+RESTORE_BACKUP_REQUIRED = True
+
 CHAT = ("llm_input_tokens", "llm_cached_input_tokens", "llm_output_tokens")
 
 

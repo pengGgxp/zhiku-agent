@@ -6,6 +6,9 @@ revision = "0091_supplier_archive"
 down_revision = "0090_search_model_defaults"
 branch_labels = depends_on = None
 
+# 旧版本无法保留供应商归档状态；生产回滚必须还原迁移前备份。
+RESTORE_BACKUP_REQUIRED = True
+
 CONNECTIONS = "model_connections"
 MAPPINGS = "site_model_providers"
 ACTIVE_INDEXES = (
