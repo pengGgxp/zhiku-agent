@@ -176,6 +176,38 @@ def test_missing_or_disabled_blocks_without_fallback_but_explicit_zero_is_valid(
     assert user_account(db, user).balance == 1000
 
 
+def test_standard_admission_matches_public_inherited_prices_without_enabling_legacy_fallback(shared_billing):
+    from app.billing.catalog_prices import CACHE_CREATION, CHAT, public_prices
+
+    _, db, workspace, user, provider_id = shared_billing
+    mapping = db.get(SiteModelProvider, provider_id)
+    catalog_model = mapping.catalog_model
+    read_key, input_key = "llm_cached_input_tokens", "llm_input_tokens"
+    write, five, hour = CACHE_CREATION
+    catalog_model.prices = {
+        **{k: v for k, v in catalog_model.prices.items() if k != read_key},
+        write: {**catalog_model.prices[input_key], "capability": write, "credits_per_unit": 2},
+        five: {**catalog_model.prices[input_key], "capability": five, "credits_per_unit": 0},
+    }
+    db.commit()
+    binding_id = binding(db, workspace).id
+    public = public_prices(catalog_model, mapping=mapping)["chat"]
+    request = uuid4()
+    billing.start_request(db, workspace, user, request, binding_id, 1, model_id=catalog_model.id)
+    frozen = db.get(ModelUsageRequest, request).billing_context["model_prices"]
+    for key, expected_source in ((read_key, CHAT[input_key]), (write, None), (five, None), (hour, CHAT[write])):
+        assert public[CHAT[key]].get("inherited_from") == frozen[key].get("inherited_from") == expected_source
+        assert public[CHAT[key]]["credits_per_unit"] == frozen[key]["credits_per_unit"]
+    assert frozen[five]["credits_per_unit"] == "0"
+
+    preview = pricing.resolve_prices(db, workspace, tuple(CHAT), binding_id, required=False)
+    assert not preview[read_key]["configured"] and "inherited_from" not in preview[read_key]
+    assert preview[five]["configured"] and preview[five]["credits_per_unit"] == Decimal(0)
+    assert preview[hour]["configured"] and preview[hour]["inherited_from"] == CHAT[write]
+    with pytest.raises(HTTPException, match="模型价格尚未配置"):
+        billing.start_request(db, workspace, user, uuid4(), binding_id, 1)
+
+
 def test_pending_amount_keeps_original_prices_and_multiplier(shared_billing):
     _, db, workspace, user, provider_id = shared_billing
     set_user_multiplier(db, user, 125, binding(db, workspace).id)
@@ -263,7 +295,8 @@ def test_multiplier_api_site_only_cross_workspace_conflicts_and_audit(shared_bil
 
 
 def test_migration_requires_reviewed_versions_complete_prices_and_drain(shared_billing):
-    from app.billing.admin import migration_command
+    from app.billing.admin import effective_prices, migration_command
+    from app.billing.catalog_prices import CACHE_CREATION
     client, db, workspace, _, provider_id = shared_billing
     settings = db.get(ModelBillingSettings, 1)
     settings.shared_pricing_enabled = False
@@ -271,6 +304,11 @@ def test_migration_requires_reviewed_versions_complete_prices_and_drain(shared_b
     preview = migration_command(db, "preview")
     assert preview["ready"] and not preview["billing_enabled"]
     assert preview["users"][0]["multiplier"] == "1.00"
+    # 内部绑定不设为默认；迁移仍逐一检查所有启用线路。
+    inferred = {p["capability"]: p for p in effective_prices(db, workspace, binding(db, workspace), 100)
+                if p["capability"] in CACHE_CREATION}
+    assert set(inferred) == set(CACHE_CREATION)
+    assert all(p["available"] and p["inherited_from"] == "input_tokens" for p in inferred.values())
     with pytest.raises(ValueError, match="Pause"):
         migration_command(db, "activate", preview["fingerprint"])
     db.rollback()

@@ -53,9 +53,11 @@ def chat_price_chain(capability):
         yield capability
 
 
-def sale_basis(prices, legacy_prices, capability):
+def sale_basis(prices, legacy_prices, capability, *, inherit_cache_read=True):
     """返回原始售价格式、是否为旧线路价及实际采用的计价能力。"""
-    for key in chat_price_chain(capability):
+    chain = ((capability,) if capability == "llm_cached_input_tokens" and not inherit_cache_read
+             else chat_price_chain(capability))
+    for key in chain:
         legacy = price_for(legacy_prices, key)
         if legacy is not None:
             return legacy, True, key
@@ -135,12 +137,13 @@ def resolve_model_quote(db, account_id, model_id, capability, *, context=None, s
     return model_sale_quote(model, mapping, capability, context, spec_key=spec_key)
 
 
-def model_sale_quote(model, mapping, capability, context, *, spec_key=None):
+def model_sale_quote(model, mapping, capability, context, *, spec_key=None, inherit_cache_read=True):
     """使用已加载的版本生成不含凭据的标准售价快照。"""
     if not model or model.retired_at is not None or (mapping is not None and (
             mapping.deleted_at is not None or mapping.model_id != model.id)):
         raise HTTPException(503, "模型服务暂不可用")
-    base, legacy, basis = sale_basis(model.prices, mapping.legacy_prices if mapping else None, capability)
+    base, legacy, basis = sale_basis(model.prices, mapping.legacy_prices if mapping else None, capability,
+                                    inherit_cache_read=inherit_cache_read)
     sales = model.sales_multiplier if model.sales_multiplier is not None else Decimal(1)
     value = rate(base, Decimal(1) if legacy else sales, spec_key=spec_key)
     if spec_key is not None and not value and (base or {}).get("unit") == "spec":

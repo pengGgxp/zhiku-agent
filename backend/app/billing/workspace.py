@@ -98,11 +98,12 @@ def resolve_prices(db, account_id, capabilities, provider_id=None, *, context=No
         source_enabled = provider.enabled and bool(connection and connection.enabled)
         model = db.get(CatalogModel, provider.model_id, populate_existing=True)
         source, version, identifier = "model_provider", model.version, str(provider.id)
-        bases = {key: sale_basis(model.prices, provider.legacy_prices, key) for key in capabilities}
+        bases = {key: sale_basis(model.prices, provider.legacy_prices, key, inherit_cache_read=False)
+                 for key in capabilities}
         values = {key: quote for key, (quote, _, _) in bases.items() if quote is not None}
         if required and all(key in MODEL_CAPABILITIES for key in capabilities):
-            quotes = chat_admission_prices(db, account_id, provider_id, context, model_id=model.id, capabilities=capabilities,
-                                            freeze_routes=False)
+            quotes = chat_admission_prices(db, account_id, provider_id, context, capabilities=capabilities,
+                                          freeze_routes=False)
             return quotes
     elif shared:
         if any(key in MODEL_CAPABILITIES for key in capabilities):
@@ -122,10 +123,11 @@ def resolve_prices(db, account_id, capabilities, provider_id=None, *, context=No
         from app.billing.pricing import ModelPrice, TemplatePrice
         try:
             schema = ModelPrice if key in CHAT else TemplatePrice
+            basis = bases[key][2] if shared and provider_id is not None else key
             normalized = schema.model_validate({
                 **{field: price[field] for field in ("unit", "unit_size", "credits_per_unit")},
-                "capability": price.get("capability", key), "enabled": price.get("enabled", True)})
-            valid = normalized.capability == key
+                "capability": price.get("capability", basis), "enabled": price.get("enabled", True)})
+            valid = normalized.capability == basis
         except (TypeError, ValueError, KeyError):
             valid = False
         if not valid or not price.get("enabled", True):
@@ -143,7 +145,7 @@ def resolve_prices(db, account_id, capabilities, provider_id=None, *, context=No
                                 api_protocol=provider.chat_protocol,
                                 model_id=str(model.id), model_mapping_version=provider.version,
                                  model_multiplier="1" if bases[key][1] else decimal_string(model.sales_multiplier),
-                                 **inherited_price(key, bases[key][2]))
+                                  **(inherited_price(key, basis) if valid else {}))
         if valid:
             result[key]["credits_per_unit"] = normalized.model_dump()["credits_per_unit"]
     return result
@@ -166,8 +168,11 @@ def chat_admission_prices(db, account_id, provider_id, context, *, model_id=None
     if not mapping.enabled or not connection or not connection.enabled or (model_id is not None and model_id != mapping.model_id):
         raise HTTPException(503, "模型服务已停用或已更新")
     model = db.get(CatalogModel, mapping.model_id, populate_existing=True)
-    prices = {key: model_sale_quote(model, mapping, key, context)
-              for key in MODEL_CAPABILITIES}
+    # 显式标准模型允许读取继承；旧工作区绑定的读取价仍必须明确配置。
+    inherit_cache_read = model_id is not None
+    keys = MODEL_CAPABILITIES if freeze_routes else capabilities
+    prices = {key: model_sale_quote(model, mapping, key, context, inherit_cache_read=inherit_cache_read)
+              for key in keys}
     context["catalog_model_id"] = str(mapping.model_id)
     context["catalog_primary_mapping_id"] = str(mapping.id)
     if freeze_routes:
@@ -180,7 +185,7 @@ def chat_admission_prices(db, account_id, provider_id, context, *, model_id=None
         for line in candidates:
             try:
                 if line.id != mapping.id and (
-                    tuple(token_rate(model_sale_quote(model, line, key, context))
+                    tuple(token_rate(model_sale_quote(model, line, key, context, inherit_cache_read=inherit_cache_read))
                           for key in MODEL_CAPABILITIES) != signature
                 ):
                     continue
@@ -189,7 +194,7 @@ def chat_admission_prices(db, account_id, provider_id, context, *, model_id=None
                 if line.id == mapping.id:
                     raise
         context["chat_compatible_mapping_ids"] = sorted(compatible)
-    return prices if freeze_routes else {key: prices[key] for key in capabilities}
+    return prices
 
 
 def chat_attempt_prices(db, account_id, provider_id, context, capabilities=MODEL_CAPABILITIES):
