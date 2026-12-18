@@ -674,16 +674,6 @@
   }
 }
 
-/* —— 公开模型导入区 —— */
-.unified-import {
-  margin-top: var(--form-section-gap);
-  max-width: none;
-}
-
-.unified-import > :not(.unified-section-heading) {
-  margin-top: var(--form-gap);
-}
-
 @media (max-width: 700px) {
   .unified-catalog-row,
   .unified-price-row {

@@ -112,7 +112,7 @@ test("模型详情固定五个分区，概览为根路径，其余按段直拼",
 test("就绪筛选项含需关注，且与列表页写回的查询参数一致", () => {
   assert.deepEqual(READINESS_FILTERS.map((item) => item.value),
     ["ready", "partial", "blocked", "attention"]);
-  const catalog = read("app/admin/unified-models/unified-model-catalog.tsx");
+  const catalog = read("features/admin-models/unified-model-catalog.tsx");
   // 列表页必须把 readiness 写进查询串，概览待办的深链接才能直达。
   assert.ok(catalog.includes('values.set("readiness", ready)'));
   assert.ok(catalog.includes("&readiness="));
@@ -175,10 +175,12 @@ test("设置区只维护属性并携带版本真实保存，不写价格", () =>
   assert.equal(settings.includes("prices:"), false);
 });
 
-test("列表页的公开导入复用唯一导入组件，导入后刷新列表", () => {
-  const catalog = read("app/admin/unified-models/unified-model-catalog.tsx");
-  assert.ok(catalog.includes("ModelImportPanel"));
-  assert.ok(catalog.includes("onApplied={() => void reload()}"));
+test("列表页从添加菜单进入单项目录，添加后刷新列表", () => {
+  const catalog = read("features/admin-models/unified-model-catalog.tsx");
+  assert.ok(catalog.includes("AddModelMenu"));
+  assert.ok(catalog.includes('PublicModelDialog mode="add"'));
+  assert.ok(catalog.includes("onSuccess={finishAdding}"));
+  assert.ok(catalog.includes("void reload()"));
   // 列表页不自己实现导入逻辑。
   assert.equal(catalog.includes("import/apply"), false);
   assert.equal(catalog.includes("model-pricing/import"), false);
@@ -188,5 +190,5 @@ test("未保存拦截由壳体统一接管，页面不绕过守卫直接跳转",
   const settings = read("features/admin-models/model-settings-board.tsx");
   assert.ok(settings.includes("useAdminChanges(dirty, busy)"));
   // 创建后替换路由属于提交后的正常导航，不是绕过草稿守卫。
-  assert.ok(settings.includes("router.replace(detailPath(created.id, \"\"))"));
+  assert.ok(settings.includes('router.replace(supplierReturnPath(returnTo, created.id) ?? detailPath(created.id, ""))'));
 });
