@@ -20,7 +20,7 @@ from app.models import (BillingSnapshot, ChatMessage, CreditLedgerEntry, ModelBi
     UserCreditAccount, ModelCallUsage, ModelConnection, SiteModelProvider, UsageEvent)
 from app.model_catalog.thinking import encrypt_continuation
 from auth_helpers import model_id
-from test_chat_attachments import PNG
+from test_chat_attachments import PNG, objects, upload
 from test_conversations import client, create, turn
 from test_conversation_streaming import compact, sse, upstream
 from test_extensions import access_for
@@ -70,7 +70,7 @@ def reply(handler, protocol, *, tool=False, text="红色"):
 
 @pytest.mark.parametrize("protocol", ["responses", "anthropic", "gemini", "chat_completions"])
 @pytest.mark.parametrize("metered", [False, True])
-def test_image_completion_restore_compact_and_settlement(client, monkeypatch, protocol, metered):
+def test_image_completion_restore_compact_and_settlement(client, monkeypatch, protocol, metered, objects):
     http, db, _ = client
     provider_id = UUID(model_id(http))
     selected = db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == provider_id))
@@ -82,12 +82,13 @@ def test_image_completion_restore_compact_and_settlement(client, monkeypatch, pr
     db.add(ModelBillingSettings(id=1, enabled=metered, shared_pricing_enabled=False))
     db.commit()
     reads, requests = [], []
+    resource_id = upload(http, "chart.png", PNG).json()["resource_id"]
 
     def load_image(self, path, check_active, call_id, computer_id, **execution):
         assert execution["agent_tool_execution_id"]
         check_active()
         reads.append((path, call_id))
-        return PNG, {"size_bytes": len(PNG), "sha256": hashlib.sha256(PNG).hexdigest()}
+        return PNG, {"size_bytes": len(PNG), "sha256": hashlib.sha256(PNG).hexdigest(), "resource_id": resource_id}
 
     monkeypatch.setattr(ExtensionRuntime, "_image_local_loader", load_image)
     removed = "IMAGE-ANSWER-REMOVED " + "old detail " * 1000
@@ -126,7 +127,7 @@ def test_image_completion_restore_compact_and_settlement(client, monkeypatch, pr
         with factory() as restored:
             state, items = store.load(restored)
             original_window = state.window_id
-            assert PNG in image_bytes(items)
+            assert resource_id in json.dumps(items) and not image_bytes(items)
             restored.commit()
         # Refresh/SSE replay and a fresh worker session must not replay tools or billing.
         assert http.get(f"/conversations/{conversation_id}").json()["messages"][-1]["status"] == "completed"
@@ -169,7 +170,7 @@ def test_image_completion_restore_compact_and_settlement(client, monkeypatch, pr
 
 def image_bytes(value):
     if isinstance(value, dict):
-        return [value["data"]] if value.get("type") == "model_image" else [
+        return ([value["data"]] if "data" in value else []) if value.get("type") == "model_image" else [
             data for item in value.values() for data in image_bytes(item)]
     if isinstance(value, list):
         return [data for item in value for data in image_bytes(item)]

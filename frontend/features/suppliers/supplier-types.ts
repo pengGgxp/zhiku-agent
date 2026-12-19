@@ -100,7 +100,8 @@ export type SupplierMapping = ModelMapping & {
   api_protocol?: string;
   chat_protocol?: string;
   supports_chat?: boolean;
-  supports_images?: boolean;
+  /** 仅用于未声明输入模态的存量线路；不可作为覆盖写回。 */
+  legacy_supports_images?: boolean;
   context_capacity?: number | null;
   max_output_tokens?: number | null;
   embedding_revision?: string | null;

@@ -6,6 +6,9 @@ LIMITS = ("context_window", "max_input_tokens", "max_output_tokens")
 MODALITIES = ("input_modalities", "output_modalities")
 FLAGS = ("supports_tools", "supports_reasoning", "supports_structured_output", "supports_temperature",
          "supports_attachments")
+# Astra 的原生音频仅由 Responses 接口公开支持：
+# https://developers.openai.com/api/docs/guides/audio-understanding
+PROTOCOL_MODEL_LIMITS = {("openai/gpt-6.3-astra", "chat_completions"): frozenset({"audio"})}
 
 
 def effective_parameters(mapping):
@@ -41,5 +44,16 @@ def accepts_text(parameters):
     return all(key not in parameters or "text" in parameters[key] for key in MODALITIES)
 
 
-def supports_images(mapping, parameters):
-    return bool(mapping.supports_images and ("input_modalities" not in parameters or "image" in parameters["input_modalities"]))
+def effective_chat_parameters(mapping):
+    """按声明、线路限制和实际聊天协议解析；旧图像开关只补齐未知声明。"""
+    from app.model_runtime.media import PROTOCOL_INPUT_MODALITIES
+
+    result = effective_parameters(mapping)
+    modalities = result.get("input_modalities")
+    if modalities is None:
+        modalities = ("text", "image") if mapping.supports_images else ("text",)
+    supported = PROTOCOL_INPUT_MODALITIES.get(mapping.chat_protocol, ())
+    excluded = PROTOCOL_MODEL_LIMITS.get((mapping.catalog_model.canonical_model_id, mapping.chat_protocol), ())
+    result["input_modalities"] = sorted(value for value in modalities if value in supported and value not in excluded
+                                       and (value == "text" or result.get("supports_attachments") is not False))
+    return result

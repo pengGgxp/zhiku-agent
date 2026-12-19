@@ -74,8 +74,8 @@ def estimate_request(config, messages, tools=()):
         content = message.get("content")
         if isinstance(content, list):
             for index, part in enumerate(content):
-                if part.get("type") in ("chat_image", "model_image"):
-                    content[index] = {"type": "text", "text": estimate_content(part)["image_input_estimate"]}
+                if part.get("type") in ("chat_image", "model_image", "chat_pdf", "chat_audio", "chat_document"):
+                    content[index] = {"type": "text", "text": next(iter(estimate_content(part).values()))}
         if message.get("_image_input"):
             marker = estimate_content(message.pop("_image_input"))["image_input_estimate"]
             message["content"] = str(message.get("content") or "") + marker
@@ -97,7 +97,8 @@ def source_digest(rows):
                   row.encrypted_continuation, row.citations)
         attachments = getattr(row, "attachments", [])
         if attachments:
-            source += ([(str(a.id), a.content_hash) for a in attachments],)
+            manifest = getattr(row, "attachment_manifest", None) or {}
+            source += ([(str(a.id), manifest.get(str(a.id), a.content_hash)) for a in attachments],)
         sources.append(source)
     return digest(sources)
 

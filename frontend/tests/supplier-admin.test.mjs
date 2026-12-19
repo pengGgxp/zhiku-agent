@@ -36,6 +36,7 @@ const {
 const { capacityValue, limitDraftOf, lineLimitError, parseLimits, resolveLineLimits, limitText } =
   await import("../features/suppliers/supplier-limits.ts");
 const { catalogBindingHref, duplicateUpstream } = await import("../features/suppliers/supplier-binding.ts");
+const { chatInputsText, lineChatProtocol, previewChatInputs } = await import("../features/suppliers/supplier-inputs.ts");
 const {
   blockerAction,
   blockerLabel,
@@ -224,11 +225,10 @@ test("映射草稿保留读回字段，整体覆盖语义不被削弱", () => {
     embedding_revision: "", embedding_dimension: "",
   });
 
-  const readback = readbackOf(mapping);
+  const readback = readbackOf({ ...mapping, chat_protocol: "responses", supports_images: false });
   assert.equal(readback.connection_version, 4);
-  assert.equal(readback.chat_protocol, "chat_completions");
+  assert.equal(readback.chat_protocol, "responses");
   assert.equal(readback.supports_chat, true);
-  assert.equal(readback.supports_images, false);
   assert.equal(readback.thinking.kind, "unconfigured");
 
   const payload = mappingPayload(draft, readback, 2);
@@ -236,10 +236,74 @@ test("映射草稿保留读回字段，整体覆盖语义不被削弱", () => {
   assert.equal(payload.multiplier_override, null);
   assert.equal(payload.capabilities, null);
   assert.deepEqual(payload.technical_parameters, {});
+  assert.equal(payload.chat_protocol, "responses");
+  assert.equal("supports_images" in payload, false);
   assert.equal("context_capacity" in payload, false);
   assert.equal("max_output_tokens" in payload, false);
   assert.ok(payload.image_config);
   assert.ok(payload.thinking);
+});
+
+test("手动绑定不写旧开关、不覆盖连接协议，发现绑定同样不指定模态限制", () => {
+  const newLine = { ...mapping, id: "", chat_protocol: "chat_completions", supports_images: false };
+  const payload = mappingPayload(draftOf(newLine), readbackOf(newLine), 0);
+  assert.equal("chat_protocol" in payload, false);
+  assert.equal("supports_images" in payload, false);
+  assert.deepEqual(payload.technical_parameters, {});
+  const row = { ...initialRows(preview)[3], action: "bind", model_id: "model-a" };
+  assert.deepEqual(buildSyncPlan([row], modelIds).selections,
+    [{ upstream_model: "new-alias", action: "map", model_id: "model-a" }]);
+});
+
+test("已声明输入的模型不受旧图片默认 false 压制；未知时保留旧 true 兼容", () => {
+  const base = { standard: { input_modalities: ["text", "image", "pdf", "audio"] }, line: {}, protocol: "responses" };
+  assert.deepEqual(previewChatInputs(base), ["text", "image", "pdf", "audio"]);
+  assert.deepEqual(previewChatInputs({ ...base, standard: {}, legacyImage: true }), ["text", "image"]);
+  assert.deepEqual(previewChatInputs({ ...base, standard: {} }), ["text"]);
+  assert.deepEqual(previewChatInputs({ ...base, standard: {}, line: { input_modalities: ["text", "pdf"] } }), ["text", "pdf"]);
+  assert.deepEqual(previewChatInputs({ ...base, standard: { input_modalities: [] }, legacyImage: true }), []);
+});
+
+test("线路与模型均可禁用附件；线路只收窄已声明的输入，不把空数组误读为继承", () => {
+  const standard = { input_modalities: ["text", "image", "pdf"] };
+  const base = { standard, line: { input_modalities: ["text", "pdf", "audio"] }, protocol: "gemini" };
+  assert.deepEqual(previewChatInputs(base), ["text", "pdf"]);
+  assert.deepEqual(previewChatInputs({ ...base, line: { ...base.line, supports_attachments: false } }), ["text"]);
+  assert.deepEqual(previewChatInputs({ ...base, standard: { ...standard, supports_attachments: false },
+    line: { supports_attachments: true } }), ["text"]);
+  const line = { input_modalities: [], output_modalities: [], supports_attachments: false };
+  const existing = { ...mapping, technical_parameters: line, supports_images: true };
+  const payload = mappingPayload(draftOf(existing), readbackOf(existing), 3);
+  assert.deepEqual(payload.technical_parameters, line);
+  assert.deepEqual(previewChatInputs({ ...base, line: payload.technical_parameters }), []);
+});
+
+test("协议矩阵区分图片理解、原生 PDF 和音频，只按规范 ID 限制 Astra 音频", () => {
+  const base = { standard: { input_modalities: ["text", "image", "pdf", "audio", "video"] }, line: {} };
+  assert.deepEqual(previewChatInputs({ ...base, protocol: "anthropic" }), ["text", "image", "pdf"]);
+  assert.deepEqual(previewChatInputs({ ...base, protocol: "chat_completions", canonicalModelId: "openai/gpt-6.3-astra" }),
+    ["text", "image", "pdf"]);
+  assert.deepEqual(previewChatInputs({ ...base, protocol: "responses", canonicalModelId: "openai/gpt-6.3-astra" }),
+    ["text", "image", "pdf", "audio"]);
+  assert.deepEqual(previewChatInputs({ ...base, protocol: "chat_completions", canonicalModelId: "other/gpt-6.3-astra" }),
+    ["text", "image", "pdf", "audio"]);
+  assert.equal(lineChatProtocol("gemini"), "gemini");
+  assert.equal(lineChatProtocol("openai_images"), "chat_completions");
+  assert.equal(chatInputsText(undefined), "未返回");
+  assert.equal(chatInputsText([]), "无可用输入");
+  assert.equal(chatInputsText(["pdf", "image", "text", "audio"]), "文本、图片理解、原生 PDF、音频");
+  assert.equal(draftError(draftOf(mapping), ["chat"], base.standard), "");
+});
+
+test("已保存线路显示服务端输入能力，不把旧图片开关或生图配置当作对话输入", () => {
+  const source = (relative) => readFileSync(new URL(relative, import.meta.url), "utf8");
+  const models = source("../features/suppliers/supplier-models.tsx");
+  assert.match(models, /chatInputsText\(mapping\.effective_technical_parameters\?\.input_modalities\)/);
+  assert.match(models, /inputsUnchanged \? saved\?\.input_modalities/);
+  assert.match(models, /保存后预计支持的对话输入/);
+  assert.match(models, /<h3>图片生成与编辑<\/h3>/);
+  assert.doesNotMatch(source("../app/model-config-fields.tsx"), /supports_images|支持图片输入/);
+  assert.doesNotMatch(source("../app/model-provider-panel.tsx"), /supports_images/);
 });
 
 test("映射提交把显式能力与自定义倍率原样发送", () => {

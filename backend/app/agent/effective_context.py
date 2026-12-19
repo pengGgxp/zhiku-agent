@@ -75,7 +75,7 @@ class ContextManager:
 
     def steer(self, message_id):
         from fastapi import HTTPException
-        from ..conversations.attachments import attachment_read, select_attachments, user_content
+        from ..conversations.attachments import attachment_manifest, attachment_read, select_attachments, user_content, validate_messages
         from ..conversations.jobs import finish_steering, lock_steering
         from ..conversations.messages import live_conversation, resolve_input_mentions
 
@@ -95,7 +95,10 @@ class ContextManager:
                 if any(mentions.values()) and not self.config.thinking.supports_tools:
                     raise HTTPException(422, "当前模型无法使用资料引用")
                 attachments = select_attachments(db, checked, [UUID(value)
-                    for value in submission.get("attachment_ids", [])], self.config)
+                    for value in submission.get("attachment_ids", [])])
+                manifest = attachment_manifest(attachments, self.config, submission.get("attachment_modes"))
+                validate_messages([*self.messages, {"content": user_content(text, attachments, manifest)}],
+                                  self.config, db, checked)
             except HTTPException as exc:
                 error = (exc.detail if exc.status_code in (409, 413, 422)
                          else "补充消息的附件或资料已不可用，请重新选择")
@@ -108,9 +111,9 @@ class ContextManager:
                 content += ("\n\n本条消息引用的资料（文档和知识库供 search_knowledge_base 定位，"
                             "资源文件仅提供定位信息）：\n" + json.dumps(mentions, ensure_ascii=False))
             block = {"id": message_id, "type": "user", "text": text, **mentions,
-                "attachments": [attachment_read(attachment) for attachment in attachments]}
+                "attachments": [attachment_read(attachment, manifest[str(attachment.id)]) for attachment in attachments]}
             finish_steering(row, payload, entry, block=block)
-            self.record([{"role": "user", "content": user_content(content, attachments)}],
+            self.record([{"role": "user", "content": user_content(content, attachments, manifest)}],
                 "user", f"steer:{message_id}", message_id=message_id, session=db)
             return "steered", block
 

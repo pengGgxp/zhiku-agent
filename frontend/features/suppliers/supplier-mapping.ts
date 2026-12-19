@@ -41,9 +41,8 @@ export type MappingReadback = {
   connection_version: number;
   model_id: string;
   model?: string;
-  chat_protocol: ChatProtocol;
+  chat_protocol?: ChatProtocol;
   supports_chat: boolean;
-  supports_images: boolean;
   /** 思考能力没有编辑入口，必须原样回写。 */
   thinking: ThinkingConfig;
 };
@@ -197,9 +196,8 @@ export function mappingPayload(draft: MappingDraft, readback: MappingReadback, v
     multiplier_override: text ? text : null,
     // 空数组表示继承标准模型能力。
     capabilities: draft.capabilities.length ? [...draft.capabilities].sort() : null,
-    chat_protocol: readback.chat_protocol,
+    ...(readback.chat_protocol ? { chat_protocol: readback.chat_protocol } : {}),
     supports_chat: readback.supports_chat,
-    supports_images: readback.supports_images,
     image_config: draft.image_config,
     thinking: readback.thinking,
     // 未涉及向量能力时不发送，避免改写其它映射配置。
@@ -227,9 +225,9 @@ export function readbackOf(mapping: SupplierMapping): MappingReadback {
     connection_version: mapping.connection_version,
     model_id: mapping.model_id,
     model: mapping.id ? mapping.model : undefined,
-    chat_protocol: (mapping.chat_protocol ?? mapping.api_protocol ?? "chat_completions") as ChatProtocol,
+    // 创建时不覆盖连接的对话协议；与发现绑定使用相同的服务端默认值。
+    chat_protocol: mapping.id ? (mapping.chat_protocol ?? mapping.api_protocol) as ChatProtocol | undefined : undefined,
     supports_chat: mapping.supports_chat ?? true,
-    supports_images: mapping.supports_images ?? false,
     thinking: { ...emptyThinkingShape(), ...mapping.thinking },
   };
 }

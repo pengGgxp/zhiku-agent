@@ -77,6 +77,8 @@ import {
 } from "./supplier-mapping";
 import { emptyImageConfig } from "../../app/model-types";
 import { SupplierImageConfig } from "./supplier-image-config";
+import { chatInputsText, lineChatProtocol, previewChatInputs } from "./supplier-inputs";
+import type { ChatProtocol } from "../../app/model-types";
 import {
   FLAG_FIELDS, MODALITY_FIELDS, TOKEN_FIELDS, limitDraftOf, limitText, parseLimits, resolveLineLimits,
   type LineLimitDraft,
@@ -476,6 +478,9 @@ function MappingRow({ mapping, standard, disabled, edit, remove, rowRef, highlig
       <small>上游模型 ID：<code>{mapping.model}</code></small>
       <small>标准模型：{mapping.model_name}</small>
       <small>标准模型 ID：<code>{mapping.model_key || standard?.model_key || "未找到"}</code></small>
+      {capabilities.includes("chat") && <small>
+        实际对话输入：{chatInputsText(mapping.effective_technical_parameters?.input_modalities)}
+      </small>}
       {!mapping.available && <span className="supplier-state" data-warning="true">
         不可用：{mappingAvailabilityLabel(mapping.unavailable_reason)}
       </span>}
@@ -631,7 +636,8 @@ function SyncDialog({ connection, catalog, returnUpstream, returnModelId, openCa
             {rows.map((row, index) => {
               const candidate = candidateById.get(row.upstream_model);
               return <SyncRowEditor key={`${row.upstream_model}-${index}`} row={row} candidate={candidate}
-                catalog={catalog} openCatalog={() => openCatalog(row.upstream_model)} disabled={busy}
+                catalog={catalog} protocol={lineChatProtocol(connection.api_protocol)}
+                openCatalog={() => openCatalog(row.upstream_model)} disabled={busy}
                 change={(values) => patch(index, values)} />;
             })}
           </div>}
@@ -652,9 +658,10 @@ function SyncDialog({ connection, catalog, returnUpstream, returnModelId, openCa
 }
 
 /** 单条候选的确认控件：处理方式、标准模型、优先级与成本倍率。 */
-function SyncRowEditor({ row, candidate, catalog, openCatalog, disabled, change }: {
+function SyncRowEditor({ row, candidate, catalog, protocol, openCatalog, disabled, change }: {
   row: SyncRow; candidate: SupplierCandidate | undefined;
   catalog: ReadonlyMap<string, CatalogModel>; openCatalog: () => void;
+  protocol: ChatProtocol;
   disabled: boolean; change: (values: Partial<SyncRow>) => void;
 }) {
   const options = actionOptions(row.kind);
@@ -695,6 +702,10 @@ function SyncRowEditor({ row, candidate, catalog, openCatalog, disabled, change 
       {row.action === "bind" && <StandardModelSelect models={catalog.values()} value={selected?.id ?? ""}
         suggested={candidate?.matches.map((match) => match.model_id)} disabled={disabled}
         change={(model_id) => change({ model_id })} />}
+      {row.action === "bind" && selected?.capabilities.includes("chat") && <small className="supplier-field-hint">
+        保存后预计支持的对话输入：{chatInputsText(previewChatInputs({ standard: selected.technical_parameters ?? {},
+          line: {}, protocol, canonicalModelId: selected.canonical_model_id }))}。可在配置中收窄。
+      </small>}
     </div>
 
     <div className="supplier-sync-controls">
@@ -816,6 +827,7 @@ function MappingDialog({ connection, mapping, catalog, existingAliases, returnUp
   const blocked = probeBlockedReason(mapping ?? undefined);
   /** 最终生效能力：留空继承标准模型。 */
   const effective = effectiveCapabilities(draft, catalogCapabilities);
+  const chatProtocol = lineChatProtocol(mapping?.chat_protocol ?? mapping?.api_protocol ?? connection.api_protocol);
   const needsImage = effective.some((capability) => capability.startsWith("image_"));
   const needsEmbedding = effective.includes("embedding");
 
@@ -933,13 +945,15 @@ function MappingDialog({ connection, mapping, catalog, existingAliases, returnUp
         </div>
 
         {catalogModel && <LineLimits standard={standardLimits} saved={mapping?.effective_technical_parameters}
+          chat={effective.includes("chat")} originalChat={mapping?.effective_capabilities.includes("chat")}
+          protocol={chatProtocol} canonicalModelId={catalogModel.canonical_model_id} legacyImage={mapping?.legacy_supports_images}
           draft={draft.limits} original={mapping ? draftOf(mapping).limits : undefined}
           change={(key, value) => setDraft((current) => ({ ...current, limits: { ...current.limits, [key]: value } }))} />}
       </fieldset>
 
       {needsImage && <fieldset className="provider-form-fields" disabled={busy}>
         <div className="supplier-dialog-section">
-          <h3>图片能力</h3>
+          <h3>图片生成与编辑</h3>
           <p>
             图片调用的协议与默认规格必须在这里确定；按张或按规格的价格在「模型定价」中维护。
             这里只决定“能否调用”，不重复录入售价。
@@ -985,22 +999,37 @@ function MappingDialog({ connection, mapping, catalog, existingAliases, returnUp
   </Dialog>;
 }
 
-function LineLimits({ standard, saved, draft, original, change }: {
+function LineLimits({ standard, saved, draft, original, chat, originalChat, protocol, canonicalModelId, legacyImage, change }: {
   standard: NonNullable<CatalogModel["technical_parameters"]>;
   saved: SupplierMapping["effective_technical_parameters"];
   draft: LineLimitDraft;
   original?: LineLimitDraft;
+  chat: boolean;
+  originalChat?: boolean;
+  protocol: ChatProtocol;
+  canonicalModelId: CatalogModel["canonical_model_id"];
+  legacyImage?: boolean;
   change: (key: keyof LineLimitDraft, value: string) => void;
 }) {
   const { parameters, error } = parseLimits(draft);
   const unchanged = original && (Object.keys(original) as (keyof LineLimitDraft)[]).every((key) => original[key] === draft[key]);
   const effective = unchanged && saved ? saved : resolveLineLimits(standard, parameters);
+  const inputsUnchanged = originalChat === chat && original?.input_modalities === draft.input_modalities
+    && original?.supports_attachments === draft.supports_attachments;
+  const savedInputs = inputsUnchanged ? saved?.input_modalities : undefined;
+  const inputs = savedInputs ?? previewChatInputs({ standard, line: parameters, protocol, canonicalModelId, legacyImage });
+  const textUnavailable = !inputs.includes("text")
+    || (effective.output_modalities != null && !effective.output_modalities.includes("text"));
   const hint = (key: keyof LineLimitDraft) => <span className="supplier-field-hint">
     标准：{limitText(standard[key])} · {unchanged && saved ? "已生效" : "预计生效"}：{error ? "—" : limitText(effective[key])}
   </span>;
   return <div className="supplier-dialog-section">
     <h3>线路运行限制</h3>
     <p>留空继承标准模型。两处都设置时，上限取较小值，模态和能力只保留两处允许的部分。实际能力还受线路协议和配置限制。</p>
+    {chat && <p>
+      {savedInputs != null ? "实际对话输入" : "保存后预计支持的对话输入"}（{protocolLabel(protocol)}）：{error ? "—" : chatInputsText(inputs)}。
+      {!error && textUnavailable && " 当前应用需要文本输入和输出，对话线路不能使用。"}
+    </p>}
     <div className="supplier-grid">
       {TOKEN_FIELDS.map(([key, label]) => <label key={key} className="supplier-field">{label}
           <input aria-label={label} inputMode="numeric" value={draft[key]} placeholder="继承标准模型"
@@ -1008,9 +1037,12 @@ function LineLimits({ standard, saved, draft, original, change }: {
         {hint(key)}
       </label>)}
       {MODALITY_FIELDS.map(([key, label]) => <label key={key} className="supplier-field">{label}
-        <input aria-label={label} value={draft[key]} placeholder="留空继承；例如 text, image"
+        <input aria-label={label} value={draft[key]}
+          placeholder={key === "input_modalities" ? "例如 text, image, pdf, audio" : "例如 text"}
           onChange={(event) => change(key, event.target.value)} />
-        {hint(key)}
+        {key === "input_modalities" ? <span className="supplier-field-hint">
+          标准声明：{limitText(standard.input_modalities)}。留空继承；填「无」表示不接收输入。image 是图片理解，不会启用图片生成或编辑。
+        </span> : hint(key)}
       </label>)}
       {FLAG_FIELDS.map(([key, label]) => <label key={key} className="supplier-field">{label}
         <select aria-label={label} value={draft[key]} onChange={(event) => change(key, event.target.value)}>
@@ -1018,6 +1050,7 @@ function LineLimits({ standard, saved, draft, original, change }: {
           <option value="true">支持</option>
           <option value="false">不支持</option>
         </select>
+        {key === "supports_attachments" && <span className="supplier-field-hint">禁用后不发送图片、原生 PDF 和音频附件。</span>}
         {hint(key)}
       </label>)}
     </div>

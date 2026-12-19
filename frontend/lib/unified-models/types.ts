@@ -379,6 +379,9 @@ export type SupplierSyncApplyResult = {
 
 export type SupplierSyncMapping = { upstream_model: string; mapping_id: string; model_id: string };
 
+export type ChatInputModality = "text" | "image" | "pdf" | "audio";
+export type ChatInputProfile = { input_modalities: ChatInputModality[]; supports_attachments?: boolean | null };
+
 export type PublicModel = {
   id: string;
   name: string;
@@ -388,6 +391,10 @@ export type PublicModel = {
   prices: PublicModelPrices;
   unavailable_reason?: string | null;
   supports_images?: boolean;
+  input_modalities?: ChatInputModality[];
+  input_modality_options?: ChatInputProfile[];
+  output_modalities?: "text"[];
+  supports_attachments?: boolean;
   supports_tools?: boolean;
   thinking?: import("../../app/model-types").ThinkingCapability;
   context_capacity?: number | null;

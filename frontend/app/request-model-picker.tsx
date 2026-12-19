@@ -7,12 +7,11 @@ import { Motion, springPress } from "../components/ui/motion";
 import { SelectionHighlight, SelectionHighlightItem, moveSelectionFocus } from "../components/ui/selection-list";
 import { Tooltip } from "../components/ui/tooltip";
 import { availabilityLabel, type ThinkingCapability } from "./model-types";
+import { modelMediaLabel, type MediaModel } from "../features/chat/agent-media";
 
-export type RequestModelChoice = {
+export type RequestModelChoice = MediaModel & {
   id: string;
   name: string;
-  available: boolean;
-  supports_images?: boolean;
   unavailable_reason?: string | null;
   thinking?: ThinkingCapability;
 };
@@ -80,7 +79,8 @@ export function RequestModelPicker({ models, modelId, thinkingId, disabled, load
             <button type="button" role="option" data-value={item.id} aria-selected={item.id === modelId} disabled={!item.available}
               tabIndex={item.id === tabModelId ? 0 : -1} onFocus={() => setFocused(item.id)}
               onClick={() => { onModelChange(item.id); setView(null); }}>
-              <span className="request-choice-copy"><strong>{item.name}</strong><small>{item.name}{item.supports_images ? " · 支持图片" : ""}</small>
+              <span className="request-choice-copy"><strong>{item.name}</strong>
+                {modelMediaLabel(item) && <small>支持{modelMediaLabel(item)}</small>}
                 {!item.available && <span className="request-choice-unavailable">{availabilityLabel(item.unavailable_reason ?? null)}</span>}</span>
               {item.id === modelId && <Check size={16} aria-hidden="true" />}
             </button>

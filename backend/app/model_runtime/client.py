@@ -151,6 +151,18 @@ class ChatProviderConfig:
     catalog_model_id: str | None = None
     catalog_model_name: str | None = None
     fallback_configs: tuple = field(default=(), repr=False)
+    input_modalities: tuple[str, ...] | None = None
+
+    def __post_init__(self):
+        if self.input_modalities is not None:
+            object.__setattr__(self, "input_modalities", tuple(self.input_modalities))
+            object.__setattr__(self, "supports_images", "image" in self.input_modalities)
+
+    @property
+    def effective_input_modalities(self):
+        if self.input_modalities is not None:
+            return self.input_modalities
+        return ("image", "text") if self.supports_images and self.supports_attachments is not False else ("text",)
 
     @property
     def continuation_required(self):
@@ -185,7 +197,13 @@ class OpenAICompatibleChatProvider:
                                for item in messages)
         first = self.config
         from app.agent.conversation_context import estimate_request, input_budget, request_output_limit
+        from app.conversations.attachments import required_modalities
         from app.model_catalog.providers import constrain_chat_fallback, equivalent_chat_route
+
+        required = frozenset(required_modalities(messages, first))
+        if not required.issubset(first.effective_input_modalities):
+            self.reset_observation()
+            raise LLMNotExecutedError("当前模型不支持本次请求所需的附件类型")
 
         def estimated(config):
             return estimate_request(config, messages, tools or ())
@@ -218,7 +236,7 @@ class OpenAICompatibleChatProvider:
                 if candidate.catalog_model_id != first.catalog_model_id or not equivalent_chat_route(first, candidate):
                     continue
                 config = constrain_chat_fallback(first, candidate)
-                if fits(config, candidate):
+                if required.issubset(config.effective_input_modalities) and fits(config, candidate):
                     candidates.append(config)
         for config in candidates:
             self.reset_observation()
@@ -297,8 +315,10 @@ class OpenAICompatibleChatProvider:
         if tools and not thinking.supports_tools:
             raise LLMConfigurationError("此模型配置不支持当前协议的工具调用，请选择其他模型")
         from ..conversations.attachments import model_messages
-        payload = {"model": self.model, "messages": model_messages(messages, self.config,
-            getattr(self, "resource_context", None))}
+        from .media import chat_completions_messages
+
+        projected = model_messages(messages, self.config, getattr(self, "resource_context", None))
+        payload = {"model": self.model, "messages": chat_completions_messages(projected)}
         # Older encrypted continuations also contain empty call arrays. Normalize
         # the outbound copy so existing conversations work without rewriting history.
         for message in payload["messages"]:

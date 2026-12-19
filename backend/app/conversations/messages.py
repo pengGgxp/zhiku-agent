@@ -62,7 +62,8 @@ def message_read(message: ChatMessage) -> dict:
         "document_mentions": message.document_mentions or [],
         "knowledge_base_mentions": message.knowledge_base_mentions or [],
         "resource_mentions": message.resource_mentions or [],
-        "attachments": [attachment_read(row) for row in message.attachments],
+        "attachments": [attachment_read(row, (message.attachment_manifest or {}).get(str(row.id)))
+                        for row in message.attachments],
         "request_id": str(message.request_id) if message.request_id else None,
         "model_id": str(message.catalog_model_id) if message.catalog_model_id else None,
         "model_name": model.name if model else None,

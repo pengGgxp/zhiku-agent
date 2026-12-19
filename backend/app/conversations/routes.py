@@ -411,7 +411,17 @@ def compact(conversation_id: UUID, payload: ContextRequest,
         skill_versions=runtime.versions if config.thinking.supports_tools else [])
     history = manager.history(db, conversation)
     from .attachments import validate_messages
-    validate_messages(history, config)
+    from .attachments import has_attachments, required_modalities
+    if has_attachments(history):
+        config = request_chat_config(db, access.user_id, payload.model_id,
+            payload.thinking_option_id, payload.thinking_config_version,
+            required_input_modalities=required_modalities(history), require_attachments=True)
+        manager = ContextManager(factory, access, conversation_id, config, None, None, payload.request_id,
+            manual=True, skill_versions=runtime.versions if config.thinking.supports_tools else [])
+        history = manager.history(db, conversation)
+        if input_budget(config) is None:
+            raise HTTPException(409, "上下文保护未就绪，请联系管理员配置模型容量")
+    validate_messages(history, config, db, access.revalidate(db))
     # 检查点已覆盖可整理的前缀时，直接返回且不计费。
     if not manager.eligible():
         async def nothing():
@@ -504,15 +514,50 @@ def send(conversation_id: UUID, payload: TurnRequest, db: Session = Depends(get_
         search_config = None
         provider_config = request_chat_config(db, access.user_id, payload.model_id,
             payload.thinking_option_id, payload.thinking_config_version)
+        from .attachments import attachment_manifest, has_attachments, required_modalities, user_content, validate_messages
+        attachments = select_attachments(db, checked_access, [row.id for row in previous_user.attachments]
+            if previous_user else payload.attachment_ids)
+        previous_manifest = previous_user.attachment_manifest if previous_user else None
+        modes = payload.attachment_modes if not previous_user else None
+        factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
+        manager = ContextManager(factory, checked_access, conversation.id, provider_config, None, None, None)
+        history = manager.history(db, conversation)
+        prefer_native = attachment_manifest(attachments, None, modes, previous_manifest)
+        preferred = [*history, {"content": user_content("", attachments, prefer_native)}]
+        if has_attachments(preferred):
+            try:
+                provider_config = request_chat_config(db, access.user_id, payload.model_id,
+                    payload.thinking_option_id, payload.thinking_config_version,
+                    required_input_modalities=required_modalities(preferred), require_attachments=True)
+            except HTTPException as exc:
+                implicit_pdf = {str(row.id): "parsed_text" for row in attachments if row.content_type == "application/pdf"
+                                and row.text_content and not (modes or {}).get(row.id)
+                                and not (previous_manifest or {}).get(str(row.id), {}).get("input_mode")}
+                if exc.status_code != 503:
+                    raise
+                if implicit_pdf:
+                    modes = {**(modes or {}), **implicit_pdf}
+                    parsed = attachment_manifest(attachments, None, modes, previous_manifest)
+                    needed = required_modalities([*history, {"content": user_content("", attachments, parsed)}])
+                    try:
+                        provider_config = request_chat_config(db, access.user_id, payload.model_id,
+                            payload.thinking_option_id, payload.thinking_config_version,
+                            required_input_modalities=needed, require_attachments=True)
+                    except HTTPException as failed:
+                        if failed.status_code != 503:
+                            raise
+                        validate_messages([*history, {"content": user_content("", attachments, parsed)}], provider_config)
+                        raise
+                else:
+                    validate_messages(preferred, provider_config)
+                    raise
+            manager = ContextManager(factory, checked_access, conversation.id, provider_config, None, None, None)
+            history = manager.history(db, conversation)
+        manifest = attachment_manifest(attachments, provider_config, modes, previous_manifest)
+        validate_messages([*history, {"content": user_content("", attachments, manifest)}],
+                          provider_config, db, checked_access)
         if not provider_config.thinking.supports_tools and any(current_mentions.values()):
             raise HTTPException(422, "当前模型无法使用资料引用，请选择支持工具的模型")
-        attachments = select_attachments(db, access, [row.id for row in previous_user.attachments]
-            if previous_user else payload.attachment_ids, provider_config)
-        # 预留积分前检查保留的多模态历史，重试时也执行检查。
-        from .attachments import validate_messages
-        factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
-        manager = ContextManager(factory, access, conversation.id, provider_config, None, None, None)
-        validate_messages(manager.history(db, conversation), provider_config)
         if metered:
             if payload.web_search and provider_config.thinking.supports_tools:
                 from app.search.settings import runtime_config
@@ -544,7 +589,7 @@ def send(conversation_id: UUID, payload: TurnRequest, db: Session = Depends(get_
     query = previous_user.content if previous_user else payload.query or ""
     user_message = ChatMessage(
         conversation_id=conversation.id, sequence=next_sequence - 2,
-        role="user", content=query, attachments=attachments,
+        role="user", content=query, attachments=attachments, attachment_manifest=manifest,
         **saved_mentions,
     )
     db.add(user_message)
