@@ -12,8 +12,8 @@ from sqlalchemy import select
 
 from app.billing.catalog_prices import CHAT, LEGACY_CHAT, token_rates
 from app.model_catalog import providers
-from app.model_catalog.runtime_parameters import accepts_text, effective_chat_parameters, effective_thinking
-from app.model_catalog.thinking import ThinkingSelection, public_capability, select_thinking
+from app.model_catalog.runtime_parameters import accepts_text, effective_chat_parameters
+from app.model_catalog.thinking import ThinkingPolicy, ThinkingSelection, resolve_thinking, same_thinking_parameters, select_thinking
 from app.models import CatalogModel, ModelBillingSettings, ModelConnection, SiteModelProvider, UserModelPolicy
 
 T = TypeVar("T")
@@ -48,6 +48,7 @@ class RoutingQuote:
     supports_images: bool = False
     input_modalities: tuple[str, ...] | None = None
     thinking: ThinkingSelection | None = None
+    thinking_policy: ThinkingPolicy | None = field(default=None, repr=False)
     context_capacity: int | None = None
     max_output_tokens: int | None = None
     max_input_tokens: int | None = None
@@ -158,7 +159,7 @@ def resolve_candidates(
     db, *, capability: str, account_id: UUID, model_id: UUID | None = None,
     preferred_mapping_id: UUID | None = None, mapping_scope: set[UUID] | None = None,
     pricing_signature: str | None = None, platform: bool = False, spec_key: str | None = None,
-    required_input_modalities=(), require_attachments: bool = False,
+    required_input_modalities=(), require_attachments: bool = False, require_tools: bool = False,
 ) -> list[RoutingQuote]:
     """按用户标准模型与能力解析可用映射；固定映射时不允许静默换线。"""
     if capability not in CAPABILITIES:
@@ -224,9 +225,10 @@ def resolve_candidates(
         if not api_key:
             continue
         try:
-            thinking = effective_thinking(select_thinking(mapping.thinking_config, mapping.thinking_version), params)
+            policy = None
             if capability == "chat":
-                validate_thinking(mapping.chat_protocol, thinking)
+                policy = resolve_thinking(mapping, parameters=params)
+                validate_thinking(mapping.chat_protocol, policy.select())
             sale = _sale_quote(db, account_id, catalog, mapping, price_keys, spec_key)
         except (TypeError, ValueError):
             continue
@@ -240,7 +242,7 @@ def resolve_candidates(
             if capability != "chat" or pricing_signature != _sale_signature(
                     {key: sale[key] for key in LEGACY_CHAT}, normalize_chat_tokens=normalize):
                 continue
-        candidates.append((mapping, connection, api_key, thinking, sale, signature, params,
+        candidates.append((mapping, connection, api_key, policy, sale, signature, params,
                            _decimal_cost(db, mapping, price_keys, spec_key)))
 
     # 固定映射不回退；其余按优先级降序、标准化成本升序和 UUID 稳定排序。
@@ -254,12 +256,13 @@ def resolve_candidates(
         candidates.sort(key=lambda item: item[0].id not in previous)
     result = []
     selected_signature = candidates[0][5] if candidates else None
-    for mapping, connection, api_key, thinking, sale, signature, params, cost in candidates:
+    for mapping, connection, api_key, policy, sale, signature, params, cost in candidates:
         if signature != selected_signature:
             # 尚未确认异价的历史映射不能接替当前报价。
             continue
-        if capability == "chat" and not accepts_input(params["input_modalities"], params.get("supports_attachments"),
-                                                      required_input_modalities, require_attachments):
+        if capability == "chat" and (not accepts_input(params["input_modalities"], params.get("supports_attachments"),
+                                                       required_input_modalities, require_attachments)
+                                     or (require_tools and not policy.config.supports_tools)):
             continue
         result.append(RoutingQuote(
             model_id=catalog.id, model_name=catalog.name, model_version=catalog.version,
@@ -270,7 +273,8 @@ def resolve_candidates(
             base_url=connection.base_url, api_key=api_key,
             timeout_seconds=connection.timeout_seconds,
             api_protocol=mapping.chat_protocol if capability == "chat" else connection.api_protocol,
-            supports_images="image" in params.get("input_modalities", ()), thinking=thinking,
+            supports_images="image" in params.get("input_modalities", ()),
+            thinking=policy.select() if policy else None, thinking_policy=policy,
             input_modalities=tuple(params["input_modalities"]) if capability == "chat" else None,
             context_capacity=params.get("context_window"), max_input_tokens=params.get("max_input_tokens"),
             max_output_tokens=params.get("max_output_tokens"), supports_attachments=params.get("supports_attachments"),
@@ -321,16 +325,15 @@ def public_models(db, account_id):
             if capability in prices:
                 item["prices"][capability] = prices[capability]
             if capability == "chat":
-                thinking = public_capability(mapping.thinking_config, mapping.thinking_version)
-                if top.thinking.kind == "unsupported":
-                    thinking = {**thinking, "kind": "unsupported", "default_option_id": None, "options": []}
-                profiles = dict.fromkeys((quote.input_modalities, quote.supports_attachments is not False)
-                                         for quote in candidates)
+                thinking = top.thinking_policy.public()
+                profiles = dict.fromkeys((quote.input_modalities, quote.supports_attachments is not False,
+                                          quote.thinking.supports_tools) for quote in candidates
+                                         if same_thinking_parameters(top.thinking, quote.thinking))
                 item.update(supports_images=top.supports_images, supports_tools=top.thinking.supports_tools,
                             input_modalities=list(top.input_modalities), output_modalities=["text"],
-                             input_modality_options=[{"input_modalities": list(modalities),
-                                                      "supports_attachments": attachments}
-                                                     for modalities, attachments in profiles],
+                            input_modality_options=[{"input_modalities": list(modalities),
+                                                     "supports_attachments": attachments, "supports_tools": tools}
+                                                    for modalities, attachments, tools in profiles],
                             supports_attachments=top.supports_attachments, max_input_tokens=top.max_input_tokens,
                             thinking=thinking, context_capacity=top.context_capacity,
                             max_output_tokens=top.max_output_tokens)

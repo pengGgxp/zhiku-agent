@@ -17,7 +17,7 @@ from app.models import ModelUsageRequest, ThinkingTest, User
 from app.model_catalog.shared_providers import lock_provider
 from app.operations.site_audit import record
 from app.identity.site_auth import site_admin
-from app.model_catalog.thinking import ThinkingConfig, select_thinking
+from app.model_catalog.thinking import ThinkingConfig, resolve_thinking
 from app.billing.workspace import LegacyPriceMeter, finish_operation, legacy_call_usage, operation_snapshot
 
 router = APIRouter(prefix="/site/admin/llm-providers", tags=["site-admin"])
@@ -28,7 +28,7 @@ class PreviewInput(BaseModel):
     version: int = Field(ge=1, strict=True)
     connection_id: UUID | None = None
     connection_version: int | None = Field(default=None, ge=1, strict=True)
-    thinking: ThinkingConfig
+    thinking: ThinkingConfig | None = None
     option_id: str | None = Field(default=None, min_length=1, max_length=40)
     max_output_tokens: int | None = Field(default=None, ge=1, le=10_000_000, strict=True)
 
@@ -60,7 +60,7 @@ def parameter_preview(config):
 @router.post("/{identifier}/thinking/preview")
 def preview(identifier: UUID, payload: PreviewInput, db=Depends(get_db), actor=Depends(site_admin)):
     from app.model_catalog.connections import lock_connection
-    from app.model_catalog.runtime_parameters import effective_parameters, effective_thinking
+    from app.model_catalog.runtime_parameters import effective_parameters
 
     lock_model_admission(db)
     row = lock_provider(db, identifier, payload.version)
@@ -70,13 +70,17 @@ def preview(identifier: UUID, payload: PreviewInput, db=Depends(get_db), actor=D
     params = effective_parameters(row)
     limits = [value for value in (payload.max_output_tokens, params.get("max_output_tokens")) if value is not None]
     try:
-        thinking = effective_thinking(select_thinking(payload.thinking.model_dump(), row.thinking_version, payload.option_id), params)
+        if "thinking" in payload.model_fields_set:
+            policy = resolve_thinking(row, parameters=params, raw=payload.thinking, validate_override=True)
+        else:
+            policy = resolve_thinking(row, parameters=params)
+        thinking = policy.select(payload.option_id)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     config = ChatProviderConfig("", "", row.model,
         thinking=thinking, max_output_tokens=min(limits) if limits else None, api_protocol=row.chat_protocol)
     return {"parameters": parameter_preview(config), "version": row.version,
-        "thinking_version": row.thinking_version}
+        "thinking_version": policy.version, "thinking_source": policy.source}
 
 
 @router.post("/{identifier}/thinking/test")

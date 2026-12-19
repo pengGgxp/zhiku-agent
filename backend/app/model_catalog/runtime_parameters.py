@@ -1,14 +1,13 @@
 """按标准模型约束与线路实际能力解析运行参数。"""
 
-from dataclasses import replace
-
 LIMITS = ("context_window", "max_input_tokens", "max_output_tokens")
 MODALITIES = ("input_modalities", "output_modalities")
 FLAGS = ("supports_tools", "supports_reasoning", "supports_structured_output", "supports_temperature",
          "supports_attachments")
 # Astra 的原生音频仅由 Responses 接口公开支持：
 # https://developers.openai.com/api/docs/guides/audio-understanding
-PROTOCOL_MODEL_LIMITS = {("openai/gpt-6.3-astra", "chat_completions"): frozenset({"audio"})}
+ASTRA_CC = ("openai/gpt-6.3-astra", "chat_completions")
+PROTOCOL_MODEL_LIMITS = {ASTRA_CC: frozenset({"audio"})}
 
 
 def effective_parameters(mapping):
@@ -27,16 +26,11 @@ def effective_parameters(mapping):
             values = [value for value in (standard.get(key), line.get(key)) if value is not None]
             if values:
                 result[key] = resolve(values)
+    # Astra 的工具调用走 Responses；该型号的 Chat Completions 请求不发送采样参数。
+    # https://developers.openai.com/api/docs/guides/deployment-checklist
+    if (mapping.catalog_model.canonical_model_id, mapping.chat_protocol) == ASTRA_CC:
+        result.update(supports_tools=False, supports_temperature=False)
     return result
-
-
-def effective_thinking(thinking, parameters):
-    """技术能力限制不能通过线路思考适配器绕过。"""
-    if parameters.get("supports_reasoning") is False:
-        if thinking.adapter != "none":
-            raise ValueError("标准模型或线路不支持思考；请移除思考适配器")
-        thinking = replace(thinking, kind="unsupported")
-    return replace(thinking, supports_tools=thinking.supports_tools and parameters.get("supports_tools") is not False)
 
 
 def accepts_text(parameters):

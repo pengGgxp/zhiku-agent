@@ -165,10 +165,10 @@ def update_connection(identifier: UUID, payload: ConnectionInput, db=Depends(get
     settings_locked(db)
     row = lock_connection(db, identifier, payload.version)
     from app.model_runtime.responses import validate_thinking
-    from app.model_catalog.thinking import select_thinking
+    from app.model_catalog.thinking import resolve_thinking
     for model in db.scalars(select(SiteModelProvider).where(SiteModelProvider.connection_id == identifier)):
         try:
-            validate_thinking(model.chat_protocol, select_thinking(model.thinking_config, model.thinking_version))
+            validate_thinking(model.chat_protocol, resolve_thinking(model).select())
         except ValueError as exc:
             raise HTTPException(422, f"{model.name}：{exc}") from None
     apply_connection(row, payload)
