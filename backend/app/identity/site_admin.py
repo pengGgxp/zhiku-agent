@@ -45,9 +45,12 @@ def search_term(value):
 
 
 def user_summary(db: Session, user: User):
+    from app.model_catalog.routing import catalog_model_id
+
     identities = db.scalars(select(ExternalIdentity.provider).where(ExternalIdentity.user_id == user.id)).all()
     credits = db.get(UserCreditAccount, user.id)
     policy = db.get(UserModelPolicy, user.id)
+    default_model = catalog_model_id(db, policy.default_model) if policy else None
     return {
         "id": str(user.id), "email": user.email, "name": user.name,
         "email_verified": user.email_verified_at is not None,
@@ -61,8 +64,7 @@ def user_summary(db: Session, user: User):
             LoginSession.user_id == user.id, LoginSession.expires_at > datetime.now(timezone.utc))) or 0,
         "credits": credit_values(credits),
         "model_policy": {
-            "available_models": policy.available_models if policy else [],
-            "default_model": policy.default_model if policy else None,
+            "default_model": str(default_model) if default_model is not None else None,
             "billing_multiplier_percent": policy.billing_multiplier_percent if policy else 100,
             "version": policy.version if policy else 0,
         },
@@ -138,6 +140,21 @@ def adjust_user_credits(user_id: UUID, payload: CreditAdjustment, request: Reque
     return response
 
 
+def default_model_candidates(db, user_id):
+    """与账号实际可选的公开对话模型保持一致，不返回线路或报价。"""
+    from app.model_catalog.routing import public_models
+
+    return [{"id": model["id"], "name": model["name"]} for model in public_models(db, user_id)["models"]
+            if "chat" in model["capabilities"]]
+
+
+@router.get("/users/{user_id}/model-policy/default-models")
+def list_default_model_candidates(user_id: UUID, db: Session = Depends(get_db), actor: User = Depends(site_admin)):
+    if db.get(User, user_id) is None:
+        raise HTTPException(404, "用户不存在")
+    return {"items": default_model_candidates(db, user_id)}
+
+
 @router.put("/users/{user_id}/model-policy")
 def set_user_model_policy(
     user_id: UUID,
@@ -147,7 +164,7 @@ def set_user_model_policy(
     actor: User = Depends(site_admin),
 ):
     from app.model_catalog.providers import lock_model_admission
-    from ..models import SiteModelProvider
+    from app.model_catalog.routing import catalog_model_id
 
     lock_model_admission(db)
     user = db.scalar(select(User).where(User.id == user_id).with_for_update())
@@ -156,29 +173,27 @@ def set_user_model_policy(
     policy = db.get(UserModelPolicy, user.id, with_for_update=True)
     current_version = policy.version if policy else 0
     if payload.version != current_version:
-        raise HTTPException(409, "模型策略已更新，请重新读取后重试")
-    available = list(dict.fromkeys(payload.available_models))
-    if payload.default_model is not None and payload.default_model not in available:
-        raise HTTPException(422, "默认模型必须包含在可用模型中")
-    if available:
-        providers = db.scalars(select(SiteModelProvider).where(
-            SiteModelProvider.id.in_(available),
-            SiteModelProvider.enabled.is_(True),
-            SiteModelProvider.supports_chat.is_(True),
-        )).all()
-        if {provider.id for provider in providers} != set(available):
-            raise HTTPException(422, "可用模型包含不存在、停用或不支持对话的模型")
+        raise HTTPException(409, "账号模型偏好已更新，请重新读取后重试")
+    changed = payload.model_fields_set
+    default_model = str(payload.default_model) if payload.default_model is not None else None
+    if default_model is not None and not any(item["id"] == default_model for item in default_model_candidates(db, user.id)):
+        raise HTTPException(422, "请选择已发布且已就绪的对话模型")
+    previous_model = catalog_model_id(db, policy.default_model) if policy else None
+    previous_model_id = str(previous_model) if previous_model is not None else None
+    previous_percent = policy.billing_multiplier_percent if policy else 100
     if policy is None:
         policy = UserModelPolicy(user_id=user.id)
         db.add(policy)
-    policy.available_models = [str(identifier) for identifier in available]
-    policy.default_model = str(payload.default_model) if payload.default_model else None
-    policy.billing_multiplier_percent = payload.billing_multiplier_percent
+    if "default_model" in changed:
+        policy.default_model = default_model
+    policy.billing_multiplier_percent = (payload.billing_multiplier_percent
+                                         if "billing_multiplier_percent" in changed else previous_percent)
     policy.version = current_version + 1
     record(db, actor, "user.model_policy_changed", "user", user.id, request=request,
-           details={"version": policy.version, "available_models": policy.available_models,
-                    "default_model": policy.default_model,
-                    "billing_multiplier_percent": policy.billing_multiplier_percent})
+           details={"version": policy.version, "fields": sorted(changed - {"version"}),
+                    "previous_model_id": previous_model_id,
+                    "model_id": default_model if "default_model" in changed else previous_model_id,
+                    "previous_percent": previous_percent, "billing_multiplier_percent": policy.billing_multiplier_percent})
     db.commit()
     return user_summary(db, user)
 
