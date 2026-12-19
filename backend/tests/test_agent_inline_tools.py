@@ -315,6 +315,22 @@ def test_single_worker_generation_visual_read_document_and_replay(accounts, monk
     document = f'<!doctype html><html lang="zh"><title>配图报告</title><h1>配图报告</h1><img alt="配图" src="data:image/png;base64,{encoded}"></html>'
     from auth_helpers import StreamingTestProvider
     from app.model_runtime.client import ToolCall, ToolResponse
+
+    def assert_model_sees_image(provider, messages, tools):
+        from app.conversations.attachments import media_parts
+        references = [part for part in media_parts(messages) if part.get("type") == "model_image"]
+        assert len(references) == 1 and references[0]["resource_id"]
+        assert "data" not in references[0]
+        # 走真实出站投影：只有通过资源授权、读取和摘要校验才能拿到原图。
+        wire = provider._payload(messages, tools=tools, stream=True)
+        images = [part["image_url"]["url"] for part in media_parts(wire["messages"]) if part["type"] == "image_url"]
+        assert len(images) == 1
+        mime, data = images[0].split(",", 1)
+        assert mime == "data:image/png;base64" and base64.b64decode(data, validate=True) == png()
+        return references[0]["resource_id"]
+
+    seen_resources = []
+
     class Provider(StreamingTestProvider):
         def complete_with_tools(self, messages, tools, **kwargs):
             calls.append(messages)
@@ -330,8 +346,7 @@ def test_single_worker_generation_visual_read_document_and_replay(accounts, monk
                 image_result = next(json.loads(m["content"]) for m in observations if m["name"] == "generate_image")
                 return ToolResponse(None, [ToolCall("see", "read_image", {"path": image_result["files"][0]["path"], "computer_id": result["computer_id"]})])
             if observations[-1]["name"] == "read_image":
-                from test_context_image_completion import image_bytes
-                assert png() in image_bytes(messages)
+                seen_resources.append(assert_model_sees_image(self, messages, tools))
                 return ToolResponse(None, [ToolCall("write", "write_file", {"computer_id": result["computer_id"], "path": "reports/report.html", "content": document})])
             assert result["path"] == "reports/report.html"
             return ToolResponse("配图已生成并写入报告。", [])
@@ -393,6 +408,21 @@ def test_single_worker_generation_visual_read_document_and_replay(accounts, monk
     assert all(t.encrypted_result for t in db.scalars(select(AgentToolExecution)))
     assert all(c.agent_tool_execution_id for c in db.scalars(select(cloud.Command)))
     assert len(generations) == 1
+
+    from app.agent.context_windows import WindowStore, project
+    from app.model_catalog.providers import request_chat_config
+    from app.model_runtime.client import LLMConfigurationError
+    config = request_chat_config(db, actor.user_id, answer.catalog_model_id)
+    provider = Provider(config=config)
+    provider.resource_context = (sessionmaker(bind=db.get_bind()), actor)
+    _, restored = WindowStore(actor, UUID(conversation["id"]), config).load(db)
+    db.commit()
+    replay = project(restored, config)
+    assert seen_resources == [assert_model_sees_image(provider, replay, [])]
+    assert http.delete(f"/resources/{seen_resources[0]}").status_code == 204
+    with pytest.raises(LLMConfigurationError, match="不存在|删除"):
+        provider._payload(replay, tools=[], stream=True)
+    assert len(calls) == 5 and len(generations) == 1
 
 
 def test_durable_turn_stop_keeps_late_result_without_another_model_call(accounts, monkeypatch, resource_store):
