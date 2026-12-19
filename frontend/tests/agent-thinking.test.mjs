@@ -1,0 +1,70 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+import { runInNewContext } from "node:vm";
+import test from "node:test";
+import { resolveAgentThinking, scopedThinkingOverride } from "../features/chat/agent-thinking.ts";
+
+const options = ["low", "medium", "high", "xhigh", "max"].map(id => ({ id, label: id, detail: "" }));
+const astra = { kind: "effort", source: "inherited", version: 41, default_option_id: null, options };
+const manual = { ...astra, source: "manual", default_option_id: "medium" };
+const workspace = readFileSync(new URL("../app/chat-workspace.tsx", import.meta.url), "utf8");
+const picker = readFileSync(new URL("../app/request-model-picker.tsx", import.meta.url), "utf8");
+const selectionSource = workspace.match(/^function chatModelSelection\([^]*?^\}/m)?.[0];
+assert.ok(selectionSource, "请求参数使用工作区现有序列化函数");
+const serialize = runInNewContext(`${stripTypeScriptTypes(selectionSource)}\nchatModelSelection`);
+
+function payload(id, capability, choice) {
+  const { version, optionId } = resolveAgentThinking(capability, choice);
+  return JSON.parse(JSON.stringify(serialize(id, version, optionId)));
+}
+
+test("Astra 未操作即跟随供应商，手动仅使用后端五档并可回到默认", () => {
+  const thinking = resolveAgentThinking(astra);
+  assert.equal(thinking.selectedLabel, "跟随供应商");
+  assert.equal(thinking.followsSupplier, true);
+  assert.deepEqual(thinking.options.map(item => item.id), ["low", "medium", "high", "xhigh", "max"]);
+  assert.deepEqual(payload("astra", astra), { model_id: "astra", thinking_config_version: 41 });
+  for (const { id } of options)
+    assert.deepEqual(payload("astra", astra, { version: 41, optionId: id }),
+      { model_id: "astra", thinking_config_version: 41, thinking_option_id: id });
+  assert.deepEqual(payload("astra", astra, { version: 41, optionId: "" }), payload("astra", astra));
+  assert.match(picker, /跟随供应商[\s\S]*?默认 · 不指定思考档位/);
+});
+
+test("明确默认档无需点击就提交，非法或过期档位回落到当前配置的默认", () => {
+  assert.equal(resolveAgentThinking(manual).defaultOption.id, "medium");
+  assert.equal(resolveAgentThinking(manual).followsSupplier, false);
+  assert.deepEqual(payload("manual", manual), { model_id: "manual", thinking_config_version: 41, thinking_option_id: "medium" });
+  assert.equal(payload("manual", manual, { version: 41, optionId: "removed" }).thinking_option_id, "medium");
+  const updated = { ...manual, version: 42, default_option_id: "low" };
+  assert.deepEqual(payload("manual", updated, { version: 41, optionId: "max" }),
+    { model_id: "manual", thinking_config_version: 42, thinking_option_id: "low" });
+});
+
+test("相同档位 ID 和版本也不能跨模型或跨对话套用", () => {
+  const override = { scope: "chat-a", modelId: "astra", version: 41, optionId: "high" };
+  assert.equal(scopedThinkingOverride(override, "chat-a", "astra", astra), override);
+  assert.equal(scopedThinkingOverride(override, "chat-a", "other", astra), null);
+  assert.equal(scopedThinkingOverride(override, "chat-b", "astra", astra), null);
+  assert.equal(scopedThinkingOverride(override, "chat-a", "astra", { ...astra, version: 42 }), null);
+});
+
+test("固定、不可调、未配置及仅供应商默认均不生成可选项或虚构档位", () => {
+  for (const [kind, source, status] of [
+    ["fixed", "manual", "固定思考"], ["unsupported", "restricted", "思考不可调"],
+    ["unconfigured", "unconfigured", "未配置思考"], ["unconfigured", "provider_default", "跟随供应商"],
+  ]) {
+    const capability = { ...astra, kind, source, default_option_id: "high" };
+    assert.equal(resolveAgentThinking(capability).statusLabel, status);
+    assert.deepEqual(resolveAgentThinking(capability).options, []);
+    assert.deepEqual(payload("other", capability), { model_id: "other", thinking_config_version: 41 });
+  }
+});
+
+test("请求配置冲突刷新后才可确认，历史只显示消息快照", () => {
+  assert.match(workspace, /error\.status !== 409 \|\| !error\.message\.includes\("思考配置"\)/);
+  assert.match(workspace, /setThinkingStale\(true\);\s*setModelAttempt\(value => value \+ 1\)/);
+  assert.match(workspace, /disabled=\{modelLoading \|\| !!modelError\} onClick=\{\(\) => setThinkingStale\(false\)\}/);
+  assert.match(workspace, /message\.thinking && <div><dt>思考模式<\/dt><dd>\{message\.thinking\.label\}/);
+});

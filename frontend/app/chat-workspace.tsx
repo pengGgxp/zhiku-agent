@@ -66,6 +66,7 @@ import { activityItem, appendActivity, appendText, processBlocks, updateThinking
 import "./conversation-experience.css";
 import { AttachmentButton, DraftAttachments, MessageAttachments, useChatAttachments, type ChatAttachment } from "./chat-attachments";
 import { acceptsAttachments, planAttachments } from "../features/chat/agent-media";
+import { resolveAgentThinking, scopedThinkingOverride, type ThinkingOverride } from "../features/chat/agent-thinking";
 
 type Library = {
   id: string;
@@ -366,8 +367,7 @@ export function ChatWorkspace({
   const [dragging, setDragging] = useState(false);
   const [modelOptions, setModelOptions] = useState<ModelOptions | null>(null);
   const [modelId, setModelId] = useState("");
-  const [thinkingId, setThinkingId] = useState("");
-  const [thinkingVersion, setThinkingVersion] = useState(0);
+  const [thinkingOverride, setThinkingOverride] = useState<ThinkingOverride | null>(null);
   const [thinkingStale, setThinkingStale] = useState(false);
   const [modelError, setModelError] = useState("");
   const [modelLoading, setModelLoading] = useState(true);
@@ -596,7 +596,16 @@ export function ChatWorkspace({
   }, []);
   viewRef.current = conversation;
   const selectedModel = modelOptions?.models.find(item => item.id === modelId);
-  const thinking = selectedModel?.thinking;
+  const capability = selectedModel?.thinking;
+  const thinking = resolveAgentThinking(capability, scopedThinkingOverride(thinkingOverride, draftRouteKey, modelId, capability));
+  const { version: thinkingVersion, optionId: thinkingId } = thinking;
+  const refreshThinkingConflict = useCallback((error: unknown) => {
+    if (!(error instanceof ApiError) || error.status !== 409 || !error.message.includes("思考配置")) return false;
+    setThinkingOverride(null);
+    setThinkingStale(true);
+    setModelAttempt(value => value + 1);
+    return true;
+  }, []);
   const activeComposerMenu = mentionState.open ? mentionState : slashState;
   useEffect(() => {
     const input = composerInput.current;
@@ -615,7 +624,7 @@ export function ChatWorkspace({
   useEffect(() => {
     const controller = new AbortController();
     setContextError("");
-    if (!conversation?.id || !selectedModel) {
+    if (!conversation?.id || !selectedModel?.available || modelLoading || modelError || thinkingStale) {
       setContextLoading(false);
       setContextInfo({ ...emptyContext, capacity: selectedModel?.context_capacity ?? null,
         outputReserve: selectedModel?.max_output_tokens ?? null });
@@ -630,11 +639,12 @@ export function ChatWorkspace({
       { signal: controller.signal }).then(value => {
         if (!controller.signal.aborted) setContextInfo(current => acceptContextState(current, contextState(value)));
       }).catch(error => {
-        if (!controller.signal.aborted) setContextError(
+        if (!controller.signal.aborted && !refreshThinkingConflict(error)) setContextError(
           error instanceof Error ? error.message : "上下文状态加载失败");
       }).finally(() => { if (!controller.signal.aborted) setContextLoading(false); });
     return () => controller.abort();
-  }, [conversation?.id, modelId, selectedModel, thinkingId, thinkingVersion, contextAttempt, webEnabled, webAvailable]);
+  }, [conversation?.id, modelId, selectedModel, thinkingId, thinkingVersion, thinkingStale, modelLoading, modelError,
+    refreshThinkingConflict, contextAttempt, webEnabled, webAvailable]);
 
   const report = useCallback((error: unknown) => {
     setNotice({
@@ -720,9 +730,8 @@ export function ChatWorkspace({
     return () => controller.abort();
   }, [modelAttempt]);
   useEffect(() => {
-    setThinkingId(thinking?.default_option_id ?? "");
-    setThinkingVersion(thinking?.version ?? 0);
-  }, [modelId, thinking?.version, thinking?.default_option_id]);
+    setThinkingOverride(choice => scopedThinkingOverride(choice, draftRouteKey, modelId, capability));
+  }, [draftRouteKey, modelId, capability]);
   useLayoutEffect(() => {
     // Swap the body before paint; a route change must never display another chat.
     if (conversationId && viewRef.current?.id === conversationId && cacheScope.current === draftPrefix) return;
@@ -1075,9 +1084,11 @@ export function ChatWorkspace({
         if (epoch.current !== currentEpoch) return;
         setConversation(current);
         viewRef.current = current;
+        const nextDraftKey = draftPrefix + current.id;
+        setThinkingOverride(choice => choice?.scope === sourceDraftKey ? { ...choice, scope: nextDraftKey } : choice);
         try { sessionStorage.setItem(draftPrefix + current.id, JSON.stringify(liveDraft.current)); } catch { /* Optional persistence. */ }
         try { sessionStorage.removeItem(sourceDraftKey); } catch { /* Optional persistence. */ }
-        draftKey.current = draftPrefix + current.id;
+        draftKey.current = nextDraftKey;
         router.replace(`/?conversation=${encodeURIComponent(current.id)}`, {
           scroll: false,
         });
@@ -1236,10 +1247,7 @@ export function ChatWorkspace({
       );
     } catch (error) {
       if (!controller.signal.aborted && epoch.current === currentEpoch) {
-        if (error instanceof ApiError && error.status === 409 && error.message.includes("思考配置")) {
-          setThinkingStale(true);
-          setModelAttempt(value => value + 1);
-        }
+        refreshThinkingConflict(error);
         report(error);
         if (!received && !queued) { setQuestion(value => value || query); setDocumentMentions(turnDraftMentions); }
       }
@@ -1299,6 +1307,7 @@ export function ChatWorkspace({
       });
     } catch (error) {
       if (!active.controller.signal.aborted && epoch.current === currentEpoch) {
+        refreshThinkingConflict(error);
         setContextInfo(value => ({ ...value, status: "failed", error: error instanceof Error ? error.message : "整理失败" }));
         report(error);
       }
@@ -1417,7 +1426,7 @@ export function ChatWorkspace({
   useEffect(() => {
     const timer = setTimeout(() => drainInputs.current(), 100);
     return () => clearTimeout(timer);
-  }, [running, conversation, loading, held, heldScope, selectedModel, drainAttempt]);
+  }, [running, conversation, loading, held, heldScope, selectedModel, thinkingStale, drainAttempt]);
   useEffect(() => {
     if (!running) return;
     setClock(Date.now());
@@ -1872,9 +1881,13 @@ export function ChatWorkspace({
               <AttachmentButton disabled={draftReferencesDisabled || modelLoading || !acceptsAttachments(selectedModel)} model={selectedModel}
                 disabledReason={selectedModel?.available && !acceptsAttachments(selectedModel) ? "当前模型不支持附件" : undefined}
                 select={item => attachments.selectResource(item, selectedModel)} add={addAttachmentFiles} />
-              <RequestModelPicker models={modelOptions?.models ?? []} modelId={modelId} thinkingId={thinkingId}
+              <RequestModelPicker models={modelOptions?.models ?? []} modelId={modelId} thinking={thinking}
                 loading={modelLoading} disabled={running || loading || modelLoading || !!modelError}
-                onModelChange={id => { setModelId(id); setThinkingStale(false); }} onThinkingChange={setThinkingId} />
+                onModelChange={id => {
+                  if (id === modelId) return;
+                  setModelId(id); setThinkingOverride(null); setThinkingStale(false);
+                }} onThinkingChange={id => setThinkingOverride(id && id !== thinking.defaultOption?.id
+                  ? { scope: draftRouteKey, modelId, version: thinkingVersion, optionId: id } : null)} />
               <ExtensionPicker disabled={running || loading || extensionBusy} supportsTools={selectedModel?.supports_tools !== false}
                 selection={conversation ? { skill_ids: conversation.skill_ids, mcp_server_ids: conversation.mcp_server_ids } : draftExtensions}
                 onChange={changeExtensions} />
