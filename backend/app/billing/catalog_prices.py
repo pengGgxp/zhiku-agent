@@ -22,8 +22,26 @@ CAPABILITIES = ("chat", "image_generation", "image_edit", "embedding", "rerank")
 
 
 def token_rate(price):
-    """返回精确的每 Token 积分，供不同计量单位的报价做等价比较。"""
+    """返回基础价的精确每 Token 积分。"""
     return Fraction(str(price["credits_per_unit"])) / price["unit_size"]
+
+
+def token_rates(price):
+    """按每 Token 积分精确比较基础价和各个实际变化的阈值。"""
+    size = price["unit_size"]
+    base = previous = token_rate(price)
+    bands = []
+    for tier in price.get("context_tiers", ()):
+        effective = Fraction(str(tier["credits_per_unit"])) / size
+        if effective != previous:
+            bands.append((tier["above_tokens"], effective))
+            previous = effective
+    return base, tuple(bands)
+
+
+def context_band(tiers, input_tokens):
+    """严格超过门槛时，选择最高适用档；同一档用于整次调用。"""
+    return next((tier for tier in reversed(tiers) if input_tokens > tier["above_tokens"]), None)
 
 
 def margin_fields(price, units, revenue):
@@ -103,8 +121,12 @@ def rate(price, factor=Decimal(1), *, spec_key=None):
     size = selected.get("unit_size", 1)
     if type(size) is not int or size < 1:
         return None
+    tiers = price.get("context_tiers") if unit == "tokens" else None
     return {"unit": unit, "unit_size": size, "enabled": True,
-            "credits_per_unit": decimal_string(parse_decimal(val) * factor) if val is not None else None,
+             "credits_per_unit": decimal_string(parse_decimal(val) * factor) if val is not None else None,
+             **({"context_tiers": [{"above_tokens": tier["above_tokens"],
+                                   "credits_per_unit": decimal_string(parse_decimal(tier["credits_per_unit"]) * factor)}
+                                  for tier in tiers]} if tiers else {}),
             "specs": [{**spec, "credits_per_unit": decimal_string(parse_decimal(spec["credits_per_unit"]) * factor)}
                       for spec in price.get("specs", []) if spec.get("credits_per_unit") is not None],
             **({"spec_key": spec_key} if unit == "spec" and spec_key is not None else {})}
@@ -167,7 +189,8 @@ def mapping_cost_quote(mapping, connection, model, capability, *, spec_key=None)
     return {**(value or {}), "cost_credits_per_unit": value["credits_per_unit"] if value else None,
              "cost_unit": value["unit"] if value else None, "cost_unit_size": value["unit_size"] if value else None,
              "cost_multiplier": decimal_string(factor), "mapping_id": str(mapping.id), "mapping_version": mapping.version,
-             "connection_id": str(connection.id), "connection_version": connection.version,
+              "connection_id": str(connection.id), "connection_version": connection.version,
+              **({"cost_context_tiers": value["context_tiers"]} if value and "context_tiers" in value else {}),
              **({"cost_inherited_from": CHAT[basis]} if basis != capability else {})}
 
 

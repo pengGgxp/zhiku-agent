@@ -10,7 +10,7 @@ from app.model_runtime.client import measured_usage
 from app.models import ModelBillingSettings, ModelCallUsage, ModelUsageRequest, SearchToolCall, UsageEvent
 from app.billing.workspace import context_for_workspace, resolve_prices, multiplier, allocate, finish_operation, chat_admission_prices
 from app.billing.catalog_prices import LEGACY_CHAT, margin_fields
-from app.billing.chat_usage import billable_parts
+from app.billing.chat_usage import priced_parts
 from app.billing.amounts import exact_charge
 
 CAPABILITIES = LEGACY_CHAT
@@ -128,10 +128,9 @@ def finalize_request(db, request_id, outcome):
     for call in calls:
         if call.status == "started":
             call.status = "interrupted"
-        for capability, units in billable_parts(call.usage, call.prices):
-            price = call.prices[capability]
+        for capability, units, price in priced_parts(call.usage, call.prices):
             exact = exact_charge(units, price) * multiplier(row.billing_context)
-            parts.append((call, capability, units, exact))
+            parts.append((call, capability, units, price, exact))
     tool_calls = db.scalars(select(SearchToolCall).where(SearchToolCall.request_id == request_id)
         .order_by(SearchToolCall.created_at, SearchToolCall.id)).all()
     tool_parts = []
@@ -140,9 +139,8 @@ def finalize_request(db, request_id, outcome):
             tool.status = "interrupted"
         if tool.units:
             tool_parts.append((tool, exact_charge(tool.units, tool.price) * multiplier(row.billing_context)))
-    total, allocations = allocate([item[3] for item in parts] + [item[1] for item in tool_parts])
-    for (call, capability, units, exact), credits in zip(parts, allocations[:len(parts)]):
-        price = call.prices[capability]
+    total, allocations = allocate([item[-1] for item in parts] + [item[1] for item in tool_parts])
+    for (call, capability, units, price, exact), credits in zip(parts, allocations[:len(parts)]):
         db.add(UsageEvent(account_id=row.account_id, actor_user_id=row.actor_user_id,
             request_id=request_id, provider_id=call.provider_id, provider_key=call.provider_key,
             capability=capability, units=units, credits=credits, policy_version=price["version"],

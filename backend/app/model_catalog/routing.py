@@ -10,7 +10,7 @@ from uuid import UUID
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from app.billing.catalog_prices import CHAT, LEGACY_CHAT, token_rate
+from app.billing.catalog_prices import CHAT, LEGACY_CHAT, token_rates
 from app.model_catalog import providers
 from app.model_catalog.runtime_parameters import accepts_text, effective_parameters, effective_thinking, supports_images
 from app.model_catalog.thinking import ThinkingSelection, public_capability, select_thinking
@@ -129,11 +129,17 @@ def _sale_signature(quote, *, normalize_chat_tokens=False) -> str:
 
     safe = {capability: {key: price[key] for key in ("unit", "unit_size", "credits_per_unit", "account_multiplier_percent")
                         if key in price} for capability, price in quote.items()}
+    normalize_chat_tokens = normalize_chat_tokens or any(
+        price.get("context_tiers") and token_rates(price)[1] for capability, price in quote.items()
+        if capability in CHAT_PRICES and price["unit"] == "tokens")
     for capability, price in quote.items():
         if normalize_chat_tokens and capability in CHAT_PRICES and price["unit"] == "tokens":
             # 目录价与历史映射价可能采用不同单位量；同一实际单价不能丢失主备线路。
             safe[capability].pop("unit_size")
-            safe[capability]["credits_per_unit"] = str(token_rate(price))
+            base, tiers = token_rates(price)
+            safe[capability]["credits_per_unit"] = str(base)
+            if tiers:
+                safe[capability]["context_tiers"] = [(threshold, str(value)) for threshold, value in tiers]
         if price.get("specs") and not price.get("spec_key"):
             safe[capability]["specs"] = sorted((spec["key"], spec["unit_size"], spec["credits_per_unit"])
                                                for spec in price["specs"])

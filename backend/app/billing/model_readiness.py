@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import contains_eager
 
 from app.billing.amounts import amount, decimal_string, effective_multiplier, exact_charge
-from app.billing.catalog_prices import CHAT, cost_basis, inherited_price, margin_fields, price_for, rate, sale_basis
+from app.billing.catalog_prices import CHAT, context_band, cost_basis, inherited_price, margin_fields, price_for, rate, sale_basis
 from app.model_catalog.capabilities import ImageConfig
 from app.model_catalog.providers import _decrypt_api_key, mcp_client, validate_base_url
 from app.model_catalog.shared_providers import configured_capabilities
@@ -54,7 +54,8 @@ def _quote(price, factor=Decimal(1), *, spec_key=None, inheritance=None):
         return None
     if value is None or value["credits_per_unit"] is None:
         return None
-    return {**{key: value[key] for key in ("unit", "unit_size", "credits_per_unit")}, **(inheritance or {})}
+    return {**{key: value[key] for key in ("unit", "unit_size", "credits_per_unit", "context_tiers") if key in value},
+            **(inheritance or {})}
 
 
 def _sale(model, mapping, key, spec_key=None):
@@ -201,6 +202,32 @@ def _specs(*prices):
             for spec in price.get("specs", [])}
 
 
+def _band_quote(quote, minimum):
+    if quote is None:
+        return None
+    effective = dict(quote)
+    band = context_band(effective.pop("context_tiers", ()), minimum)
+    if band:
+        effective["credits_per_unit"] = band["credits_per_unit"]
+    return effective
+
+
+def _context_comparisons(sale, current_sale, cost, after, *, unsupported, cost_changes):
+    thresholds = {tier["above_tokens"] for quote in (sale, current_sale, cost, after) if quote
+                  for tier in quote.get("context_tiers", ())}
+    result = []
+    for threshold in sorted(thresholds):
+        draft_band, current_band, cost_band, after_band = (
+            _band_quote(quote, threshold + 1) for quote in (sale, current_sale, cost, after))
+        status, normalized_cost, margin = _margin(draft_band, cost_band, unsupported=unsupported)
+        result.append({"above_tokens": threshold, "sale": draft_band, "current_sale": current_band, "cost": cost_band,
+                       "comparison_status": status, "cost_for_sale_unit": normalized_cost, "gross_margin_credits": margin,
+                       "after_cost": after_band if cost_changes else None,
+                       "after_gross_margin_credits": _margin(draft_band, after_band, unsupported=unsupported)[2]
+                       if cost_changes else None})
+    return result
+
+
 def pricing_comparison(model, lines, *, proposed_prices=None, proposed_multiplier=None, proposed_cost_prices=None):
     """把拟售与每条线路的当前成本对齐；绝不据此冻结或扣费。"""
     proposed = model.prices if proposed_prices is None else proposed_prices
@@ -231,6 +258,8 @@ def pricing_comparison(model, lines, *, proposed_prices=None, proposed_multiplie
                         model, line, key, prices=proposed_prices, cost_prices=proposed_cost_prices)
                     after = _quote(after_base, after_factor, spec_key=spec_key, inheritance=after_inheritance)
                     cost_changes = after != cost
+                    tiers = _context_comparisons(sale, current_sale, cost, after, unsupported=unsupported,
+                                                 cost_changes=cost_changes)
                     comparisons.append({**line.identity(), **_state(line.reasons[cap]),
                         "current_sale": current_sale, "current_sale_source": sale_source,
                         "cost": cost, "cost_source": source,
@@ -240,7 +269,7 @@ def pricing_comparison(model, lines, *, proposed_prices=None, proposed_multiplie
                         "gross_margin_credits": margin, "cost_changes_on_apply": cost_changes,
                         "after_cost": after if cost_changes else None,
                         "after_gross_margin_credits": _margin(sale, after, unsupported=unsupported)[2]
-                        if cost_changes else None})
+                         if cost_changes else None, **({"context_tiers": tiers} if tiers else {})})
                 items.append({"capability": cap, "dimension": CHAT.get(key), "spec_key": spec_key,
                               "spec_label": label, "sale": sale, "lines": comparisons})
     return items

@@ -266,6 +266,8 @@ def read_usage_events(db, *, model_id=None, start=None, end=None, limit=50, offs
             "settlement_status": status, "settlement_source": source, "ledger_entry_id": str_id(ledger_id),
             **{key: metadata[key] for key in ("cache_status", "cache_creation_status")
                if metadata.get(key) in CACHE_STATUSES},
+            **{key: frozen[key] for key in ("context_input_tokens", "sale_context_above_tokens", "cost_context_above_tokens")
+               if key in frozen and (frozen[key] is None or type(frozen[key]) is int and frozen[key] >= 0)},
             "created_at": utc(event.created_at).isoformat(),
         })
     return {"items": items, "total": total, "limit": limit, "offset": offset}
