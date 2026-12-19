@@ -7,6 +7,7 @@
 
 import type { ModelPrice } from "../../lib/unified-models/types";
 import type { ChatSegmentKey } from "../models/unified-types";
+import { editablePrice } from "./pricing-draft";
 
 /** 对话各段对应的定价能力标识（后端 pricing-calculator 契约）。 */
 export const CHAT_CALCULATOR_CAPABILITY: Record<ChatSegmentKey, string> = {
@@ -29,6 +30,16 @@ export const CHAT_CALCULATOR_CAPABILITY: Record<ChatSegmentKey, string> = {
  */
 export function calculableSegment(price: ModelPrice | undefined | null) {
   return !price || price.unit === "tokens";
+}
+
+/** 计算器从当前草稿读取用量；无草稿时沿用手工对话价的百万 Token 默认。 */
+export function chatCalculatorPolicy(segment: ChatSegmentKey, price: ModelPrice | undefined, version: number) {
+  const current = editablePrice("chat", price);
+  return {
+    capability: CHAT_CALCULATOR_CAPABILITY[segment], unit: "tokens", unit_size: current.unit_size,
+    credits_per_unit: current.credits_per_unit === null ? null : Number(current.credits_per_unit),
+    enabled: current.enabled, version,
+  };
 }
 
 /**

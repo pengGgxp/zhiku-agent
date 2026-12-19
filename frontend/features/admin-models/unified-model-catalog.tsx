@@ -23,7 +23,7 @@ import {
 } from "./model-readiness";
 import { AddModelMenu, modelAddTrigger } from "./add-model-menu";
 import { PublicModelDialog } from "./public-model-dialog";
-import { supplierReturnPath } from "./public-model-catalog";
+import { hasConvertedBasePrices, supplierReturnPath } from "./public-model-catalog";
 
 const pageSize = 20;
 
@@ -102,7 +102,9 @@ export function UnifiedModelCatalog() {
       <AddModelMenu onPublic={() => { setReceipt(null); setPublicOpen(true); }} onManual={openManual} />
     </AdminHeading>
     {returnTo && <Link className="admin-back" href={returnTo}>返回供应商线路</Link>}
-    {receipt && <p role="status">{receipt.message}：<Link href={`/admin/unified-models/${receipt.model.id}`}>{receipt.model.name}</Link></p>}
+    {receipt && <p role="status">{receipt.message}：<Link href={`/admin/unified-models/${receipt.model.id}`}>{receipt.model.name}</Link>
+      {!hasConvertedBasePrices(receipt.model.prices) && <> · <Link href={`/admin/unified-models/${receipt.model.id}/pricing`}>去定价</Link></>}
+    </p>}
     <p className="unified-description">
       标准模型是用户能看到和选择的唯一对象，能力与规格由这里统一维护。用户售价＝基准价 × 销售倍率，默认 1 倍。
       就绪状态按实际关联线路、能力配置与售价判定，缺价或无可用线路时不显示为已开放。

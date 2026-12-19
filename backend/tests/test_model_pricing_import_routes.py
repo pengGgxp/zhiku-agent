@@ -201,6 +201,71 @@ def test_unknown_capability_and_invalid_price_still_allow_independent_parameters
     assert apply(client, entry, prices=False).status_code == 200
 
 
+def test_public_extra_charges_do_not_hide_base_price_and_can_be_added_after_parameters(api):
+    client, _, body = api
+    cost = {"input": 0, "output": "1.25", "cache_read": 0, "cache_write": "0.375", "reasoning": "0.82",
+            "input_audio": "2", "output_audio": "4", "tiers": []}
+    body["openai"]["models"]["fixture-model"]["cost"] = cost
+    entry = preview(client)
+    assert entry["item"]["prices"] == cost
+    assert entry["pricing"]["available"]
+    assert entry["pricing"]["issues"] == dict.fromkeys(["reasoning", "input_audio", "output_audio"], "unsupported_cost_dimension")
+    parameters_only = apply(client, entry, prices=False).json()["model"]
+    assert parameters_only["prices"] == {} and parameters_only["technical_parameters"]["context_window"] == 8192
+    identifier = parameters_only["id"]
+    update = client.post(f"{ROOT}/preview", json={"catalog_model_id": identifier}).json()
+    assert update["model"]["id"] == identifier and update["pricing"]["available"]
+    response = apply(client, update, parameters=False, catalog_model_id=identifier)
+    assert response.status_code == 200, response.text
+    saved = client.get(f"{MODELS}/{identifier}").json()
+    assert saved["technical_parameters"] == parameters_only["technical_parameters"]
+    assert saved["capabilities"] == ["chat"] and saved["cost_prices"] == {}
+    assert {key: (value["credits_per_unit"], value["unit_size"]) for key, value in saved["prices"]["chat"].items()} == {
+        "input_tokens": ("0", 1_000_000), "output_tokens": ("125", 1_000_000),
+        "cached_input_tokens": ("0", 1_000_000), "cache_creation_input_tokens": ("37.5", 1_000_000),
+    }
+
+
+def test_missing_reference_package_is_explained_without_preventing_parameters(api, monkeypatch):
+    client, _, _ = api
+    monkeypatch.setattr(importer, "_reference", lambda _: (_ for _ in ()).throw(HTTPException(503)))
+    entry = preview(client)
+    assert not entry["pricing"]["available"] and entry["reference"] is None
+    assert entry["pricing"]["issues"] == {"reference": "reference_unavailable"}
+    denied = apply(client, entry)
+    assert denied.status_code == 409 and denied.json()["detail"]["code"] == "reference_unavailable"
+    assert client.get(MODELS).json()["total"] == 0
+    assert apply(client, entry, prices=False).json()["model"]["prices"] == {}
+
+
+def test_tiered_public_prices_are_not_applied_even_if_base_fields_are_present(api):
+    client, _, body = api
+    body["openai"]["models"]["fixture-model"]["cost"]["context_over_200k"] = {"input": "2.5", "output": "12"}
+    entry = preview(client)
+    assert entry["pricing"]["issues"] == {"chat": "tiered_cost"}
+    assert not entry["pricing"]["available"] and entry["pricing"]["after"] == {}
+    assert apply(client, entry).status_code == 409
+    assert apply(client, entry, prices=False).json()["model"]["prices"] == {}
+
+
+def test_manual_price_drafts_do_not_modify_or_erase_price_for_disabled_capability(api):
+    client, _, _ = api
+    created = apply(client, preview(client), parameters=False).json()["model"]
+    assert created["capabilities"] == [] and "chat" in created["prices"]
+    url = f"{MODELS}/{created['id']}"
+    params = {"version": created["version"], "sales_multiplier": "1", "prices": created["prices"]}
+    unchanged = client.post(f"{url}/price-preview", json=params)
+    assert unchanged.status_code == 200, unchanged.text
+    params["prices"]["chat"]["input_tokens"]["credits_per_unit"] = "9"
+    assert client.post(f"{url}/price-preview", json=params).status_code == 422
+    params["prices"] = {}
+    assert client.post(f"{url}/price-preview", json=params).json()["preview_token"] == unchanged.json()["preview_token"]
+    saved = client.post(f"{url}/price-apply", json=params)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["prices"]["chat"]["input_tokens"]["credits_per_unit"] == "30"
+    assert saved.json()["capabilities"] == []
+
+
 def test_reference_change_only_invalidates_selected_price_and_source_change_invalidates_all(api, monkeypatch):
     client, _, body = api
     old = preview(client)

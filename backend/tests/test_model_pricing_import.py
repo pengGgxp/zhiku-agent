@@ -51,6 +51,24 @@ def test_input_and_output_price_required_but_optional_cache_prices_not_invented(
     assert _candidate_prices(entry, Decimal(100)) == ({}, {"chat": "tiered_cost"}, False)
 
 
+@pytest.mark.parametrize("extension", [
+    {"context_over_200k": {"input": "2.5", "output": 10}},
+    {"tiers": [{"tier": {"type": "context", "size": 272000}, "input": "2.5", "output": 10}]},
+    {"input": {"base": "1.25", "over_200k": "2.5"}},
+    {"cache_write": [{"up_to": 200000, "price": "2.50"}]},
+])
+def test_actual_tiers_are_not_flattened(extension):
+    entry = {"prices": {"input": "1.25", "output": 10, **extension}, "capabilities": ["chat"]}
+    prices, issues, available = _candidate_prices(entry, Decimal(100))
+    assert not available and "tiered_cost" in issues.values()
+    assert prices == {}
+
+
+def test_unknown_cost_schema_not_misreported_as_tiered():
+    entry = {"prices": {"input": 0.3, "output": 0.5, "currency_unit": "per_request"}, "capabilities": ["chat"]}
+    assert _candidate_prices(entry, Decimal(100)) == ({}, {"chat": "unsupported_price_schema"}, False)
+
+
 def test_canonical_identity_requires_explicit_namespace_or_exact_official_mapping():
     body = {"openai": {"models": {"m": {}, "M": {}, "m-2026-12": {}}}}
     assert _canonical_id(body, "router", "m", {}) is None

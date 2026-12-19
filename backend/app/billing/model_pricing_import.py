@@ -16,7 +16,8 @@ from sqlalchemy.exc import IntegrityError
 from app.billing.amounts import SCALE, decimal_string
 from app.billing.calculator import package_read, reference_package
 from app.billing.pricing import settings_locked
-from app.billing.unified_models import CHAT_FIELDS, Capability, ModelKey, active_sources, raw_chat_price, read_model, wire_prices
+from app.billing.unified_models import (CHAT_FIELDS, TOKEN_UNIT_SIZE, Capability, ModelKey, active_sources,
+                                         raw_chat_price, read_model, wire_prices)
 from app.identity.site_auth import site_admin
 from app.infra.db import get_db
 from app.model_catalog.parameters import TechnicalParameters
@@ -25,7 +26,6 @@ from app.operations.site_audit import record
 
 SOURCE_URL = "https://models.dev/api.json"
 SOURCE_NAME = "models.dev"
-TOKEN_UNIT_SIZE = 1_000_000
 MAX_RATE = 2_147_483_647
 _cache = None
 CACHE_TTL = timedelta(minutes=10)
@@ -33,6 +33,9 @@ OFFICIAL_NAMESPACES = frozenset(("anthropic", "cohere", "deepseek", "google", "m
 IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 PRICE_FIELDS = {"input": "input_tokens", "output": "output_tokens", "cache_read": "cached_input_tokens",
                 "cache_write": "cache_creation_input_tokens"}
+# models.dev v1 单独计费的维度，并非普通文本输入输出的价格档位。
+INDEPENDENT_COST_FIELDS = {"reasoning", "input_audio", "output_audio"}
+TIER_COST_FIELDS = {"tiers", "tier", "context_over_200k"}
 
 router = APIRouter(prefix="/site/admin/model-pricing/import", tags=["site-admin"])
 
@@ -397,17 +400,25 @@ def _candidate_prices(entry, rate):
     cost = entry["prices"]
     if "chat" not in entry["capabilities"]:
         return {}, {"chat": "unsupported_chat"}, False
-    if rate is None:
-        return {}, {"reference": "reference_unavailable"}, False
     if not isinstance(cost, dict):
-        return {}, {"chat": "tiered_cost" if isinstance(cost, list) else "missing_cost"}, False
-    if set(cost) - PRICE_FIELDS.keys():
+        return {}, {"chat": _cost(cost)[1] or "invalid_price"}, False
+    if any(cost.get(key) is not None for key in TIER_COST_FIELDS - {"tiers"}) or cost.get("tiers") not in (None, []):
         return {}, {"chat": "tiered_cost"}, False
-    prices, issues = {}, {}
+    if set(cost) - PRICE_FIELDS.keys() - INDEPENDENT_COST_FIELDS - TIER_COST_FIELDS:
+        # 未知字段可能改变文本价格，不能假设与基础价无关。
+        return {}, {"chat": "unsupported_price_schema"}, False
+    issues = {key: "unsupported_cost_dimension" for key in sorted(cost.keys() & INDEPENDENT_COST_FIELDS)
+              if cost[key] is not None}
+    if rate is None:
+        return {}, {**issues, "reference": "reference_unavailable"}, False
+    prices = {}
     for source_field, field in PRICE_FIELDS.items():
         if source_field in ("cache_read", "cache_write") and cost.get(source_field) is None:
             continue
         raw, reason = _cost(cost.get(source_field))
+        if reason == "tiered_cost":
+            # 缓存价分层时也不能用普通输入继承来冒充已换算的缓存价。
+            return {}, {**issues, field: reason}, False
         if reason:
             issues[field] = reason
             continue
@@ -519,6 +530,8 @@ def apply(payload: ApplyInput, db=Depends(get_db), actor=Depends(site_admin)):
     if result["resolution"] == "ambiguous":
         raise _error(409, "identity_conflict", "可能已有同一模型，请确认关联对象或为独立模型提供新标识")
     if payload.apply_prices and not result["pricing"]["available"]:
+        if result["pricing"]["issues"].get("reference") == "reference_unavailable":
+            raise _error(409, "reference_unavailable", "请先配置可用的充值参考套餐，再检查并换算公开价格")
         raise _error(409, "price_unavailable", "此来源价格不可用，可单独保存模型或技术参数")
     if row is None:
         row = CatalogModel(name=entry["name"], model_key=payload.model_key or entry["model_key"],

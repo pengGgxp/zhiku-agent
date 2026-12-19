@@ -85,11 +85,14 @@ const issueLabels: Record<string, string> = {
   reference_unavailable: "请先配置可用的充值参考套餐",
   legacy_price_conflict: "有待确认的旧售价，请先在价格与成本中处理",
   unsupported_chat: "此来源没有可导入的对话价格",
+  unsupported_cost_dimension: "此项独立报价不自动导入",
+  unsupported_price_schema: "公开报价格式无法安全换算为基准售价",
 };
+const additionalPriceLabels: Record<string, string> = { reasoning: "推理", input_audio: "音频输入", output_audio: "音频输出" };
 
 export function priceIssueText(issues: Record<string, string>) {
   return [...new Set(Object.entries(issues).map(([field, code]) => {
-    const label = priceLabels[field as keyof typeof priceLabels];
+    const label = priceLabels[field as keyof typeof priceLabels] ?? additionalPriceLabels[field];
     const reason = issueLabels[code] ?? "无法导入这项公开报价";
     return label ? `${label}：${reason}` : reason;
   }))];
@@ -127,8 +130,33 @@ export function priceRows(pricing: PublicPreview["pricing"], sourcePrices?: unkn
 export type ImportSelection = { parameters: boolean; prices: boolean; allowParameters: boolean; allowPrices: boolean };
 export const emptyImportSelection: ImportSelection = { parameters: false, prices: false, allowParameters: false, allowPrices: false };
 
+export function hasConvertedBasePrices(prices: ModelPrices | null | undefined) {
+  return (["input_tokens", "output_tokens"] as const).every((key) => {
+    const price = prices?.chat?.[key];
+    return !!price?.enabled && price.credits_per_unit != null;
+  });
+}
+
+export function newModelImportSelection(preview: PublicPreview, mode: PublicMode): ImportSelection {
+  if (mode !== "add" || preview.resolution !== "new") return { ...emptyImportSelection };
+  return {
+    ...emptyImportSelection,
+    parameters: preview.parameters.available && (Object.values(preview.parameters.after ?? {}).some((value) => value != null)
+      || !!preview.item.capabilities?.length),
+    prices: preview.pricing.available && hasConvertedBasePrices(preview.pricing.after),
+  };
+}
+
+export function priceImportNextStep(issues: Record<string, string>, canSwitchSource: boolean) {
+  if (issues.reference === "reference_unavailable") {
+    return "配置充值档位后重新预览，即可换算为积分。也可以在模型的「价格与成本」中手动定价。";
+  }
+  if (issues.chat === "legacy_price_conflict") return "先在「价格与成本」中处理旧售价，再重新预览。";
+  return `${canSwitchSource ? "可换一个公开来源重新预览，或" : "可"}在模型的「价格与成本」中手动定价。`;
+}
+
 export function applyRequest(preview: PublicPreview, target: PreviewRequest, mode: PublicMode, selected: ImportSelection) {
-  const canUpdate = mode !== "add" || preview.resolution === "new";
+  const canUpdate = preview.resolution !== "ambiguous" && (mode !== "add" || preview.resolution === "new");
   const parameters = canUpdate && mode !== "prices" && preview.parameters.available && selected.parameters;
   const prices = canUpdate && mode !== "parameters" && preview.pricing.available && selected.prices;
   return {

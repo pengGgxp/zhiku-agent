@@ -1,18 +1,46 @@
-import type { ChatPrices, ModelPrice, ModelPrices } from "../../lib/unified-models/types";
+import { MODEL_CAPABILITIES, type CatalogModel, type ChatPrices, type ModelPrice, type ModelPrices, type PriceUnit } from "../../lib/unified-models/types";
 import {
-  capabilityLabels, chatPriceParent, chatPriceWithInheritance, chatSegments, defaultPriceUnit,
-  unitLabel, type ImageCapability,
+  capabilityLabels, chatPriceParent, chatPriceWithInheritance, chatSegments, defaultPriceUnit, defaultUnitSize,
+  unitLabel, type ImageCapability, type ModelCapability,
 } from "../models/unified-types";
 
 export type ImagePriceMode = "images" | "spec";
 export type ImagePriceDrafts = Partial<Record<ImageCapability, Partial<Record<ImagePriceMode, ModelPrice | null>>>>;
 export type PricingSide = "sale" | "cost";
 
+/** 只要已关联公开来源就可以补价，与能力启用和当前报价无关。 */
+export function canUpdatePublicPrices(model: Pick<CatalogModel, "sources">) {
+  return model.sources?.some((source) => source.source === "models.dev") ?? false;
+}
+
+/** 公开价可以先保存，未启用能力的存量价格只读回显，不进入用户售价。 */
+export function inactiveBasePrices(model: Pick<CatalogModel, "capabilities" | "prices">) {
+  return MODEL_CAPABILITIES.flatMap((capability) => {
+    const price = model.prices[capability];
+    return price && !model.capabilities.includes(capability)
+      ? [{ capability, label: capabilityLabels[capability], price: describePrice(price) }] : [];
+  });
+}
+
+/** 展示和首次填写复用同一个价格草稿初值。 */
+export function editablePrice(capability: ModelCapability, saved?: ModelPrice | null): ModelPrice {
+  return saved ?? { ...defaultPriceUnit(capability), credits_per_unit: null };
+}
+
+function hasAmount(price: ModelPrice) {
+  return Boolean(price.credits_per_unit?.trim());
+}
+
+/** 空白行切换计价单位时采用该单位的默认数量，不改动任何已填写的金额或数量。 */
+export function priceUnitPatch(price: ModelPrice, unit: PriceUnit): Partial<ModelPrice> {
+  return hasAmount(price) ? { unit } : { unit, unit_size: defaultUnitSize(unit) };
+}
+
 /** 切换时仅保留当前计价方式可提交的字段；未选方式的草稿单独暂存。 */
 export function switchImageMode(
   prices: ModelPrices, drafts: ImagePriceDrafts, capability: ImageCapability, mode: ImagePriceMode,
 ): { prices: ModelPrices; drafts: ImagePriceDrafts } {
-  const current = prices[capability] ?? { ...defaultPriceUnit(capability), credits_per_unit: null };
+  const current = editablePrice(capability, prices[capability]);
   if (current.unit === mode) return { prices, drafts };
   const modes = drafts[capability] ?? {};
   const previous = current.unit === "spec" ? "spec" : "images";
@@ -33,9 +61,22 @@ function cleanImagePrice(price: ModelPrice): ModelPrice {
     : scalar;
 }
 
-/** 对齐服务端回读空规格数组与切换后草稿的形状，不把恢复原方式误判为改价。 */
+function normalizeBlankTokenRate<T extends ModelPrice | null | undefined>(price: T): T {
+  return price?.unit === "tokens" && !hasAmount(price) ? { ...price, unit_size: defaultUnitSize("tokens") } : price;
+}
+
+/** 回读时仅将没有单价的 Token 行改用新默认；已保存的单价包含零，须保留原基数。 */
 export function normalizePriceDraft(source: ModelPrices): ModelPrices {
   const prices = { ...source };
+  if (source.chat) {
+    prices.chat = { ...source.chat };
+    for (const { key } of chatSegments) {
+      if (Object.hasOwn(source.chat, key)) prices.chat[key] = normalizeBlankTokenRate(source.chat[key]);
+    }
+  }
+  if (source.embedding) prices.embedding = normalizeBlankTokenRate(source.embedding);
+  if (source.rerank) prices.rerank = normalizeBlankTokenRate(source.rerank);
+  // 回读的空规格数组与切换草稿对齐，避免切回原方式被误判为改价。
   if (source.image_generation) prices.image_generation = cleanImagePrice(source.image_generation);
   if (source.image_edit) prices.image_edit = cleanImagePrice(source.image_edit);
   return prices;

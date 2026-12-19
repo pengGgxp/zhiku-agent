@@ -32,7 +32,8 @@ import { ComparisonView } from "../../../../features/admin-pricing/pricing-compa
 import { ChatCostCalculator } from "../../../../features/admin-pricing/chat-cost-calculator";
 import { calculableSegment } from "../../../../features/admin-pricing/cost-calculator-mapping";
 import {
-  describePrice, normalizePriceDraft, pricingPayload, switchImageMode, validCredits, validUnitSize,
+  canUpdatePublicPrices, describePrice, editablePrice, inactiveBasePrices, normalizePriceDraft,
+  priceUnitPatch, pricingPayload, switchImageMode, validCredits, validUnitSize,
   type ImagePriceDrafts, type ImagePriceMode, type PricingSide,
 } from "../../../../features/admin-pricing/pricing-draft";
 import { PublicModelDialog } from "../../../../features/admin-models/public-model-dialog";
@@ -46,7 +47,6 @@ import {
   chatSegmentLabel,
   chatSegments,
   compactDecimal,
-  defaultPriceUnit,
   isImageCapability,
   modelReady,
   pricesOfCapability,
@@ -154,13 +154,13 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
 
   function patchNonChat(side: PricingSide, capability: Exclude<ModelCapability, "chat">, patch: Partial<ModelPrice>) {
     changePrices(side, (current) => ({ ...current, prices: { ...current.prices,
-      [capability]: { ...defaultPriceUnit(capability), credits_per_unit: null, ...current.prices[capability], ...patch },
+      [capability]: { ...editablePrice(capability, current.prices[capability]), ...patch },
     } }));
   }
 
   function patchChat(side: PricingSide, segment: keyof ChatPrices, patch: Partial<ModelPrice>) {
     changePrices(side, (current) => ({ ...current, prices: { ...current.prices, chat: { ...current.prices.chat,
-      [segment]: { ...defaultPriceUnit("chat"), credits_per_unit: null, ...current.prices.chat?.[segment], ...patch },
+      [segment]: { ...editablePrice("chat", current.prices.chat?.[segment]), ...patch },
     } } }));
   }
 
@@ -308,9 +308,9 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
   }
 
   function renderCapability(side: PricingSide, prices: ModelPrices, capability: Exclude<ModelCapability, "chat">) {
-    return <PriceRow key={capability} priceKey={capability} side={side} label={capabilityLabels[capability]}
+    return <PriceRow key={capability} capability={capability} priceKey={capability} side={side} label={capabilityLabels[capability]}
       price={prices[capability]} busy={Boolean(busy)} units={capabilityUnits[capability]}
-      hint={capabilityHints[capability]} fallback={defaultPriceUnit(capability)}
+      hint={capabilityHints[capability]}
       switchMode={isImageCapability(capability) ? (mode) => switchImage(side, capability, mode) : undefined}
       clearPrice={isImageCapability(capability) && side === "cost" && prices[capability]
         ? () => inheritImageCost(capability) : undefined}
@@ -327,8 +327,8 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
         : key.startsWith("cache_creation_")
           ? `留空继承${parent === "input_tokens" ? "输入成本" : "默认创建成本"}；无独立成本时按售价基准回退`
           : "留空按售价基准回退";
-      return <PriceRow key={key} priceKey={key} side={side} label={label} price={price}
-        busy={Boolean(busy)} units={capabilityUnits.chat} fallback={defaultPriceUnit("chat")}
+      return <PriceRow key={key} capability="chat" priceKey={key} side={side} label={label} price={price}
+        busy={Boolean(busy)} units={capabilityUnits.chat}
         inheritText={inheritText}
         calculate={side === "sale" && calculableSegment(price)
           ? { segment: key, onClick: () => setCalculating(key) } : undefined}
@@ -355,7 +355,7 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
           <div className="unified-section-heading">
             <h2>基准价</h2>
             <p>用户售价＝基准价 × 销售倍率；历史请求按下单时冻结的售价结算。</p>
-            {model.sources?.some((source) => source.source === "models.dev") && <button type="button"
+            {canUpdatePublicPrices(model) && <button type="button"
               id="public-model-price-update" className="secondary" disabled={Boolean(busy) || dirty || costDirty}
               onClick={() => setImporting(true)}>从公开目录更新价格</button>}
           </div>
@@ -368,6 +368,9 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
             {model.capabilities.filter((capability) => capability !== "chat").map((capability) =>
               renderCapability("sale", draft.prices, capability))}
             {model.capabilities.length === 0 && <p className="admin-empty">该模型未选择能力，请先在编辑页选择。</p>}
+            {inactiveBasePrices(model).map(({ capability, label, price }) => <p className="admin-empty" key={capability}>
+              <strong>{label}：价格已保存，能力未启用。</strong> {price}
+            </p>)}
           </div>
         </section>
 
@@ -558,15 +561,15 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
 }
 
 /** 单个价格项编辑行。 */
-function PriceRow({ label, priceKey, side, price, busy, units, hint, fallback, inheritText, switchMode, clearPrice, calculate, patch }: {
+function PriceRow({ label, capability, priceKey, side, price, busy, units, hint, inheritText, switchMode, clearPrice, calculate, patch }: {
   label: string;
+  capability: ModelCapability;
   priceKey: string;
   side: PricingSide;
   price: ModelPrice | null | undefined;
   busy: boolean;
   units: readonly PriceUnit[];
   hint?: string;
-  fallback: Pick<ModelPrice, "unit" | "unit_size" | "enabled">;
   inheritText?: string;
   switchMode?: (mode: ImagePriceMode) => void;
   clearPrice?: () => void;
@@ -574,7 +577,7 @@ function PriceRow({ label, priceKey, side, price, busy, units, hint, fallback, i
   calculate?: { segment: string; onClick: () => void };
   patch: (patch: Partial<ModelPrice>) => void;
 }) {
-  const current: ModelPrice = price ?? { ...fallback, credits_per_unit: null };
+  const current = editablePrice(capability, price);
   const free = current.credits_per_unit !== null && validCredits(current.credits_per_unit) && Number(current.credits_per_unit) === 0;
   const creditLabel = side === "sale" ? "基准积分" : "成本积分";
   const invalidCredits = current.credits_per_unit === null ? Boolean(price?.enabled && !inheritText)
@@ -595,7 +598,7 @@ function PriceRow({ label, priceKey, side, price, busy, units, hint, fallback, i
         onChange={(event) => {
           const unit = event.target.value as PriceUnit;
           if (switchMode && (unit === "images" || unit === "spec")) switchMode(unit);
-          else patch({ unit });
+          else patch(priceUnitPatch(current, unit));
         }}>
         {availableUnits.map((unit) => <option key={unit} value={unit}>{unitName(unit)}</option>)}
       </select>

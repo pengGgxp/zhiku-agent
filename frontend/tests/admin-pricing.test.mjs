@@ -119,6 +119,68 @@ test("对照维度标题：对话带维度，图片与其余能力不堆叠", as
 const price = (unit, credits, unit_size = 1) => ({ unit, credits_per_unit: credits, unit_size, enabled: true });
 const spec = (key, credits) => ({ key, label: "", unit_size: 1, credits_per_unit: credits });
 
+test("手工售价和成本的空白 Token 行默认每百万，历史金额和单位不变", async () => {
+  const { editablePrice, normalizePriceDraft, priceUnitPatch, pricingPayload } = await import("../features/admin-pricing/pricing-draft.ts");
+  const { chatSegments } = await import("../features/models/unified-types.ts");
+  const { chatCalculatorPolicy } = await import("../features/admin-pricing/cost-calculator-mapping.ts");
+  const legacyAmount = price("tokens", "0.0375", 1000);
+  const legacyZero = price("tokens", "0.0000", 1000);
+  const empty = { ...price("tokens", null, 1000), enabled: false };
+  const million = 1_000_000;
+  const legacy = { chat: { input_tokens: legacyAmount, output_tokens: legacyZero, cache_creation_5m_input_tokens: empty },
+    embedding: empty, rerank: price("requests", "9", 10), image_edit: price("images", "5", 2) };
+  for (const side of ["sale", "cost"]) {
+    const draft = normalizePriceDraft(legacy);
+    for (const { key } of chatSegments) {
+      const row = editablePrice("chat", draft.chat[key]);
+      const expected = key === "input_tokens" || key === "output_tokens" ? 1000 : million;
+      assert.equal(row.unit_size, expected, `${side} ${key}`);
+      assert.equal(chatCalculatorPolicy(key, draft.chat[key], 2).unit_size, expected);
+      const edited = { ...row, enabled: true, credits_per_unit: row.credits_per_unit ?? "2" };
+      draft.chat[key] = edited;
+    }
+    assert.equal(editablePrice("embedding").unit_size, million);
+    assert.equal(editablePrice("embedding", draft.embedding).unit_size, million);
+    draft.embedding = { ...draft.embedding, enabled: true, credits_per_unit: "4" };
+    const body = pricingPayload(draft, side).prices;
+    assert.deepEqual(body.chat.input_tokens, legacyAmount);
+    assert.deepEqual(body.chat.output_tokens, legacyZero);
+    assert.equal(body.chat.cache_creation_5m_input_tokens.unit_size, million);
+    assert.equal(body.embedding.unit_size, million);
+    assert.deepEqual(body.rerank, legacy.rerank);
+    assert.deepEqual(body.image_edit, legacy.image_edit);
+    assert.equal(legacy.embedding.unit_size, 1000);
+  }
+  const blankRerank = editablePrice("rerank");
+  assert.deepEqual(blankRerank, price("requests", null));
+  const tokenPatch = priceUnitPatch(blankRerank, "tokens");
+  assert.deepEqual(tokenPatch, { unit: "tokens", unit_size: million });
+  assert.deepEqual(priceUnitPatch({ ...blankRerank, ...tokenPatch }, "requests"), { unit: "requests", unit_size: 1 });
+  assert.equal(editablePrice("image_generation").unit_size, 1);
+  assert.equal(editablePrice("image_edit").unit_size, 1);
+  assert.deepEqual(priceUnitPatch(legacyZero, "requests"), { unit: "requests" });
+  assert.equal(chatCalculatorPolicy("input_tokens", legacyAmount, 2).credits_per_unit, 0.0375);
+  assert.equal(chatCalculatorPolicy("output_tokens", legacyZero, 2).credits_per_unit, 0);
+  assert.equal(chatCalculatorPolicy("input_tokens", { ...empty, unit_size: 2000 }, 2).unit_size, 2000);
+});
+
+test("仅导入参数的模型可补公开价；回读只显示待用报价，不启用能力", async () => {
+  const { canUpdatePublicPrices, inactiveBasePrices } = await import("../features/admin-pricing/pricing-draft.ts");
+  const parametersOnly = { capabilities: [], prices: {}, technical_parameters: { context_window: 8192 },
+    sources: [{ source: "models.dev", source_key: "test/chat", source_metadata: {} }] };
+  assert.equal(canUpdatePublicPrices(parametersOnly), true);
+  assert.equal(canUpdatePublicPrices({ ...parametersOnly, sources: [] }), false);
+  const withPrice = { ...parametersOnly, prices: { chat: {
+    input_tokens: price("tokens", "12", 1_000_000), output_tokens: price("tokens", "24", 1_000_000),
+  } } };
+  const rows = inactiveBasePrices(withPrice);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].capability, "chat");
+  assert.match(rows[0].price, /输入 Token 12 \/ 每 1,000,000 Token/);
+  assert.deepEqual(inactiveBasePrices({ ...withPrice, capabilities: ["chat"] }), []);
+  assert.deepEqual(withPrice.capabilities, []);
+});
+
 test("生成售价、编辑售价、生成成本、编辑成本可独立双向切换并保存回读", async () => {
   const { normalizePriceDraft, pricingPayload, switchImageMode } = await import("../features/admin-pricing/pricing-draft.ts");
   const cases = [
