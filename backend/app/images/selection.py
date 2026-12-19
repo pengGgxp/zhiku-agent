@@ -75,14 +75,15 @@ def transport_snapshot(quote, config):
 
 
 def current_connection(db, transport, mapping_id, *, strict=True, model_id=None):
-    """避免使用已停用或更新后的线路发送原请求。"""
+    """执行前检查线路是否已发布且启用；新版快照额外核对身份和版本。"""
     from uuid import UUID
 
     mapping = db.get(SiteModelProvider, mapping_id, populate_existing=True)
     connection = db.get(ModelConnection, UUID(transport["connection_id"]), populate_existing=True)
-    if not mapping or not mapping.enabled or not connection or not connection.enabled or not connection.encrypted_api_key:
+    if (not mapping or not mapping.enabled or not mapping.published
+            or not connection or not connection.enabled or not connection.encrypted_api_key):
         return None
-    if strict and (not mapping.published or str(mapping.model_id) != model_id or mapping.connection_id != connection.id
+    if strict and (str(mapping.model_id) != model_id or mapping.connection_id != connection.id
                    or mapping.version != transport["mapping_version"]
                    or connection.version != transport["connection_version"]):
         return None
