@@ -152,19 +152,13 @@ test("只改倍率时首次可保存；已有但不再可选的默认模型不�
 });
 
 test("账号偏好 PUT 只发送修改过的字段；响应与详情回读一致，清空是显式 null", async (t) => {
-  t.mock.method(globalThis, "fetch", async (url, init) => {
-    assert.equal(new URL(url).pathname, init.method === "PUT"
-      ? "/site/admin/users/user-1/model-policy" : "/site/admin/users/user-1");
+  let stored = { default_model: null, billing_multiplier_percent: 100, version: 0 };
+  const fetchMock = t.mock.method(globalThis, "fetch", async (_url, init) => {
     if (init.method === "PUT") {
-      const body = JSON.parse(init.body);
-      assert.deepEqual(body, stored.version === 0
-        ? { version: 0, default_model: "standard-model", billing_multiplier_percent: 125 }
-        : { version: 1, default_model: null });
-      stored = { ...stored, ...body, version: stored.version + 1 };
+      stored = { ...stored, ...JSON.parse(init.body), version: stored.version + 1 };
     }
     return Response.json({ id: "user-1", model_policy: stored });
   });
-  let stored = { default_model: null, billing_multiplier_percent: 100, version: 0 };
   globalThis.window = { setTimeout, clearTimeout };
   try {
     const account = await getUser("user-1");
@@ -176,6 +170,25 @@ test("账号偏好 PUT 只发送修改过的字段；响应与详情回读一致
       { ...preferenceDraft(saved.model_policy), defaultModel: "" }));
     assert.deepEqual(removed.model_policy, { default_model: null, billing_multiplier_percent: 125, version: 2 });
     assert.deepEqual((await getUser("user-1")).model_policy, removed.model_policy);
+    const multiplierOnly = await saveUserModelPolicy("user-1", preferenceUpdate(removed.model_policy,
+      { ...preferenceDraft(removed.model_policy), multiplierPercent: "140" }));
+    assert.deepEqual(multiplierOnly.model_policy, { default_model: null, billing_multiplier_percent: 140, version: 3 });
+    assert.deepEqual((await getUser("user-1")).model_policy, multiplierOnly.model_policy);
+
+    // 在请求层外断言，避免把测试断言包装成网络错误；完整 URL 保留配置中的 API 路径前缀。
+    const detailUrl = `${process.env.NEXT_PUBLIC_API_URL}/site/admin/users/user-1`;
+    const updateUrl = `${detailUrl}/model-policy`;
+    assert.deepEqual(fetchMock.mock.calls.map(({ arguments: [url, init] }) => ({
+      url, method: init.method ?? "GET", body: init.body === undefined ? undefined : JSON.parse(init.body),
+    })), [
+      { url: detailUrl, method: "GET", body: undefined },
+      { url: updateUrl, method: "PUT", body: { version: 0, default_model: "standard-model", billing_multiplier_percent: 125 } },
+      { url: detailUrl, method: "GET", body: undefined },
+      { url: updateUrl, method: "PUT", body: { version: 1, default_model: null } },
+      { url: detailUrl, method: "GET", body: undefined },
+      { url: updateUrl, method: "PUT", body: { version: 2, billing_multiplier_percent: 140 } },
+      { url: detailUrl, method: "GET", body: undefined },
+    ]);
   } finally {
     delete globalThis.window;
   }
