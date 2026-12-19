@@ -1,4 +1,4 @@
-import type { CatalogModel, ModelCapability, ModelPrices, ModelTechnicalParameters } from "../../lib/unified-models/types";
+import type { CatalogModel, ModelCapability, ModelPrice, ModelPrices, ModelTechnicalParameters } from "../../lib/unified-models/types";
 
 export const publicImportEndpoint = "/site/admin/model-pricing/import";
 export const publicPageSize = 15;
@@ -37,7 +37,10 @@ export type PublicPreview = {
   candidates: { id: string; model_key: string; name: string }[];
   model: CatalogModel | null;
   parameters: ImportGroup<ModelTechnicalParameters> & { issues?: Record<string, string> };
-  pricing: ImportGroup<ModelPrices> & { issues: Record<string, string> };
+  pricing: ImportGroup<ModelPrices> & {
+    issues: Record<string, string>;
+    source_context_tiers?: { above_tokens: number; prices: Record<string, unknown> }[];
+  };
   reference: { credits_per_cny: string; usd_cny_rate: string } | null;
   preview_token: string;
 };
@@ -79,7 +82,7 @@ const rawPriceKeys = {
 
 const issueLabels: Record<string, string> = {
   missing_cost: "公开目录未提供报价",
-  tiered_cost: "公开报价按量分档，无法导入为单一基准价",
+  tiered_cost: "不支持导入这种非上下文分档报价",
   invalid_price: "公开报价无效",
   precision_overflow: "折算后的积分无法精确保存",
   reference_unavailable: "请先配置可用的充值参考套餐",
@@ -87,6 +90,9 @@ const issueLabels: Record<string, string> = {
   unsupported_chat: "此来源没有可导入的对话价格",
   unsupported_cost_dimension: "此项独立报价不自动导入",
   unsupported_price_schema: "公开报价格式无法安全换算为基准售价",
+  invalid_context_tiers: "公开上下文分档的阈值或报价不完整，无法安全导入",
+  conflicting_context_tiers: "同一上下文分档的公开报价不一致，无法安全导入",
+  unknown_context_threshold: "公开报价未提供确切的上下文分档阈值，无法安全导入",
 };
 const additionalPriceLabels: Record<string, string> = { reasoning: "推理", input_audio: "音频输入", output_audio: "音频输出" };
 
@@ -98,12 +104,12 @@ export function priceIssueText(issues: Record<string, string>) {
   }))];
 }
 
-function priceText(price: NonNullable<ModelPrices["chat"]>[keyof NonNullable<ModelPrices["chat"]>]) {
-  if (!price || price.credits_per_unit == null) return "未设置";
+function priceText(price: ModelPrice | null | undefined, credits = price?.credits_per_unit) {
+  if (!price || credits == null) return "未设置";
   if (!price.enabled) return "未启用";
   if (price.unit === "free") return "免费";
   const unit = price.unit === "tokens" ? " Token" : " 次";
-  return `${price.credits_per_unit} 积分 / ${price.unit_size.toLocaleString("zh-CN")}${unit}`;
+  return `${credits} 积分 / ${price.unit_size.toLocaleString("zh-CN")}${unit}`;
 }
 
 function sourcePriceText(value: unknown) {
@@ -118,13 +124,38 @@ function sourcePriceText(value: unknown) {
 
 export function priceRows(pricing: PublicPreview["pricing"], sourcePrices?: unknown) {
   return (Object.keys(priceLabels) as (keyof typeof priceLabels)[]).map((key) => {
-    const before = priceText(pricing.before?.chat?.[key]);
-    const after = priceText(pricing.after?.chat?.[key]);
+    const previous = pricing.before?.chat?.[key];
+    const proposal = pricing.after?.chat?.[key];
+    const before = priceText(previous);
+    const after = priceText(proposal);
+    const rawKey = rawPriceKeys[key];
     const raw = sourcePrices && typeof sourcePrices === "object" && !Array.isArray(sourcePrices)
-      ? (sourcePrices as Record<string, unknown>)[rawPriceKeys[key]] : sourcePrices;
+      ? (sourcePrices as Record<string, unknown>)[rawKey] : sourcePrices;
+    const previousTiers = new Map(previous?.context_tiers?.map((tier) => [tier.above_tokens, tier.credits_per_unit]));
+    const proposalTiers = new Map(proposal?.context_tiers?.map((tier) => [tier.above_tokens, tier.credits_per_unit]));
+    // 展示服务端规范化的原档，不在客户端猜测旧兼容价格对应的阈值。
+    const sourceTiers = new Map(pricing.source_context_tiers?.filter(({ prices }) => Object.hasOwn(prices, rawKey))
+      .map(({ above_tokens, prices }) => [above_tokens, prices[rawKey]]));
+    const thresholds = [...new Set([...previousTiers.keys(), ...proposalTiers.keys(), ...sourceTiers.keys()])].sort((a, b) => a - b);
+    const tiers = thresholds.map((threshold) => {
+      const hasPrevious = previousTiers.has(threshold);
+      const hasProposal = proposalTiers.has(threshold);
+      const before = hasPrevious ? priceText(previous, previousTiers.get(threshold)) : "无此档";
+      const after = hasProposal ? priceText(proposal, proposalTiers.get(threshold)) : "无此档";
+      return { threshold, before, after, sourcePrice: sourcePriceText(sourceTiers.get(threshold)),
+        change: !hasPrevious && hasProposal ? "added" as const : hasPrevious && !hasProposal ? "removed" as const
+          : before !== after ? "updated" as const : null };
+    });
     return { key, label: priceLabels[key], before, after, sourcePrice: sourcePriceText(raw),
-      changed: before !== after, manual: pricing.manual_fields.includes(key) };
+      tiers, baseChanged: before !== after, changed: before !== after || tiers.some((tier) => tier.change !== null),
+      manual: pricing.manual_fields.includes(key) };
   });
+}
+
+export function priceUpdateState(pricing: PublicPreview["pricing"], rows: ReturnType<typeof priceRows>, allowManualPrices: boolean) {
+  if (!pricing.available) return "unavailable";
+  if (!rows.some((row) => row.changed)) return "unchanged";
+  return rows.some((row) => row.changed && (!row.manual || allowManualPrices)) ? "ready" : "protected";
 }
 
 export type ImportSelection = { parameters: boolean; prices: boolean; allowParameters: boolean; allowPrices: boolean };

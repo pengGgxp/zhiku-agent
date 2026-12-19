@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 
-from app.billing import model_pricing_import as importer, unified_models
+from app.billing import model_pricing, model_pricing_import as importer, unified_models
 from app.infra.db import get_db
 from app.models import CatalogModel, CatalogModelSource, ModelBillingSettings, ModelConnection, SiteAuditEvent, SiteModelProvider, User
 
@@ -41,6 +41,7 @@ def api(monkeypatch, tmp_path):
     app = FastAPI()
     app.include_router(importer.router)
     app.include_router(unified_models.router)
+    app.include_router(model_pricing.router)
 
     def test_db():
         with Session(engine) as db:
@@ -238,14 +239,84 @@ def test_missing_reference_package_is_explained_without_preventing_parameters(ap
     assert apply(client, entry, prices=False).json()["model"]["prices"] == {}
 
 
-def test_tiered_public_prices_are_not_applied_even_if_base_fields_are_present(api):
+def test_legacy_compatibility_without_exact_threshold_is_not_applied(api):
     client, _, body = api
     body["openai"]["models"]["fixture-model"]["cost"]["context_over_200k"] = {"input": "2.5", "output": "12"}
     entry = preview(client)
-    assert entry["pricing"]["issues"] == {"chat": "tiered_cost"}
+    assert entry["pricing"]["issues"] == {"chat": "unknown_context_threshold"}
     assert not entry["pricing"]["available"] and entry["pricing"]["after"] == {}
     assert apply(client, entry).status_code == 409
     assert apply(client, entry, prices=False).json()["model"]["prices"] == {}
+
+
+def test_real_directory_tier_shape_saves_updates_and_protects_manual_schedule(api):
+    client, _, body = api
+    tiers = {"input": 16, "output": 60, "cache_read": "0.8", "cache_write": 20}
+    cost = {"input": 8, "output": 40, "cache_read": "0.4", "cache_write": 10, "input_audio": 8,
+            "tiers": [{"tier": {"type": "context", "size": 272000}, **tiers}], "context_over_200k": dict(tiers)}
+    body["openai"]["models"]["fixture-model"]["cost"] = cost
+    entry = preview(client)
+    assert entry["pricing"]["source_context_tiers"] == [{"above_tokens": 272000, "prices": tiers}]
+    assert entry["item"]["prices"] == cost and entry["pricing"]["available"]
+    response = apply(client, entry)
+    assert response.status_code == 200, response.text
+    created = response.json()["model"]
+    identifier = created["id"]
+    url = f"{MODELS}/{identifier}"
+    saved = client.get(url).json()
+    assert {key: (value["credits_per_unit"], value["context_tiers"][0]["credits_per_unit"])
+            for key, value in saved["prices"]["chat"].items()} == {
+        "input_tokens": ("800", "1600"), "output_tokens": ("4000", "6000"),
+        "cached_input_tokens": ("40", "80"), "cache_creation_input_tokens": ("1000", "2000"),
+    }
+    # 旧写接口只编辑基础单价，必须保留同一单位的上下文档位及独立缓存创建价。
+    policies = [{"capability": f"llm_{key}", **{field: value[field] for field in ("unit", "unit_size", "credits_per_unit")}}
+                for key, value in saved["prices"]["chat"].items() if key != "cache_creation_input_tokens"]
+    legacy = client.put(f"/site/admin/model-pricing/models/{identifier}", json={"version": saved["version"], "policies": policies})
+    assert legacy.status_code == 200 and legacy.json()["configured"], legacy.text
+    assert client.get(url).json()["prices"] == saved["prices"]
+    changed = saved["prices"]["chat"]["input_tokens"]["context_tiers"][0]
+    changed["credits_per_unit"] = "1650"
+    payload = {"version": legacy.json()["version"], "prices": saved["prices"], "sales_multiplier": "2"}
+    updated = client.post(f"{url}/price-apply", json=payload)
+    assert updated.status_code == 200, updated.text
+    cost["context_over_200k"].update({"input": 17, "output": 65})
+    cost["tiers"][0].update({"input": 17, "output": 65})
+    next_preview = preview(client, catalog_model_id=identifier)
+    assert next_preview["pricing"]["manual_fields"] == ["input_tokens"]
+    same = apply(client, next_preview, parameters=False, catalog_model_id=identifier).json()["model"]
+    assert same["id"] == identifier and same["sales_multiplier"] == "2"
+    assert same["prices"]["chat"]["input_tokens"]["context_tiers"][0]["credits_per_unit"] == "1650"
+    assert same["prices"]["chat"]["output_tokens"]["context_tiers"][0]["credits_per_unit"] == "6500"
+    next_preview = preview(client, catalog_model_id=identifier)
+    overridden = apply(client, next_preview, parameters=False, allow_manual_prices=True,
+                       catalog_model_id=identifier).json()["model"]
+    assert overridden["prices"]["chat"]["input_tokens"]["context_tiers"][0]["credits_per_unit"] == "1700"
+
+
+def test_legacy_or_partial_editor_cannot_drop_tiers_without_explicit_clear(api):
+    client, _, body = api
+    body["openai"]["models"]["fixture-model"]["cost"]["tiers"] = [
+        {"tier": {"size": 4096}, "input": "0.45", "output": "3", "cache_read": "0.1"}]
+    row = apply(client, preview(client)).json()["model"]
+    url = f"{MODELS}/{row['id']}"
+    chat = row["prices"]["chat"]
+    chat.pop("cached_input_tokens")
+    chat["input_tokens"].pop("context_tiers")
+    chat["input_tokens"]["unit_size"] = 1000
+    payload = {"version": row["version"], "prices": {"chat": chat}, "sales_multiplier": "1"}
+    assert client.post(f"{url}/price-preview", json=payload).status_code == 422
+    chat["input_tokens"]["unit_size"] = 1_000_000
+    saved = client.post(f"{url}/price-apply", json=payload)
+    assert saved.status_code == 200, saved.text
+    prices = saved.json()["prices"]
+    assert prices["chat"]["input_tokens"]["context_tiers"][0]["credits_per_unit"] == "45"
+    assert prices["chat"]["cached_input_tokens"]["context_tiers"][0]["credits_per_unit"] == "10"
+    prices["chat"]["input_tokens"]["context_tiers"] = []
+    payload.update(version=saved.json()["version"], prices=prices)
+    cleared = client.post(f"{url}/price-apply", json=payload).json()["prices"]["chat"]
+    assert "context_tiers" not in cleared["input_tokens"]
+    assert cleared["cached_input_tokens"]["context_tiers"][0]["above_tokens"] == 4096
 
 
 def test_manual_price_drafts_do_not_modify_or_erase_price_for_disabled_capability(api):

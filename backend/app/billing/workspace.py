@@ -23,13 +23,13 @@ from app.model_runtime.client import measured_usage
 from app.billing.amounts import allocate, decimal_string
 from app.billing.catalog_prices import (
     CHAT, LEGACY_CHAT, inherited_price, mapping_cost_quote, model_sale_quote, resolve_model_quote, resolve_mapping_cost,
-    sale_basis, rate, token_rate,
+    sale_basis, rate, token_rates,
 )
 
 MODEL_CAPABILITIES = tuple(CHAT)
 DOCUMENT_CAPABILITIES = ("ocr_pages", "embedding_tokens")
 COST_FIELDS = ("cost_credits_per_unit", "cost_unit", "cost_unit_size", "cost_multiplier", "mapping_id",
-               "mapping_version", "connection_id", "connection_version", "cost_inherited_from")
+               "mapping_version", "connection_id", "connection_version", "cost_inherited_from", "cost_context_tiers")
 
 
 def shared_enabled(db):
@@ -126,6 +126,7 @@ def resolve_prices(db, account_id, capabilities, provider_id=None, *, context=No
             basis = bases[key][2] if shared and provider_id is not None else key
             normalized = schema.model_validate({
                 **{field: price[field] for field in ("unit", "unit_size", "credits_per_unit")},
+                **({"context_tiers": price["context_tiers"]} if key in CHAT and "context_tiers" in price else {}),
                 "capability": price.get("capability", basis), "enabled": price.get("enabled", True)})
             valid = normalized.capability == basis
         except (TypeError, ValueError, KeyError):
@@ -181,11 +182,11 @@ def chat_admission_prices(db, account_id, provider_id, context, *, model_id=None
             ModelConnection.enabled.is_(True)).execution_options(populate_existing=True)).all()
         # 只封存报价相同的线路身份；实际采购价与倍率留到每次尝试读取。
         compatible = []
-        signature = tuple(token_rate(item) for item in prices.values())
+        signature = tuple(token_rates(item) for item in prices.values())
         for line in candidates:
             try:
                 if line.id != mapping.id and (
-                    tuple(token_rate(model_sale_quote(model, line, key, context, inherit_cache_read=inherit_cache_read))
+                    tuple(token_rates(model_sale_quote(model, line, key, context, inherit_cache_read=inherit_cache_read))
                           for key in MODEL_CAPABILITIES) != signature
                 ):
                     continue
@@ -220,7 +221,7 @@ def chat_attempt_prices(db, account_id, provider_id, context, capabilities=MODEL
                 continue
             base, legacy, _ = sale_basis(model.prices, mapping.legacy_prices, key)
             live = rate(base) if legacy else None
-            if not live or any(live[field] != frozen[field] for field in ("unit", "unit_size", "credits_per_unit")):
+            if not live or live["unit"] != frozen["unit"] or token_rates(live) != token_rates(frozen):
                 raise HTTPException(503, "备用线路仍保留不同的旧售价")
     prices = {}
     for key in capabilities:

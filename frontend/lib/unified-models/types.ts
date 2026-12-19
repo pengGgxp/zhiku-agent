@@ -11,6 +11,9 @@ export type ModelCapability = (typeof MODEL_CAPABILITIES)[number];
 export type DecimalString = string;
 export type PriceUnit = "tokens" | "requests" | "free" | "images" | "spec";
 
+/** 单次总输入严格超过此门槛后，采用本档单价和该报价的单位量。 */
+export type ContextPriceTier = { above_tokens: number; credits_per_unit: DecimalString };
+
 export type ModelPrice = {
   unit: PriceUnit;
   unit_size: number;
@@ -18,6 +21,8 @@ export type ModelPrice = {
   enabled: boolean;
   /** 图片按规格收费时存在；生成/编辑按能力独立配置，规格键为 size:quality。 */
   specs?: ImagePriceSpec[];
+  /** 仅对话 Token 单价可分档；缺省保留原配置，显式空数组清除。 */
+  context_tiers?: ContextPriceTier[];
 };
 
 export type ChatPriceDimension = "input_tokens" | "cached_input_tokens" | "output_tokens"
@@ -112,6 +117,7 @@ export type PriceQuote = {
   spec_key?: string | null;
   /** 对话缓存价格若由其他计价项继承，标明实际使用的维度。 */
   inherited_from?: ChatPriceDimension;
+  context_tiers?: ContextPriceTier[];
 };
 
 /** 一条线路在某一维度上的成本与毛利试算。 */
@@ -143,6 +149,14 @@ export type PricingComparisonLine = {
   after_cost: PriceQuote | null;
   /** 应用草稿后的试算毛利（仅当 cost_changes_on_apply）。 */
   after_gross_margin_credits: DecimalString | null;
+  /** 售价和成本任一门槛以上的有效报价及试算。 */
+  context_tiers?: PricingComparisonTier[];
+};
+
+export type PricingComparisonTier = Pick<PricingComparisonLine, "current_sale" | "cost" | "after_cost"
+  | "comparison_status" | "cost_for_sale_unit" | "gross_margin_credits" | "after_gross_margin_credits"> & {
+  above_tokens: number;
+  sale: PriceQuote | null;
 };
 
 /** 一个能力/维度的售价与各线路成本对照行。 */

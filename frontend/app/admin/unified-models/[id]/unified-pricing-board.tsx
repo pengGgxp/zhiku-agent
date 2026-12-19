@@ -22,6 +22,7 @@ import {
   previewModelPrices,
   updateModel,
   type CatalogModel,
+  type ContextPriceTier,
   type ModelPrice,
   type ModelPriceApply,
   type ModelPrices,
@@ -30,10 +31,10 @@ import {
 } from "../../../../lib/unified-models";
 import { ComparisonView } from "../../../../features/admin-pricing/pricing-comparison";
 import { ChatCostCalculator } from "../../../../features/admin-pricing/chat-cost-calculator";
-import { calculableSegment } from "../../../../features/admin-pricing/cost-calculator-mapping";
+import { calculableSegment, calculatedUnitError } from "../../../../features/admin-pricing/cost-calculator-mapping";
 import {
-  canUpdatePublicPrices, describePrice, editablePrice, inactiveBasePrices, normalizePriceDraft,
-  priceUnitPatch, pricingPayload, switchImageMode, validCredits, validUnitSize,
+  canUpdatePublicPrices, describePrice, editablePrice, inactiveBasePrices, maxContextTiers, normalizePriceDraft,
+  priceUnitPatch, pricingPayload, switchImageMode, validContextThreshold, validCredits, validUnitSize,
   type ImagePriceDrafts, type ImagePriceMode, type PricingSide,
 } from "../../../../features/admin-pricing/pricing-draft";
 import { PublicModelDialog } from "../../../../features/admin-models/public-model-dialog";
@@ -47,10 +48,12 @@ import {
   chatSegmentLabel,
   chatSegments,
   compactDecimal,
+  contextTierLabel,
   isImageCapability,
   modelReady,
   pricesOfCapability,
   salePrice,
+  multiplyDecimal,
   unitLabel,
   validMultiplier,
   type ChatPrices,
@@ -198,6 +201,8 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
    *   value: 换算得到的单位量与基准积分。
    */
   function applyCalculated(segment: ChatSegmentKey, value: { unit_size: number; credits_per_unit: string }) {
+    const unitError = calculatedUnitError(draft?.prices.chat?.[segment] ?? undefined, value.unit_size);
+    if (unitError) { setError(unitError); return; }
     patchChat("sale", segment, { unit_size: value.unit_size, credits_per_unit: value.credits_per_unit });
     setCalculating(null);
   }
@@ -363,6 +368,7 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
             {model.capabilities.includes("chat") && <section className="unified-chat-prices">
               <h3>对话</h3>
               <p>{capabilityHints.chat}</p>
+              <p>按单次调用的总输入确定档位，包含缓存且不重复计算，不含输出。严格超过门槛后，整次调用的输入与输出均采用对应档位，不只计超出部分。</p>
               {renderChat("sale", draft.prices)}
             </section>}
             {model.capabilities.filter((capability) => capability !== "chat").map((capability) =>
@@ -412,10 +418,13 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
               <div className="unified-field">基准积分
                 <span className="unified-price-free">{row.price?.credits_per_unit ?? "待配置"}</span>
               </div>
-              <div className="unified-field">当前售价
-                <strong className="unified-margin-value">
-                  {(row.sale ?? "—")}
-                </strong>
+               <div className="unified-field">当前售价
+                 <strong className="unified-margin-value">
+                   {(row.sale ?? "—")}
+                 </strong>
+                 {row.price?.enabled && row.price.context_tiers?.map((tier) => <small key={tier.above_tokens}>
+                   {contextTierLabel(tier.above_tokens)}：{multiplyDecimal(tier.credits_per_unit, draft.sales_multiplier) ?? "—"}
+                 </small>)}
               </div>
               <div className="unified-margin">单位
                 <strong data-unhealthy="false">{row.price ? unitLabel(row.price.unit, row.price.unit_size) : "—"}</strong>
@@ -443,6 +452,7 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
           <div className="unified-price-table">
             {model.capabilities.includes("chat") && <section className="unified-chat-prices">
               <h3>对话</h3>
+              <p>成本分档同样按单次调用的总输入确定。留空继承时，默认价和分档一起继承。</p>
               {renderChat("cost", costDraft.prices)}
             </section>}
             {model.capabilities.filter((capability) => capability !== "chat").map((capability) =>
@@ -592,6 +602,7 @@ function PriceRow({ label, capability, priceKey, side, price, busy, units, hint,
         onClick={clearPrice}>清除独立成本</button>}
       {calculate && <button type="button" id={`cost-calculate-${calculate.segment}`} className="policy-calculate"
         disabled={busy} onClick={calculate.onClick} aria-label={`按成本计算${label}`}><Calculator size={14} />按成本计算</button>}
+      {calculate && Boolean(current.context_tiers?.length) && <small>按成本计算仅回填默认价，请使用原计价用量。</small>}
     </div>
     <label className="unified-field">计价单位
       <select value={current.unit} disabled={busy}
@@ -627,7 +638,46 @@ function PriceRow({ label, capability, priceKey, side, price, busy, units, hint,
         </label>}
     {current.unit === "spec" && <SpecEditor specs={current.specs ?? []} busy={busy} creditLabel={creditLabel}
       change={(specs) => patch({ specs })} />}
+    {capability === "chat" && <ContextTierEditor tiers={current.context_tiers ?? []} busy={busy}
+      creditLabel={creditLabel} unitSize={current.unit_size} change={(context_tiers) => patch({ context_tiers })} />}
   </div>;
+}
+
+/** 对话 Token 行的分档沿用本行单位；删除最后一项时明确提交空数组。 */
+function ContextTierEditor({ tiers, busy, creditLabel, unitSize, change }: {
+  tiers: ContextPriceTier[];
+  busy: boolean;
+  creditLabel: string;
+  unitSize: number;
+  change: (tiers: ContextPriceTier[]) => void;
+}) {
+  const update = (index: number, patch: Partial<ContextPriceTier>) =>
+    change(tiers.map((tier, i) => i === index ? { ...tier, ...patch } : tier));
+  return <details className="unified-specs">
+    <summary>上下文分档{tiers.length ? `（${tiers.length} 档）` : "（可选）"}</summary>
+    <p className="unified-field">各档沿用本行的计价单位：{unitLabel("tokens", unitSize)}。修改单位数量后，请核对各档积分。无匹配分档时使用默认单价。</p>
+    {tiers.map((tier, index) => <div className="unified-spec-row" key={index}>
+      <label className="unified-field">总输入大于（Token）
+        <input type="number" min={0} max={2147483647} step={1}
+          value={Number.isNaN(tier.above_tokens) ? "" : tier.above_tokens} disabled={busy}
+          aria-invalid={!validContextThreshold(tier.above_tokens) || tiers.some((other, i) => i !== index && other.above_tokens === tier.above_tokens)}
+          onChange={(event) => update(index, { above_tokens: event.target.valueAsNumber })} />
+      </label>
+      <label className="unified-field">分档{creditLabel}
+        <input inputMode="decimal" value={tier.credits_per_unit} disabled={busy}
+          aria-invalid={!validCredits(tier.credits_per_unit)}
+          onChange={(event) => update(index, { credits_per_unit: event.target.value })} />
+      </label>
+      <button type="button" className="secondary unified-spec-remove" disabled={busy}
+        aria-label={`移除分档 ${index + 1}`} onClick={() => change(tiers.filter((_, i) => i !== index))}>
+        <Trash2 size={15} />移除
+      </button>
+    </div>)}
+    <button type="button" className="secondary unified-spec-add" disabled={busy || tiers.length >= maxContextTiers}
+      onClick={() => change([...tiers, { above_tokens: Number.NaN, credits_per_unit: "" }])}>
+      <Plus size={15} />添加分档
+    </button>
+  </details>;
 }
 
 /** 规格价编辑：图片按规格计费时逐个维护。 */

@@ -401,7 +401,7 @@ def settle_model_usage(
 def settle_shared_legacy_model(db, account_id, actor_user_id, request_id, usage_events, hold):
     from app.models import BillingSnapshot
     from app.billing.workspace import allocate, multiplier, finish_operation
-    from app.billing.chat_usage import billable_parts
+    from app.billing.chat_usage import priced_parts
     account = ensure_account(db, account_id)
     charge_key = f"usage:{request_id}:legacy-model:charge"
     existing = db.scalar(select(CreditLedgerEntry).where(CreditLedgerEntry.idempotency_key == charge_key))
@@ -409,13 +409,15 @@ def settle_shared_legacy_model(db, account_id, actor_user_id, request_id, usage_
         UsageEvent.account_id == account_id, UsageEvent.idempotency_key.startswith(f"usage:{request_id}:model:"))).all()
     if existing or events:
         return sum(row.credits for row in events)
-    parts = []
+    parts, seen = [], set()
     for index, usage in enumerate(usage_events):
         snapshot = db.get(BillingSnapshot, UUID(usage["billing_snapshot_id"]))
         if snapshot is None or snapshot.account_id != account_id or snapshot.request_id != request_id:
             raise ValueError("billing snapshot scope mismatch")
-        for capability, units in billable_parts(usage, snapshot.context["prices"], cache_read=False):
-            price = snapshot.context["prices"][capability]
+        if snapshot.id in seen:
+            continue
+        seen.add(snapshot.id)
+        for capability, units, price in priced_parts(usage, snapshot.context["prices"], cache_read=False):
             exact = exact_charge(units, price) * multiplier(snapshot.context)
             parts.append((index, capability, units, price, snapshot, exact))
     total, allocations = allocate([part[-1] for part in parts])

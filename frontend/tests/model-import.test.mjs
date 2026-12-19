@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   applyRequest, directoryPath, emptyImportSelection, hasConvertedBasePrices, newModelImportSelection,
-  priceImportNextStep, priceIssueText, priceRows, publicImportEndpoint, supplierReturnPath,
+  priceImportNextStep, priceIssueText, priceRows, priceUpdateState, publicImportEndpoint, supplierReturnPath,
 } from "../features/admin-models/public-model-catalog.ts";
 import {
   modelKeyError, parameterDraft, parameterPayload, parameterRows, parameterValueText,
@@ -176,4 +176,76 @@ test("没有参考套餐时仍保留公开原价、超长小数及缓存创建�
   ]);
   assert.equal(rows[0].after, "未设置");
   assert.equal(priceRows({ before: {}, after: {}, manual_fields: [] }, {})[0].sourcePrice, "未提供");
+});
+
+const tierPrice = (above_tokens, credits_per_unit) => ({ above_tokens, credits_per_unit });
+const astraPricing = () => ({
+  available: true, manual_fields: [], issues: { reasoning: "unsupported_cost_dimension" },
+  before: { chat: { input_tokens: { ...tokenPrice("10"), context_tiers: [tierPrice(272000, "15"), tierPrice(800000, "30")] } } },
+  after: { chat: { input_tokens: { ...tokenPrice("10"), context_tiers: [tierPrice(272000, "16"), tierPrice(500000, "20")] },
+    output_tokens: tokenPrice("60") } },
+  source_context_tiers: [{ above_tokens: 500000, prices: { input: "20" } },
+    { above_tokens: 272000, prices: { input: "16.000000000000000001", cache_write: "0" } }],
+});
+
+test("上下文分档按服务端精确阈值排序，独立显示美元、积分及档位增改删", () => {
+  const pricing = astraPricing();
+  const [input, , cacheCreation] = priceRows(pricing, { input: "10", context_over_200k: { input: "16" } });
+  assert.equal(input.sourcePrice, "$10 / 百万 Token");
+  assert.equal(input.baseChanged, false);
+  assert.equal(input.changed, true);
+  assert.deepEqual(input.tiers, [
+    { threshold: 272000, sourcePrice: "$16.000000000000000001 / 百万 Token", before: "15 积分 / 1,000,000 Token", after: "16 积分 / 1,000,000 Token", change: "updated" },
+    { threshold: 500000, sourcePrice: "$20 / 百万 Token", before: "无此档", after: "20 积分 / 1,000,000 Token", change: "added" },
+    { threshold: 800000, sourcePrice: "未提供", before: "30 积分 / 1,000,000 Token", after: "无此档", change: "removed" },
+  ]);
+  assert.equal(cacheCreation.changed, false);
+  assert.equal(cacheCreation.tiers[0].sourcePrice, "$0 / 百万 Token");
+  assert.deepEqual(priceIssueText(pricing.issues), ["推理：此项独立报价不自动导入"]);
+});
+
+test("只改上下文档位也能价格-only 更新，手动档位须显式覆盖", () => {
+  const pricing = astraPricing();
+  pricing.before.chat.output_tokens = pricing.after.chat.output_tokens;
+  const rows = priceRows(pricing);
+  assert.equal(rows.every((row) => !row.baseChanged), true);
+  assert.equal(priceUpdateState(pricing, rows, false), "ready");
+  pricing.manual_fields = ["input_tokens"];
+  const manualRows = priceRows(pricing);
+  assert.equal(priceUpdateState(pricing, manualRows, false), "protected");
+  assert.equal(priceUpdateState(pricing, manualRows, true), "ready");
+  const entry = { ...convertiblePreview("existing"), pricing };
+  const selected = { ...emptyImportSelection, prices: true, allowPrices: true };
+  assert.deepEqual(applyRequest(entry, { catalog_model_id: "astra-id" }, "prices", selected), {
+    source_key: "p:org/m", catalog_model_id: "astra-id", preview_token: "single-preview",
+    apply_parameters: false, apply_prices: true, allow_manual_parameters: false, allow_manual_prices: true,
+  });
+
+  pricing.after.chat.input_tokens.context_tiers.reverse();
+  pricing.before = { chat: { ...pricing.after.chat, input_tokens: {
+    ...pricing.after.chat.input_tokens, context_tiers: [...pricing.after.chat.input_tokens.context_tiers].reverse(),
+  } } };
+  assert.equal(priceUpdateState(pricing, priceRows(pricing), false), "unchanged");
+});
+
+test("服务端可换算的上下文分档默认导入；缺套餐仍显示原档，无法确认的分档不提交", () => {
+  const pricing = astraPricing();
+  const entry = { ...convertiblePreview(), pricing };
+  assert.equal(newModelImportSelection(entry, "add").prices, true);
+  for (const issues of [{ reference: "reference_unavailable" }, { chat: "conflicting_context_tiers" },
+    { chat: "invalid_context_tiers" }, { chat: "unknown_context_threshold" }]) {
+    const unavailable = { ...pricing, issues, available: false, before: null, after: null,
+      source_context_tiers: issues.reference ? pricing.source_context_tiers : [] };
+    const rows = priceRows(unavailable);
+    if (issues.reference) {
+      assert.equal(rows[0].tiers[0].sourcePrice, "$16.000000000000000001 / 百万 Token");
+      assert.equal(rows[0].tiers[0].after, "无此档");
+    } else assert.deepEqual(rows[0].tiers, []);
+    assert.equal(priceUpdateState(unavailable, rows, true), "unavailable");
+    assert.equal(newModelImportSelection({ ...entry, pricing: unavailable }, "add").prices, false);
+    assert.equal(applyRequest({ ...entry, pricing: unavailable }, {}, "add", all).apply_prices, false);
+  }
+  assert.match(priceIssueText({ chat: "conflicting_context_tiers" })[0], /分档.*不一致/);
+  assert.match(priceIssueText({ chat: "invalid_context_tiers" })[0], /阈值或报价不完整/);
+  assert.match(priceIssueText({ chat: "unknown_context_threshold" })[0], /未提供确切.*阈值/);
 });
