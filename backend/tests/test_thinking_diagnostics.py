@@ -4,8 +4,8 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from sqlalchemy import select
+from sqlalchemy.orm import sessionmaker
 
-from app.model_catalog import shared_providers
 from app.model_runtime.client import _parse_usage
 from app.models import BillingSnapshot, ModelBillingSettings, SiteModelProvider, ThinkingTest
 from test_shared_providers import provider, setup_site
@@ -21,13 +21,14 @@ def test_reasoning_tokens_are_diagnostic_not_additional_output(value, expected):
     assert usage.measured()["completion_tokens"] == 20
 
 
-def configured(accounts, monkeypatch):
+def configured(accounts, monkeypatch, *, published=True):
     client, db, session = setup_site(accounts, monkeypatch)
     item = provider(client)
     row = db.get(SiteModelProvider, UUID(item["id"]))
     row.thinking_config, row.thinking_version = effort("bailian"), 1
+    row.published = published
     db.commit()
-    monkeypatch.setattr(shared_providers, "assert_available", lambda *args: None)
+    monkeypatch.setattr("app.infra.db.SessionLocal", sessionmaker(bind=db.get_bind()))
     return client, db, session, item
 
 
@@ -54,9 +55,10 @@ def test_preview_is_safe_validated_and_never_calls_upstream(accounts, monkeypatc
 
 @pytest.mark.parametrize("metered", [False, True])
 def test_probe_is_metered_idempotent_rate_limited_and_private(accounts, monkeypatch, metered):
-    client, db, _, item = configured(accounts, monkeypatch)
+    client, db, _, item = configured(accounts, monkeypatch, published=False)
     db.get(ModelBillingSettings, 1).enabled = metered
     db.commit()
+    assert client.get("/models").json()["models"] == []
     seen = []
     @contextmanager
     def streaming(method, url, **kwargs):

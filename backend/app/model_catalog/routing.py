@@ -184,6 +184,8 @@ def resolve_candidates(
         stmt = stmt.where(SiteModelProvider.id.in_(mapping_scope))
     mappings = db.scalars(stmt).all()
     candidates = []
+    from app.model_catalog.shared_providers import configured_capabilities
+
     for mapping in mappings:
         supported = mapping.capabilities or catalog.capabilities
         if capability not in (supported or []):
@@ -202,6 +204,8 @@ def resolve_candidates(
         connection = db.get(ModelConnection, mapping.connection_id)
         if (connection is None or not connection.enabled or not connection.encrypted_api_key
                 or not connection.base_url or not mapping.model):
+            continue
+        if not platform and capability not in configured_capabilities(mapping, connection):
             continue
         try:
             api_key = providers._decrypt_api_key(connection.encrypted_api_key)

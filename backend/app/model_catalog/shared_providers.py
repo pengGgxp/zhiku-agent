@@ -546,14 +546,16 @@ def request_binding(db, account_id, identifier, *, platform=False):
 
 def assert_available(identifier, connection_id=None, *, platform=False):
     from app.infra.db import SessionLocal
-    from app.model_runtime.client import LLMNotExecutedError
+    from app.model_runtime.client import LLMConfigurationError, LLMNotExecutedError
     with SessionLocal() as db:
         row = db.get(SiteModelProvider, UUID(identifier))
         connection = (db.get(ModelConnection, UUID(connection_id)) if connection_id
             else connection_for(db, row) if row else None)
-        if (row is None or not row.enabled or (not platform and not row.published)
-                or row.catalog_model.retired_at is not None or not connection or not connection.enabled):
-            raise LLMNotExecutedError("当前模型已停用或未发布，请选择其他模型")
+        if (row is None or not row.enabled or row.catalog_model.retired_at is not None
+                or not connection or not connection.enabled):
+            raise LLMConfigurationError("当前模型已停用，请选择其他模型")
+        if not platform and not row.published:
+            raise LLMNotExecutedError("当前模型尚未发布，请选择其他模型")
 
 
 def migrate_connections(db, settings):
