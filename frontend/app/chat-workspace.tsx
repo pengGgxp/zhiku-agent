@@ -67,6 +67,7 @@ import "./conversation-experience.css";
 import { AttachmentButton, DraftAttachments, MessageAttachments, useChatAttachments, type ChatAttachment } from "./chat-attachments";
 import { acceptsAttachments, mediaForThinking, planAttachments, plannedRouteSupportsTools, resolveWebSearch, type WebSearchMode } from "../features/chat/agent-media";
 import { resolveAgentThinking, scopedThinkingOverride, type ThinkingOverride } from "../features/chat/agent-thinking";
+import { noExtensions, resolveAgentExtensions, type DraftExtensionSelection } from "../features/chat/agent-extensions";
 
 type Library = {
   id: string;
@@ -119,8 +120,6 @@ type Message = {
   thinking?: { label: string; option_id: string | null; config_version: number; kind: string } | null;
 };
 type ModelOptions = PublicModelList;
-const noExtensions: ExtensionSelection = { skill_ids: [], mcp_server_ids: [] };
-
 function hasSelectedExtensions(selection?: ExtensionSelection | null) {
   return !!(selection?.skill_ids.length || selection?.mcp_server_ids.length);
 }
@@ -354,7 +353,7 @@ export function ChatWorkspace({
   const inspector = useWorkspaceInspector();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [conversation, setConversation] = useState<Conversation | null>(null);
-  const [draftExtensions, setDraftExtensions] = useState<ExtensionSelection | null>(null);
+  const [draftExtensionChoice, setDraftExtensions] = useState<DraftExtensionSelection | null>(null);
   const [question, setQuestion] = useState("");
   const [documentMentions, setDocumentMentions] = useState<DraftMention[]>([]);
   const [caret, setCaret] = useState(0);
@@ -608,8 +607,7 @@ export function ChatWorkspace({
   const toolPlan = planAttachments(attachments.ready, selectedModel, true);
   const toolsFit = !!selectedModel?.available && !toolPlan.error;
   const draftWebSearch = resolveWebSearch(webMode, webAvailable, toolsFit);
-  const selectedExtensions = conversation ? { skill_ids: conversation.skill_ids ?? [], mcp_server_ids: conversation.mcp_server_ids ?? [] }
-    : draftExtensions ?? (!toolsFit ? noExtensions : null);
+  const { draft: draftExtensions, selected: selectedExtensions } = resolveAgentExtensions(conversation, draftExtensionChoice, draftRouteKey, toolsFit);
   const extensionScope = selectedExtensions ? `${selectedExtensions.skill_ids.join(",")}:${selectedExtensions.mcp_server_ids.join(",")}` : "";
   const draftRequiresTools = draftWebSearch === true || hasSelectedExtensions(selectedExtensions) || documentMentions.length > 0;
   const draftMedia = draftRequiresTools ? toolPlan : planAttachments(attachments.ready, selectedModel);
@@ -1049,7 +1047,7 @@ export function ChatWorkspace({
     composerInput.current?.focus();
   }
   async function changeExtensions(value: ExtensionSelection) {
-    if (!conversation) { setDraftExtensions(value); return; }
+    if (!conversation) { setDraftExtensions({ scope: draftRouteKey, selected: value }); return; }
     const id = conversation.id;
     setExtensionBusy(true);
     try {
@@ -1109,6 +1107,7 @@ export function ChatWorkspace({
         if (epoch.current !== currentEpoch) return;
         setConversation(current);
         viewRef.current = current;
+        setDraftExtensions(choice => choice?.scope === sourceDraftKey ? null : choice);
         const nextDraftKey = draftPrefix + current.id;
         setThinkingOverride(choice => choice?.scope === sourceDraftKey ? { ...choice, scope: nextDraftKey } : choice);
         try { sessionStorage.setItem(draftPrefix + current.id, JSON.stringify(liveDraft.current)); } catch { /* Optional persistence. */ }

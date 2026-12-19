@@ -5,6 +5,7 @@ import { runInNewContext } from "node:vm";
 import test from "node:test";
 import { resolveAgentThinking, scopedThinkingOverride } from "../features/chat/agent-thinking.ts";
 import { acceptsAttachments, mediaForThinking, planAttachments, plannedRouteSupportsTools, resolveWebSearch, supportsMedia, validateMediaBatch } from "../features/chat/agent-media.ts";
+import { resolveAgentExtensions } from "../features/chat/agent-extensions.ts";
 
 const options = ["low", "medium", "high", "xhigh", "max"].map(id => ({ id, label: id, detail: "" }));
 const astra = { kind: "effort", source: "inherited", version: 41, default_option_id: null, options };
@@ -149,4 +150,27 @@ test("具体默认档也按实际请求 ID 查找；旧目录没有逐档表时�
   assert.match(workspace, /useMemo\(\(\) => mediaForThinking\(model, thinkingId\), \[model, thinkingId\]\)/);
   assert.match(workspace, /attachments\.add\(files, selectedModel\)/);
   assert.match(workspace, /selectResource\(item, selectedModel\)/);
+});
+
+test("已加载会话以服务端过滤后的扩展为准；残留草稿不阻止无工具对话", () => {
+  const oldDraft = { scope: "chat", selected: { skill_ids: ["old-skill"], mcp_server_ids: ["old-mcp"] } };
+  const effective = resolveAgentExtensions({ skill_ids: [], mcp_server_ids: [] }, oldDraft, "chat", false).selected;
+  assert.deepEqual(effective, { skill_ids: [], mcp_server_ids: [] });
+  assert.equal(planAttachments([], available(cc), !!(effective.skill_ids.length || effective.mcp_server_ids.length)).error, "");
+  for (const active of [{ skill_ids: ["current-skill"], mcp_server_ids: [] }, { skill_ids: [], mcp_server_ids: ["current-mcp"] }]) {
+    const selected = resolveAgentExtensions(active, oldDraft, "chat", false).selected;
+    assert.deepEqual(selected, active);
+    assert.match(planAttachments([], available(cc), !!(selected.skill_ids.length || selected.mcp_server_ids.length)).error, /所选工具/);
+  }
+});
+
+test("首次提交只包含当前草稿的显式选择，切档不清空，同名路由以外不继承", () => {
+  const chosen = { skill_ids: ["actual-skill"], mcp_server_ids: ["actual-mcp"] };
+  const draft = { scope: "new-library:a", selected: chosen };
+  assert.equal(resolveAgentExtensions(null, draft, "new-library:a", true).draft, chosen);
+  assert.equal(resolveAgentExtensions(null, draft, "new-library:a", false).selected, chosen);
+  assert.deepEqual(resolveAgentExtensions(null, draft, "new-library:b", false), { draft: null, selected: { skill_ids: [], mcp_server_ids: [] } });
+  assert.deepEqual(resolveAgentExtensions(null, draft, "new", true), { draft: null, selected: null });
+  assert.match(workspace, /resolveAgentExtensions\(conversation, draftExtensionChoice, draftRouteKey, toolsFit\)/);
+  assert.match(workspace, /setDraftExtensions\(choice => choice\?\.scope === sourceDraftKey \? null : choice\)/);
 });
