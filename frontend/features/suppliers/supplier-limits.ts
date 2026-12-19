@@ -108,3 +108,9 @@ export function limitText(value: ModelTechnicalParameters[FieldKey]) {
   if (Array.isArray(value)) return value.length ? value.join(", ") : "无共同模态";
   return String(value);
 }
+
+/** 草稿预计不扩大协议能力，已保存线路直接显示服务端回读。 */
+export function previewLineLimits(standard: ModelTechnicalParameters, line: ModelTechnicalParameters, limitedProtocol: boolean) {
+  const effective = resolveLineLimits(standard, line);
+  return limitedProtocol ? { ...effective, supports_tools: false, supports_temperature: false } : effective;
+}

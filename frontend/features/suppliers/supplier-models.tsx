@@ -77,10 +77,13 @@ import {
 } from "./supplier-mapping";
 import { emptyImageConfig } from "../../app/model-types";
 import { SupplierImageConfig } from "./supplier-image-config";
-import { chatInputsText, lineChatProtocol, previewChatInputs } from "./supplier-inputs";
+import { SupplierThinkingConfig } from "./supplier-thinking-config";
+import { automaticThinking, changedThinkingError, thinkingDraftOf, thinkingSummary, thinkingWrite } from "./supplier-thinking";
+import { thinkingConfigError } from "../../app/thinking-config-fields";
+import { chatInputsText, isAstraChatCompletions, lineChatProtocol, previewChatInputs } from "./supplier-inputs";
 import type { ChatProtocol } from "../../app/model-types";
 import {
-  FLAG_FIELDS, MODALITY_FIELDS, TOKEN_FIELDS, limitDraftOf, limitText, parseLimits, resolveLineLimits,
+  FLAG_FIELDS, MODALITY_FIELDS, TOKEN_FIELDS, limitDraftOf, limitText, parseLimits, previewLineLimits, resolveLineLimits,
   type LineLimitDraft,
 } from "./supplier-limits";
 import "./supplier-admin.css";
@@ -481,6 +484,9 @@ function MappingRow({ mapping, standard, disabled, edit, remove, rowRef, highlig
       {capabilities.includes("chat") && <small>
         实际对话输入：{chatInputsText(mapping.effective_technical_parameters?.input_modalities)}
       </small>}
+      {capabilities.includes("chat") && <small>
+        思考：{thinkingSummary(mapping.effective_thinking, mapping.thinking_source)}
+      </small>}
       {!mapping.available && <span className="supplier-state" data-warning="true">
         不可用：{mappingAvailabilityLabel(mapping.unavailable_reason)}
       </span>}
@@ -794,7 +800,7 @@ function SyncResult({ result, close }: { result: SupplierSyncApplyResult; close:
 /**
  * 单个上游模型的配置弹窗。
  *
- * 写入是整体覆盖，因此必须带回读到的连接版本、协议、图片与思考配置；
+ * 写入保留读到的连接版本、协议和图片配置；思考覆盖仅在管理员修改时发送。
  * 付费能力测试只在管理员勾选确认后发出，且 request_id 固定，
  * 重复点击同一个“测试”不会产生第二次上游调用。
  */
@@ -812,7 +818,7 @@ function MappingDialog({ connection, mapping, catalog, existingAliases, returnUp
   const [draft, setDraft] = useState<MappingDraft>(
     mapping ? draftOf(mapping) : {
       name: returnUpstream.slice(0, 120), model: returnUpstream, enabled: false, published: true, priority: "100", multiplier: "",
-      capabilities: [], limits: limitDraftOf(),
+      capabilities: [], limits: limitDraftOf(), thinking: automaticThinking,
       image_config: emptyImageConfig, embedding_revision: "", embedding_dimension: "",
     });
   const [modelId, setModelId] = useState(mapping?.model_id
@@ -827,14 +833,22 @@ function MappingDialog({ connection, mapping, catalog, existingAliases, returnUp
   const blocked = probeBlockedReason(mapping ?? undefined);
   /** 最终生效能力：留空继承标准模型。 */
   const effective = effectiveCapabilities(draft, catalogCapabilities);
+  const chat = effective.includes("chat");
   const chatProtocol = lineChatProtocol(mapping?.chat_protocol ?? mapping?.api_protocol ?? connection.api_protocol);
+  const limitedProtocol = chat && isAstraChatCompletions(chatProtocol, catalogModel?.canonical_model_id);
+  const originalThinking = thinkingDraftOf(mapping);
+  const thinkingRestricted = resolveLineLimits(standardLimits, parseLimits(draft.limits).parameters).supports_reasoning === false;
+  const verifiedThinking = mapping?.automatic_thinking_source === "inherited" ? mapping.automatic_thinking : undefined;
   const needsImage = effective.some((capability) => capability.startsWith("image_"));
   const needsEmbedding = effective.includes("embedding");
 
   async function save() {
     if (!catalogModel) { setError("请选择要绑定的已有标准模型"); return; }
     if (duplicateAlias) { setError("此上游模型 ID 已绑定，请到列表配置现有线路"); return; }
-    const issue = draftError(draft, catalogCapabilities, standardLimits, mapping?.thinking?.adapter);
+    const thinkingChanged = "thinking" in thinkingWrite(draft.thinking, originalThinking);
+    const thinkingIssue = chat && (changedThinkingError(draft.thinking, originalThinking, chatProtocol, thinkingRestricted, verifiedThinking)
+      || (thinkingChanged && draft.thinking.mode === "manual" && thinkingConfigError(draft.thinking.config, true)));
+    const issue = thinkingIssue || draftError(draft, catalogCapabilities, standardLimits);
     if (issue) { setError(issue); return; }
     setBusy(true); setError("");
     try {
@@ -877,7 +891,7 @@ function MappingDialog({ connection, mapping, catalog, existingAliases, returnUp
               <span className="supplier-field-hint">{mapping.model_name} · 绑定后不可更改</span>
             </label> : <StandardModelSelect models={catalog} value={modelId} change={(value) => {
               setModelId(value);
-              setDraft((current) => ({ ...current, capabilities: [] }));
+              setDraft((current) => ({ ...current, capabilities: [], thinking: automaticThinking }));
               setError("");
             }} />}
             <label className="supplier-field" data-invalid={duplicateAlias}>
@@ -917,12 +931,13 @@ function MappingDialog({ connection, mapping, catalog, existingAliases, returnUp
           <div className="supplier-capability-picker">
             {catalogCapabilities.map((capability) => <label key={capability}>
               <input type="checkbox" checked={draft.capabilities.includes(capability)}
-                onChange={(event) => setDraft({
-                  ...draft,
-                  capabilities: event.target.checked
-                    ? [...draft.capabilities, capability]
-                    : draft.capabilities.filter((item) => item !== capability),
-                })} />
+                onChange={(event) => {
+                    const next = event.target.checked ? [...draft.capabilities, capability]
+                      : draft.capabilities.filter((item) => item !== capability);
+                    setDraft({ ...draft, capabilities: next,
+                      thinking: effectiveCapabilities({ capabilities: next }, catalogCapabilities).includes("chat")
+                        ? draft.thinking : originalThinking });
+                  }} />
               {capabilityLabel(capability)}
             </label>)}
           </div>
@@ -945,10 +960,13 @@ function MappingDialog({ connection, mapping, catalog, existingAliases, returnUp
         </div>
 
         {catalogModel && <LineLimits standard={standardLimits} saved={mapping?.effective_technical_parameters}
-          chat={effective.includes("chat")} originalChat={mapping?.effective_capabilities.includes("chat")}
+          chat={chat} originalChat={mapping?.effective_capabilities.includes("chat")}
           protocol={chatProtocol} canonicalModelId={catalogModel.canonical_model_id} legacyImage={mapping?.legacy_supports_images}
           draft={draft.limits} original={mapping ? draftOf(mapping).limits : undefined}
           change={(key, value) => setDraft((current) => ({ ...current, limits: { ...current.limits, [key]: value } }))} />}
+        {chat && <SupplierThinkingConfig mapping={mapping} value={draft.thinking} protocol={chatProtocol}
+          restricted={thinkingRestricted} verified={verifiedThinking} toolsUnavailable={limitedProtocol}
+          change={(thinking) => setDraft((current) => ({ ...current, thinking }))} />}
       </fieldset>
 
       {needsImage && <fieldset className="provider-form-fields" disabled={busy}>
@@ -1013,7 +1031,9 @@ function LineLimits({ standard, saved, draft, original, chat, originalChat, prot
 }) {
   const { parameters, error } = parseLimits(draft);
   const unchanged = original && (Object.keys(original) as (keyof LineLimitDraft)[]).every((key) => original[key] === draft[key]);
-  const effective = unchanged && saved ? saved : resolveLineLimits(standard, parameters);
+  const limitedProtocol = chat && isAstraChatCompletions(protocol, canonicalModelId);
+  const stored = unchanged && originalChat === chat && saved;
+  const effective = stored || previewLineLimits(standard, parameters, limitedProtocol);
   const inputsUnchanged = originalChat === chat && original?.input_modalities === draft.input_modalities
     && original?.supports_attachments === draft.supports_attachments;
   const savedInputs = inputsUnchanged ? saved?.input_modalities : undefined;
@@ -1021,7 +1041,7 @@ function LineLimits({ standard, saved, draft, original, chat, originalChat, prot
   const textUnavailable = !inputs.includes("text")
     || (effective.output_modalities != null && !effective.output_modalities.includes("text"));
   const hint = (key: keyof LineLimitDraft) => <span className="supplier-field-hint">
-    标准：{limitText(standard[key])} · {unchanged && saved ? "已生效" : "预计生效"}：{error ? "—" : limitText(effective[key])}
+    标准：{limitText(standard[key])} · {stored ? "已生效" : "预计生效"}：{error ? "—" : limitText(effective[key])}
   </span>;
   return <div className="supplier-dialog-section">
     <h3>线路运行限制</h3>
@@ -1051,6 +1071,8 @@ function LineLimits({ standard, saved, draft, original, chat, originalChat, prot
           <option value="false">不支持</option>
         </select>
         {key === "supports_attachments" && <span className="supplier-field-hint">禁用后不发送图片、原生 PDF 和音频附件。</span>}
+        {limitedProtocol && key === "supports_tools" && <span className="supplier-field-hint">此模型仅通过 Responses 提供工具调用。</span>}
+        {limitedProtocol && key === "supports_temperature" && <span className="supplier-field-hint">此模型的 Chat Completions 不支持设置温度。</span>}
         {hint(key)}
       </label>)}
     </div>

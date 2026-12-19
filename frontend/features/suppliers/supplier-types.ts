@@ -6,6 +6,7 @@
 
 import type { ModelConnection, ModelMapping } from "../../lib/unified-models/types";
 import type { ImageConfig, ThinkingConfig } from "../../app/model-types";
+import type { ThinkingSource } from "./supplier-thinking";
 
 /** 连接协议的中文名，按能力分组；与后端 ConnectionProtocol 一一对应。 */
 export const protocolGroups = ["对话", "图片", "向量", "重排", "其他"] as const;
@@ -93,8 +94,7 @@ export function conflictLabel(reason: string) {
 /**
  * 映射的读取结果补充字段。
  *
- * 前端 DTO 刻意只保留界面用到的字段，但映射写接口会整体覆盖
- * 上下文容量与思考配置，因此编辑时必须读回这些值再原样提交。
+ * 已保存的线路覆盖与服务端解析结果分别读回；不可把解析结果作为写入覆盖。
  */
 export type SupplierMapping = ModelMapping & {
   api_protocol?: string;
@@ -110,8 +110,12 @@ export type SupplierMapping = ModelMapping & {
   model_name?: string;
   /** 图片协议配置；映射写接口为整体覆盖，编辑时需原样回写。 */
   image_config?: ImageConfig;
-  /** 思考能力配置；同上，必须回写，否则会被重置为未配置。 */
+  /** 原始线路覆盖；未配置表示自动。 */
   thinking?: ThinkingConfig;
+  thinking_source?: ThinkingSource;
+  effective_thinking?: ThinkingConfig;
+  automatic_thinking?: ThinkingConfig;
+  automatic_thinking_source?: ThinkingSource;
 };
 
 /** 连接列表项：`model_count` 与 `available_model_count` 可能缺省。 */

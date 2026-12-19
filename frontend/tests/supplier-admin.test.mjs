@@ -33,10 +33,13 @@ const {
   readbackOf,
   imageConfigError,
 } = await import("../features/suppliers/supplier-mapping.ts");
-const { capacityValue, limitDraftOf, lineLimitError, parseLimits, resolveLineLimits, limitText } =
+const { capacityValue, limitDraftOf, lineLimitError, parseLimits, previewLineLimits, resolveLineLimits, limitText } =
   await import("../features/suppliers/supplier-limits.ts");
 const { catalogBindingHref, duplicateUpstream } = await import("../features/suppliers/supplier-binding.ts");
-const { chatInputsText, lineChatProtocol, previewChatInputs } = await import("../features/suppliers/supplier-inputs.ts");
+const { chatInputsText, isAstraChatCompletions, lineChatProtocol, previewChatInputs } = await import("../features/suppliers/supplier-inputs.ts");
+const { automaticThinking, changedThinkingError, manualThinking, thinkingAdapters, thinkingDraftOf, thinkingSummary } =
+  await import("../features/suppliers/supplier-thinking.ts");
+const { emptyThinking } = await import("../app/model-types.ts");
 const {
   blockerAction,
   blockerLabel,
@@ -217,7 +220,7 @@ test("映射草稿保留读回字段，整体覆盖语义不被削弱", () => {
   const draft = draftOf(mapping);
   assert.deepEqual(draft, {
     name: "线路 A", model: "upstream-a", enabled: false, published: true, priority: "100",
-    multiplier: "", capabilities: [], limits: limitDraftOf(),
+    multiplier: "", capabilities: [], limits: limitDraftOf(), thinking: automaticThinking,
     image_config: {
       protocol: "openai_images", generate: false, edit: false, max_count: 1, max_references: 1,
       default_size: "1024x1024", default_quality: "standard", specs: [],
@@ -229,7 +232,7 @@ test("映射草稿保留读回字段，整体覆盖语义不被削弱", () => {
   assert.equal(readback.connection_version, 4);
   assert.equal(readback.chat_protocol, "responses");
   assert.equal(readback.supports_chat, true);
-  assert.equal(readback.thinking.kind, "unconfigured");
+  assert.deepEqual(readback.originalThinking, automaticThinking);
 
   const payload = mappingPayload(draft, readback, 2);
   assert.equal(payload.version, 2);
@@ -241,7 +244,7 @@ test("映射草稿保留读回字段，整体覆盖语义不被削弱", () => {
   assert.equal("context_capacity" in payload, false);
   assert.equal("max_output_tokens" in payload, false);
   assert.ok(payload.image_config);
-  assert.ok(payload.thinking);
+  assert.equal("thinking" in payload, false);
 });
 
 test("手动绑定不写旧开关、不覆盖连接协议，发现绑定同样不指定模态限制", () => {
@@ -249,10 +252,68 @@ test("手动绑定不写旧开关、不覆盖连接协议，发现绑定同样�
   const payload = mappingPayload(draftOf(newLine), readbackOf(newLine), 0);
   assert.equal("chat_protocol" in payload, false);
   assert.equal("supports_images" in payload, false);
+  assert.equal("thinking" in payload, false);
   assert.deepEqual(payload.technical_parameters, {});
   const row = { ...initialRows(preview)[3], action: "bind", model_id: "model-a" };
   assert.deepEqual(buildSyncPlan([row], modelIds).selections,
     [{ upstream_model: "new-alias", action: "map", model_id: "model-a" }]);
+});
+
+const inheritedThinking = {
+  ...emptyThinking, kind: "effort", adapter: "openai",
+  options: ["low", "medium", "high", "xhigh", "max"].map((value) => ({ id: value, label: value, value })),
+};
+
+test("新增或普通编辑保持自动，不能将解析出的五档写成线路覆盖", () => {
+  const automatic = { ...mapping, thinking: emptyThinking, effective_thinking: inheritedThinking, thinking_source: "inherited" };
+  const draft = draftOf(automatic);
+  assert.deepEqual(draft.thinking, automaticThinking);
+  const payload = mappingPayload({ ...draft, name: "另一个名字" }, readbackOf(automatic), 3);
+  assert.equal("thinking" in payload, false);
+  assert.equal(thinkingSummary(automatic.effective_thinking, automatic.thinking_source), "默认跟随供应商");
+  const candidate = manualThinking(automatic.effective_thinking);
+  assert.deepEqual(candidate.config.options.map((item) => item.value), ["low", "medium", "high", "xhigh", "max"]);
+  assert.equal(candidate.config.default_option_id, null);
+});
+
+test("只提交实际改过的手动配置；恢复自动用 null，raw 与生效配置不可互换", () => {
+  const manual = { ...inheritedThinking, default_option_id: "high" };
+  const existing = { ...mapping, thinking: manual, effective_thinking: { ...emptyThinking, kind: "unsupported" }, thinking_source: "restricted" };
+  const draft = draftOf(existing);
+  assert.equal(draft.thinking.config.default_option_id, "high");
+  const write = (thinking) => mappingPayload({ ...draft, thinking }, readbackOf(existing), 3);
+  assert.equal("thinking" in write(structuredClone(draft.thinking)), false);
+  assert.equal(write(automaticThinking).thinking, null);
+  assert.equal(write({ mode: "manual", config: { ...manual, default_option_id: "xhigh" } }).thinking.default_option_id, "xhigh");
+  assert.equal(write({ mode: "manual", config: { ...manual, default_option_id: null } }).thinking.default_option_id, null);
+  assert.equal(thinkingSummary(existing.effective_thinking, existing.thinking_source), "已禁用思考");
+  assert.match(thinkingSummary(manual, "manual"), /默认 high/);
+});
+
+test("区分固定思考、不支持和供应商默认，并按协议校验手动配置", () => {
+  assert.equal(thinkingSummary(emptyThinking, "provider_default"), "跟随供应商（无已确认的可选档位）");
+  assert.equal(thinkingSummary(emptyThinking, "unconfigured"), "未确认思考能力");
+  assert.match(thinkingSummary({ ...emptyThinking, kind: "fixed" }, "manual"), /固定思考/);
+  assert.equal(thinkingSummary({ ...emptyThinking, kind: "unsupported" }, "manual"), "不支持思考");
+  assert.deepEqual(thinkingAdapters("responses"), ["openai"]);
+  assert.deepEqual(thinkingAdapters("anthropic"), ["anthropic"]);
+  assert.deepEqual(thinkingAdapters("gemini"), ["gemini"]);
+  const draft = manualThinking(inheritedThinking);
+  assert.equal(changedThinkingError(draft, automaticThinking, "responses", false, inheritedThinking), "");
+  assert.match(changedThinkingError(draft, automaticThinking, "anthropic", false), /协议不兼容/);
+  assert.match(changedThinkingError(draft, automaticThinking, "responses", true), /已禁用思考/);
+  draft.config.options.push({ id: "minimal", label: "最少", value: "minimal" });
+  assert.match(changedThinkingError(draft, automaticThinking, "responses", false, inheritedThinking), /已确认的思考档位/);
+  assert.equal(changedThinkingError(draft, thinkingDraftOf({ thinking: draft.config }), "responses", true, inheritedThinking), "");
+});
+
+test("Astra Chat Completions 草稿不误报工具或温度支持，Responses 尊重声明", () => {
+  const astra = "openai/gpt-6.3-astra";
+  const standard = { supports_tools: true, supports_temperature: true };
+  const preview = (protocol, model) => previewLineLimits(standard, {}, isAstraChatCompletions(protocol, model));
+  assert.deepEqual(preview("chat_completions", astra), { supports_tools: false, supports_temperature: false });
+  assert.deepEqual(preview("responses", astra), standard);
+  assert.deepEqual(preview("chat_completions", "other/gpt-6.3-astra"), standard);
 });
 
 test("已声明输入的模型不受旧图片默认 false 压制；未知时保留旧 true 兼容", () => {
