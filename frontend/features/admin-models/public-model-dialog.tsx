@@ -10,7 +10,7 @@ import { MODEL_CAPABILITIES, type CatalogModel, type ModelCapability } from "../
 import { capabilityLabels } from "../models/unified-types";
 import { modelKeyError, parameterRows } from "./model-parameters";
 import {
-  applyRequest, directoryPath, emptyImportSelection, newModelImportSelection, priceImportNextStep, priceIssueText, priceRows,
+  applyRequest, directoryPath, emptyImportSelection, newModelImportSelection, priceImportNextStep, priceIssueText, priceRows, priceUpdateState,
   publicImportEndpoint, publicPageSize, publicReceipt,
   type ImportSelection, type PreviewRequest, type PublicApplyResult, type PublicPage, type PublicPreview, type PublicSource,
 } from "./public-model-catalog";
@@ -124,19 +124,21 @@ export function PublicModelDialog(props: Props) {
   const issues = preview ? priceIssueText(preview.pricing.issues) : [];
   const defaults = preview ? newModelImportSelection(preview, mode) : emptyImportSelection;
   const parameterAvailable = mode === "add" ? defaults.parameters : !!preview?.parameters.available && parameters.some((row) => row.changed);
-  const priceAvailable = mode === "add" ? defaults.prices : !!preview?.pricing.available && prices.some((row) => row.changed);
-  const priceUnavailable = !preview?.pricing.available || (mode === "add" && !priceAvailable);
+  const priceState = preview ? priceUpdateState(preview.pricing, prices, revision.allowPrices) : "unavailable";
+  const priceAvailable = mode === "add" ? defaults.prices : priceState === "ready" || priceState === "protected";
+  const priceUnavailable = priceState === "unavailable" || (mode === "add" && !priceAvailable);
+  const hasContextTiers = prices.some((row) => row.tiers.length > 0);
   const parameterSelected = mode === "parameters" ? parameterAvailable : revision.parameters;
   const priceSelected = mode === "prices" ? priceAvailable : revision.prices;
   const selected = { ...revision, parameters: parameterSelected, prices: priceSelected };
   const switchParameterSelection = (checked: boolean) => setRevision((value) => ({ ...value, parameters: checked, allowParameters: false }));
   const switchPriceSelection = (checked: boolean) => setRevision((value) => ({ ...value, prices: checked, allowPrices: false }));
   const manualParameters = parameters.filter((row) => row.manual).map((row) => row.label).join("、");
-  const manualPrices = prices.filter((row) => row.manual).map((row) => row.label).join("、");
+  const manualPrices = prices.filter((row) => row.manual && row.changed).map((row) => row.label).join("、");
   const invalidConfirmation = busy || stale
     || (mode === "parameters" && (!parameterSelected || !parameters.some((row) => row.changed && (!row.manual || revision.allowParameters))
       || (Object.keys(preview?.parameters.issues ?? {}).length > 0 && !revision.allowParameters)))
-    || (mode === "prices" && (!priceSelected || !prices.some((row) => row.changed && (!row.manual || revision.allowPrices))));
+    || (mode === "prices" && priceState !== "ready");
 
   return <Dialog title={title} wide busy={busy} onClose={props.onClose}
     restoreFocusSelector={props.restoreFocusSelector} initialFocusSelector={mode === "add" ? searchSelector : reviewSelector}>
@@ -244,6 +246,7 @@ export function PublicModelDialog(props: Props) {
             </section>}
             {allowImport && mode !== "parameters" && <section className="public-model-group" aria-label="公开价格">
               <h4>基准售价</h4>
+              {hasContextTiers && <p>按每次调用的实际输入 Token（含缓存）选择整次调用的档位；只有超过阈值才使用对应档价。</p>}
               <Comparison rows={prices} preserveManual={!revision.allowPrices} />
               {preview.reference && <p>按每元 {preview.reference.credits_per_cny} 积分折算，公开美元报价按 1:1 折算为人民币。</p>}
               {issues.length > 0 && <ul>{issues.map((issue) => <li key={issue}>{issue}</li>)}</ul>}
@@ -255,8 +258,9 @@ export function PublicModelDialog(props: Props) {
                     className="secondary public-model-next-step">去配置充值档位</Link>
                   {!stale && <button className="secondary" type="button" disabled={busy} onClick={retry}>重新预览</button>}
                 </div>}
-              </> : !priceAvailable ? <p>已有基准售价与本次换算结果一致。</p>
-                : <p>更新仅影响后续计费，不改历史账单、销售倍率和独立成本价。</p>}
+              </> : priceState === "unchanged" ? <p>当前基准售价和上下文分档与本次换算结果一致，无需更新。</p>
+                : priceState === "protected" ? <p>本次差异仅涉及手动定价。勾选覆盖后才能更新这些价格。</p>
+                  : <p>更新仅影响后续计费，不改历史账单、销售倍率和独立成本价。</p>}
               {mode === "add" && <Choice checked={priceSelected} disabled={busy || !priceAvailable}
                 onChange={switchPriceSelection}>同时写入公开价格</Choice>}
               {priceSelected && manualPrices && <><p>默认保留手动定价。</p>
@@ -288,17 +292,35 @@ function Choice({ checked, disabled, children, onChange }: {
     onChange={(event) => onChange(event.target.checked)} />{children}</label>;
 }
 
+type ContextTierRows = ReturnType<typeof priceRows>[number]["tiers"];
+
 function Comparison({ rows, preserveManual }: {
-  rows: { key: string; label: string; before: string; after: string; manual: boolean; sourcePrice?: string }[]; preserveManual: boolean;
+  rows: { key: string; label: string; before: string; after: string; manual: boolean; sourcePrice?: string; tiers?: ContextTierRows }[];
+  preserveManual: boolean;
 }) {
   return <dl className="public-model-comparison">
-    {rows.map((row) => <div key={row.key}>
-      <dt>{row.label}{row.manual && <small>手动维护</small>}</dt>
-      <dd>{row.sourcePrice && <span>公开美元报价：{row.sourcePrice}</span>}
-        <span>当前：{row.before}</span><span>{row.manual && preserveManual ? "保留当前值（公开值："
-          : row.sourcePrice ? "基准价预览：" : "公开目录预览："}
-        {row.after}{row.manual && preserveManual ? "）" : ""}</span></dd>
-    </div>)}
+    {rows.map((row) => {
+      const protectedPrice = row.manual && preserveManual;
+      return <div key={row.key}>
+        <dt>{row.label}{row.manual && <small>手动维护</small>}</dt>
+        <dd>
+          {row.tiers && row.tiers.length > 0 && <strong>基础档</strong>}
+          {row.sourcePrice && <span>公开美元报价：{row.sourcePrice}</span>}
+          <span>当前：{row.before}</span><span>{protectedPrice ? "保留当前值（公开值："
+            : row.sourcePrice ? "基准价预览：" : "公开目录预览："}
+          {row.after}{protectedPrice ? "）" : ""}</span>
+          {row.tiers && row.tiers.length > 0 && <dl className="public-model-context-tiers">
+            {row.tiers.map((tier) => <div key={tier.threshold}>
+              <dt>上下文超过 {tier.threshold.toLocaleString("zh-CN")} Token
+                {tier.change && <small>{tier.change === "added" ? "新增档位" : tier.change === "removed" ? "移除档位" : "档价有变"}</small>}</dt>
+              <dd><span>公开美元报价：{tier.sourcePrice}</span><span>当前：{tier.before}</span>
+                <span>{protectedPrice && tier.change ? `保留当前档位（公开预览：${tier.after}）` : `基准价预览：${tier.after}`}</span>
+              </dd>
+            </div>)}
+          </dl>}
+        </dd>
+      </div>;
+    })}
   </dl>;
 }
 

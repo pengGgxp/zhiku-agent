@@ -69,6 +69,9 @@
 }
 .public-model-comparison dt small { display: block; }
 .public-model-comparison dd { display: grid; gap: 2px; font-variant-numeric: tabular-nums; }
+.public-model-context-tiers > div { border-top: 1px solid var(--border-subtle); padding-block: 6px; }
+.public-model-context-tiers dt { font-weight: 600; }
+.public-model-context-tiers dt small { font-weight: 400; }
 .public-model-choice {
   display: flex;
   align-items: center;
