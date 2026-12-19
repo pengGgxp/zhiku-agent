@@ -308,6 +308,11 @@ export function unitLabel(unit: string, unitSize: number) {
   return unitSize > 1 ? `每 ${unitSize.toLocaleString()} ${base}` : `每${base}`;
 }
 
+/** 分档仅在单次调用的总输入严格超过门槛时生效。 */
+export function contextTierLabel(aboveTokens: number) {
+  return `总输入 > ${aboveTokens.toLocaleString()} Token`;
+}
+
 /**
  * 判断单个价格项是否已配置。
  *

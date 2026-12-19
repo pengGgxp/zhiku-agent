@@ -20,6 +20,7 @@ test("按成本计算只回填对话各段草稿，不直接保存", async () =>
   const {
     CHAT_CALCULATOR_CAPABILITY,
     calculableSegment,
+    calculatedUnitError,
     decimalText,
     validCalculatedPrice,
   } = await import("../features/admin-pricing/cost-calculator-mapping.ts");
@@ -60,6 +61,13 @@ test("按成本计算只回填对话各段草稿，不直接保存", async () =>
   assert.equal(calculableSegment({ unit: "tokens", unit_size: 1000, credits_per_unit: null, enabled: true }), true);
   assert.equal(calculableSegment({ unit: "tokens", unit_size: 1000, credits_per_unit: "0", enabled: true }), true);
   assert.equal(calculableSegment({ unit: "spec", unit_size: 1, credits_per_unit: null, enabled: true, specs: [] }), false);
+
+  const tiered = { unit: "tokens", unit_size: 1000, credits_per_unit: "2", enabled: true,
+    context_tiers: [{ above_tokens: 272000, credits_per_unit: "4" }] };
+  assert.equal(calculatedUnitError(tiered, 1000), null);
+  assert.match(calculatedUnitError(tiered, 1_000_000), /请使用原计价用量（1,000 Token）/);
+  assert.equal(calculatedUnitError({ ...tiered, context_tiers: [] }, 1_000_000), null);
+  assert.equal(calculatedUnitError(undefined, 1_000_000), null);
 });
 
 test("对照口径：不可比较时换算成本与毛利不报零、不虚构", async (t) => {
@@ -118,6 +126,40 @@ test("对照维度标题：对话带维度，图片与其余能力不堆叠", as
 
 const price = (unit, credits, unit_size = 1) => ({ unit, credits_per_unit: credits, unit_size, enabled: true });
 const spec = (key, credits) => ({ key, label: "", unit_size: 1, credits_per_unit: credits });
+
+test("售价、成本普通保存保留分档；省略与显式移除区别处理", async () => {
+  const { describePrice, normalizePriceDraft, pricingPayload } = await import("../features/admin-pricing/pricing-draft.ts");
+  const { chatPriceWithInheritance, contextTierLabel } = await import("../features/models/unified-types.ts");
+  const tiers = [{ above_tokens: 272000, credits_per_unit: "16" }, { above_tokens: 0, credits_per_unit: "0.0000" }];
+  const input = { ...price("tokens", "5", 1_000_000), context_tiers: tiers };
+  const output = { ...price("tokens", "15", 1000), context_tiers: [] };
+  const model = { chat: { input_tokens: input, output_tokens: output, cached_input_tokens: price("tokens", "0", 1_000_000) } };
+  for (const side of ["sale", "cost"]) {
+    const draft = normalizePriceDraft(model);
+    const body = pricingPayload(draft, side).prices;
+    assert.deepEqual(body.chat.input_tokens.context_tiers, [...tiers].reverse());
+    assert.deepEqual(body.chat.output_tokens.context_tiers, []);
+    assert.ok(!Object.hasOwn(body.chat.cached_input_tokens, "context_tiers"));
+    assert.equal(body.chat.output_tokens.unit_size, 1000);
+    assert.deepEqual(model.chat.input_tokens.context_tiers, tiers);
+  }
+  const { price: inherited } = chatPriceWithInheritance(model.chat, "cache_creation_5m_input_tokens");
+  assert.equal(inherited, input);
+  assert.match(contextTierLabel(272000), /总输入 > 272,000 Token/);
+  assert.match(describePrice({ ...model.chat, cached_input_tokens: null }), /总输入 > 272,000 Token：16 \/ 每 1,000,000 Token/);
+
+  const cost = (context_tiers, credits_per_unit = "3") => pricingPayload({ chat: {
+    cache_creation_1h_input_tokens: { ...price("tokens", credits_per_unit, 1_000_000), context_tiers },
+  } }, "cost");
+  assert.match(cost([{ above_tokens: 10, credits_per_unit: "1" }], null).error, /先填写.*默认积分/);
+  assert.match(cost([{ above_tokens: Number.NaN, credits_per_unit: "1" }]).error, /分档门槛/);
+  assert.match(cost([{ above_tokens: 2147483648, credits_per_unit: "1" }]).error, /分档门槛/);
+  assert.match(cost([{ above_tokens: 7, credits_per_unit: "0" }, { above_tokens: 7, credits_per_unit: "1" }]).error,
+    /不重复/);
+  assert.match(cost([{ above_tokens: 7, credits_per_unit: "0.00001" }]).error, /分档积分无效/);
+  assert.match(cost(Array.from({ length: 33 }, (_, above_tokens) => ({ above_tokens, credits_per_unit: "0" }))).error,
+    /最多可配置 32/);
+});
 
 test("手工售价和成本的空白 Token 行默认每百万，历史金额和单位不变", async () => {
   const { editablePrice, normalizePriceDraft, priceUnitPatch, pricingPayload } = await import("../features/admin-pricing/pricing-draft.ts");
@@ -308,15 +350,20 @@ test("客户端原样透传详情与预览的售价成本对照", async (t) => {
   const catalog = "/site/admin/unified-models";
   const id = "fdaff759-2ce3-4143-b44b-d5edb040294e";
   const detail = `${catalog}/${id}`;
+  const quote = (unit_size, credits_per_unit) => ({ unit: "tokens", unit_size, credits_per_unit });
+  const tiers = [{ above_tokens: 272000, credits_per_unit: "3" }];
   const comparison = [{ capability: "chat", dimension: "input_tokens", spec_key: null, spec_label: null,
-    sale: { unit: "tokens", unit_size: 1000, credits_per_unit: "1.5" },
+    sale: { ...quote(1000, "1.5"), context_tiers: tiers },
     lines: [{ mapping_id: "m1", connection_id: "c1", connection_name: "供应商甲", name: "线路甲",
       status: "ready", reason: null,
       current_sale: { unit: "tokens", unit_size: 1000, credits_per_unit: "1.2" }, current_sale_source: "legacy_mapping_sale",
       cost: { unit: "tokens", unit_size: 10000, credits_per_unit: "5" }, cost_source: "catalog_cost",
       cost_multiplier: "1", cost_multiplier_source: "connection_default",
       comparison_status: "comparable", cost_for_sale_unit: "0.5", gross_margin_credits: "1",
-      cost_changes_on_apply: false, after_cost: null, after_gross_margin_credits: null }]}];
+       cost_changes_on_apply: true, after_cost: quote(10000, "5"), after_gross_margin_credits: "1",
+       context_tiers: [{ above_tokens: 272000, sale: quote(1000, "3"), current_sale: quote(1000, "1.2"),
+         cost: quote(10000, "5"), after_cost: quote(10000, "6"), comparison_status: "comparable",
+         cost_for_sale_unit: "0.5", gross_margin_credits: "2.5", after_gross_margin_credits: "2.4" }] }]}];
   const model = { id, name: "标准模型", capabilities: ["chat"], prices: {}, cost_prices: {},
     sales_multiplier: "1", version: 3, readiness: { status: "partial", line_count: 1, ready_line_count: 1,
       capabilities: [{ capability: "chat", status: "ready", reason: null, ready_line_count: 1 }] },
@@ -333,7 +380,8 @@ test("客户端原样透传详情与预览的售价成本对照", async (t) => {
   assert.equal(loaded.lines.length, 1);
 
   // 预览返回同一结构的试算，随预览一起透传。
-  const draft = { version: 3, prices: {}, sales_multiplier: "1" };
+  const draft = { version: 3, prices: { chat: { input_tokens: { ...price("tokens", "1.5", 1000), context_tiers: tiers },
+    output_tokens: price("tokens", "2.5", 1000) } }, sales_multiplier: "1" };
   const preview = { preview_token: "b".repeat(64), items: [], legacy_conflicts: [], requires_confirmation: false,
     pricing_comparison: comparison };
   queue.push(["POST", `${detail}/price-preview`, draft, 200, preview]);
@@ -354,7 +402,8 @@ test("客户端原样透传详情与预览的售价成本对照", async (t) => {
     (error) => error instanceof api.ApiError && error.status === 409);
 
   // 独立成本仅写版本和成本；不会提交模型能力、标识或参数。
-  const partialCost = { version: 4, cost_prices: { chat: { cache_creation_1h_input_tokens: price("tokens", "0", 1000) } } };
+  const partialCost = { version: 4, cost_prices: { chat: {
+    cache_creation_1h_input_tokens: { ...price("tokens", "0", 1000), context_tiers: [] } } } };
   queue.push(["PUT", detail, partialCost, 200, { ...applied, cost_prices: partialCost.cost_prices, version: 5 }]);
   assert.deepEqual((await api.updateModel(id, partialCost)).cost_prices, partialCost.cost_prices);
 

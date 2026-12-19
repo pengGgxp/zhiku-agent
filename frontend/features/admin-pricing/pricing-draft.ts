@@ -1,7 +1,7 @@
-import { MODEL_CAPABILITIES, type CatalogModel, type ChatPrices, type ModelPrice, type ModelPrices, type PriceUnit } from "../../lib/unified-models/types";
+import { MODEL_CAPABILITIES, type CatalogModel, type ChatPrices, type ContextPriceTier, type ModelPrice, type ModelPrices, type PriceUnit } from "../../lib/unified-models/types";
 import {
   capabilityLabels, chatPriceParent, chatPriceWithInheritance, chatSegments, defaultPriceUnit, defaultUnitSize,
-  unitLabel, type ImageCapability, type ModelCapability,
+  contextTierLabel, unitLabel, type ImageCapability, type ModelCapability,
 } from "../models/unified-types";
 
 export type ImagePriceMode = "images" | "spec";
@@ -62,7 +62,8 @@ function cleanImagePrice(price: ModelPrice): ModelPrice {
 }
 
 function normalizeBlankTokenRate<T extends ModelPrice | null | undefined>(price: T): T {
-  return price?.unit === "tokens" && !hasAmount(price) ? { ...price, unit_size: defaultUnitSize("tokens") } : price;
+  return price?.unit === "tokens" && !hasAmount(price) && !price.context_tiers?.length
+    ? { ...price, unit_size: defaultUnitSize("tokens") } : price;
 }
 
 /** 回读时仅将没有单价的 Token 行改用新默认；已保存的单价包含零，须保留原基数。 */
@@ -92,6 +93,26 @@ export function validCredits(value: string) {
 
 type PricePayload = { prices: ModelPrices; error?: never } | { prices?: never; error: string };
 
+export const maxContextTiers = 32;
+
+export function validContextThreshold(value: number) {
+  return Number.isInteger(value) && value >= 0 && value <= 2_147_483_647;
+}
+
+function validateTiers(tiers: ContextPriceTier[], label: string) {
+  if (tiers.length > maxContextTiers) return `${label}最多可配置 ${maxContextTiers} 个上下文分档。`;
+  const thresholds = new Set<number>();
+  for (const tier of tiers) {
+    if (!validContextThreshold(tier.above_tokens) || thresholds.has(tier.above_tokens)) {
+      return `${label}的分档门槛须为 0–2,147,483,647 范围内不重复的整数。`;
+    }
+    if (!validCredits(tier.credits_per_unit)) {
+      return `${label}的分档积分无效，免费请输入 0。`;
+    }
+    thresholds.add(tier.above_tokens);
+  }
+}
+
 /** 只提交已配置的价格；成本可单项覆盖，售价的对话输入/输出必须成对。 */
 export function pricingPayload(draft: ModelPrices, side: PricingSide): PricePayload {
   const { chat, ...others } = draft;
@@ -101,14 +122,23 @@ export function pricingPayload(draft: ModelPrices, side: PricingSide): PricePayl
     const price = chat?.[key];
     if (!price) continue;
     if (price.credits_per_unit === null || price.credits_per_unit.trim() === "") {
+      if (price.context_tiers?.length) return { error: `请先填写${label}的默认积分，或移除该项所有上下文分档。` };
       if (side === "cost" || chatPriceParent(key)) continue;
       return { error: `请填写${label}的基准积分，免费请输入 0。` };
     }
     if (!validUnitSize(price.unit_size) || !validCredits(price.credits_per_unit)) {
       return { error: `请检查${label}的单位数量和积分（最多四位小数）。` };
     }
+    if (price.context_tiers !== undefined) {
+      const error = validateTiers(price.context_tiers, label);
+      if (error) return { error };
+    }
     tokens[key] = { unit: "tokens", unit_size: price.unit_size,
-      credits_per_unit: price.credits_per_unit.trim(), enabled: price.enabled };
+      credits_per_unit: price.credits_per_unit.trim(), enabled: price.enabled,
+      ...(price.context_tiers === undefined ? {} : { context_tiers: price.context_tiers
+        .map((tier) => ({ above_tokens: tier.above_tokens, credits_per_unit: tier.credits_per_unit.trim() }))
+        .sort((left, right) => left.above_tokens - right.above_tokens) }),
+    };
   }
   if (Object.keys(tokens).length) {
     if (side === "sale" && (!tokens.input_tokens || !tokens.output_tokens)) {
@@ -160,7 +190,7 @@ export function describePrice(prices: unknown): string {
   if (!("unit" in prices)) {
     return chatSegments.map(({ key, label }) => {
       const { price, inheritedFrom } = chatPriceWithInheritance(prices as ChatPrices, key);
-      const rate = price ? `${price.credits_per_unit ?? "待配置"} / ${unitLabel(price.unit, price.unit_size)}` : "待配置";
+      const rate = price ? describeTokenPrice(price) : "待配置";
       const source = inheritedFrom && chatSegments.find((segment) => segment.key === inheritedFrom)?.label;
       return `${label} ${rate}${source ? `（继承${source}）` : ""}`;
     }).join("；");
@@ -170,4 +200,11 @@ export function describePrice(prices: unknown): string {
     return price.specs.map((spec) => `${spec.key} ${spec.credits_per_unit ?? "待配置"} / ${unitLabel("images", spec.unit_size)}`).join("；");
   }
   return `${price.credits_per_unit ?? "待配置"} / ${unitLabel(price.unit, price.unit_size)}`;
+}
+
+function describeTokenPrice(price: ModelPrice) {
+  const unit = unitLabel(price.unit, price.unit_size);
+  const base = `${price.credits_per_unit ?? "待配置"} / ${unit}`;
+  const tiers = price.context_tiers?.map((tier) => `${contextTierLabel(tier.above_tokens)}：${tier.credits_per_unit} / ${unit}`);
+  return tiers?.length ? `默认 ${base}，${tiers.join("，")}` : base;
 }

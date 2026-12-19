@@ -42,6 +42,14 @@ export function chatCalculatorPolicy(segment: ChatSegmentKey, price: ModelPrice 
   };
 }
 
+/** 计算器只算默认价，不允许更换已有分档所共享的计价单位量。 */
+export function calculatedUnitError(price: ModelPrice | undefined, unitSize: number) {
+  if (price?.context_tiers?.length && price.unit_size !== unitSize) {
+    return `该项已有上下文分档，未回填计算结果。请使用原计价用量（${price.unit_size.toLocaleString()} Token）重新计算。`;
+  }
+  return null;
+}
+
 /**
  * 把换算结果还原成十进制字符串，避免浮点指数写法污染草稿。
  *
