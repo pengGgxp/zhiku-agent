@@ -74,9 +74,10 @@ def test_each_request_selects_actual_model_and_pins_prices(accounts, monkeypatch
     assert "provider_id" not in detail  # No conversation-level selected model.
 
 
-def test_user_can_choose_a_model_allowed_by_site_policy(accounts, monkeypatch):
+def test_user_can_choose_published_models_regardless_of_account_preferences(accounts, monkeypatch):
     owner, db, identity = setup_site(accounts, monkeypatch)
     public, private = provider(owner, "public"), provider(owner, "legacy")
+    other = provider(owner, "other-public")
     db.get(SiteModelProvider, UUID(private["id"])).published = False
     db.commit()
     (_, member, anonymous), _ = accounts
@@ -86,15 +87,17 @@ def test_user_can_choose_a_model_allowed_by_site_policy(accounts, monkeypatch):
     assert public["model_id"] in data.text and private["model_id"] not in data.text
     assert all(key not in data.text for key in ("secret", "base_url", "cost", "api_key"))
     from app.model_catalog import shared_providers
-    binding, _ = shared_providers.request_binding(db, UUID(identity["user"]["id"]), UUID(private["id"]))
-    assert binding.site_provider_id == UUID(private["id"])
-    db.commit()
-    saved = owner.put(f"/site/admin/users/{registered['user']['id']}/model-policy",
-        json={"available_models": [public["id"]], "default_model": public["id"],
-              "billing_multiplier_percent": 100, "version": 0})
-    assert saved.status_code == 200
-    assert [row["id"] for row in member.get("/models/available").json()["models"]] == [public["model_id"]]
     from fastapi import HTTPException
+    with pytest.raises(HTTPException) as admin_rejected:
+        shared_providers.request_binding(db, UUID(identity["user"]["id"]), UUID(private["id"]))
+    assert admin_rejected.value.status_code == 403
+    saved = owner.put(f"/site/admin/users/{registered['user']['id']}/model-policy",
+        json={"default_model": public["model_id"],
+              "billing_multiplier_percent": 100, "version": 0})
+    assert saved.status_code == 200, saved.text
+    choices = member.get("/models/available").json()
+    assert {row["id"] for row in choices["models"]} == {public["model_id"], other["model_id"]}
+    assert choices["default_model_id"] == public["model_id"]
     with pytest.raises(HTTPException) as exc:
         shared_providers.request_binding(db, UUID(registered["user"]["id"]), UUID(private["id"]))
     assert exc.value.status_code == 403

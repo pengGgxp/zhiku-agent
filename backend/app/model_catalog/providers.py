@@ -41,7 +41,7 @@ def refresh_chat_credentials(db, config):
         return None
     model = db.get(SiteModelProvider, UUID(config.site_provider_id))
     connection = db.get(ModelConnection, UUID(config.connection_id))
-    if (not model or not model.enabled or not connection or not connection.enabled
+    if (not model or not model.enabled or not model.published or not connection or not connection.enabled
             or model.connection_id != connection.id or model.version != config.config_version
             or connection.base_url != config.base_url or connection.version <= config.connection_version):
         return None
@@ -54,16 +54,18 @@ def refresh_chat_credentials(db, config):
     return replace(config, api_key=key, connection_version=connection.version)
 
 
-def request_provider_config(db, account_id, site_provider_id, thinking_option_id=None, thinking_config_version=None):
+def request_provider_config(db, account_id, site_provider_id, thinking_option_id=None, thinking_config_version=None,
+                            *, platform=False):
     from app.model_catalog.shared_providers import request_binding
     from app.model_catalog.connections import lock_connection
-    from app.model_catalog.thinking import select_thinking
-    row, shared = request_binding(db, account_id, site_provider_id)
+    from app.model_catalog.thinking import resolve_thinking
+    from app.model_catalog.runtime_parameters import effective_chat_parameters
+    row, shared = request_binding(db, account_id, site_provider_id, platform=platform)
     connection = lock_connection(db, shared.connection_id)
-    thinking = select_thinking(shared.thinking_config, shared.thinking_version,
-                              thinking_option_id, thinking_config_version)
     from app.model_runtime.responses import validate_thinking
+    params = effective_chat_parameters(shared)
     try:
+        thinking = resolve_thinking(shared, parameters=params).select(thinking_option_id, thinking_config_version)
         validate_thinking(shared.chat_protocol, thinking)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
@@ -76,50 +78,57 @@ def request_provider_config(db, account_id, site_provider_id, thinking_option_id
     return ChatProviderConfig(base_url=connection.base_url, api_key=api_key, model=shared.model,
         timeout_seconds=connection.timeout_seconds, provider_id=str(row.id), provider_key=row.key,
         provider_name=shared.name, site_provider_id=str(shared.id), thinking=thinking,
-        context_capacity=shared.context_capacity, max_output_tokens=shared.max_output_tokens,
+        context_capacity=params.get("context_window"), max_input_tokens=params.get("max_input_tokens"),
+        max_output_tokens=params.get("max_output_tokens"), supports_attachments=params.get("supports_attachments"),
+        supports_temperature=params.get("supports_temperature"), supports_structured_output=params.get("supports_structured_output"),
         config_version=shared.version, connection_id=str(connection.id), connection_version=connection.version,
-        api_protocol=shared.chat_protocol, supports_images=shared.supports_images,
+        api_protocol=shared.chat_protocol, supports_images="image" in params["input_modalities"],
+        input_modalities=tuple(params["input_modalities"]),
         responses_websocket=shared.chat_protocol == "responses" and connection.platform == "openai"
          and connection.base_url.rstrip("/") in ("https://api.openai.com/v1", "https://api.openai.com/v1/responses"))
 
 
 def request_chat_config(db, account_id, model_id, thinking_option_id=None, thinking_config_version=None,
-                        *, bind=True):
+                        *, bind=True, required_input_modalities=(), require_attachments=False, require_tools=False):
     """以标准模型选择等价映射，只在提交请求时创建内部工作区计量引用。"""
     from dataclasses import replace
     from types import SimpleNamespace
 
-    from app.model_catalog.routing import resolve_candidates
-    from app.model_catalog.thinking import select_thinking
-    from app.model_runtime.responses import validate_thinking
+    from app.model_catalog.routing import accepts_input, resolve_candidates, select_compatible_thinking
+    from app.model_catalog.thinking import resolve_thinking
     from app.models import LLMProviderConfig, SiteModelProvider, User
 
     if bind:
         lock_model_admission(db)
         db.get(User, account_id, with_for_update=True)
     candidates = resolve_candidates(db, account_id=account_id, model_id=model_id, capability="chat")
+    advertised = candidates[0]
+    selected = advertised.thinking_policy.select(thinking_option_id, thinking_config_version)
+    required = frozenset(required_input_modalities)
     configs = []
     for quote in candidates:
+        if not accepts_input(quote.input_modalities, quote.supports_attachments, required, require_attachments):
+            continue
         mapping = db.get(SiteModelProvider, quote.mapping_id, populate_existing=True)
         if mapping is None or mapping.version != quote.mapping_version:
             raise HTTPException(409, "模型配置已更新，请重新提交")
         try:
-            thinking = select_thinking(mapping.thinking_config, mapping.thinking_version, thinking_option_id,
-                                       thinking_config_version if not configs else None)
-            validate_thinking(mapping.chat_protocol, thinking)
+            policy = resolve_thinking(mapping)
+            if policy != quote.thinking_policy:
+                raise HTTPException(409, "模型思考配置已更新，请重新提交")
         except (HTTPException, ValueError) as exc:
-            if configs:
+            if configs or quote is not advertised:
                 continue
             if isinstance(exc, HTTPException):
                 raise
             raise HTTPException(422, str(exc)) from None
+        thinking = select_compatible_thinking(quote, thinking_option_id, selected)
+        if thinking is None or (require_tools and not thinking.supports_tools):
+            continue
         config = replace(quote, thinking=thinking)
         if configs:
             first = configs[0]
-            if (config.thinking.kind, config.thinking.value, config.thinking.supports_tools,
-                config.supports_images, config.api_protocol, config.context_capacity, config.max_output_tokens) != (
-                first.thinking.kind, first.thinking.value, first.thinking.supports_tools,
-                first.supports_images, first.api_protocol, first.context_capacity, first.max_output_tokens):
+            if not equivalent_chat_route(first, config):
                 continue
         if bind:
             binding = db.scalar(select(LLMProviderConfig).where(LLMProviderConfig.account_id == account_id,
@@ -133,7 +142,36 @@ def request_chat_config(db, account_id, model_id, thinking_option_id=None, think
         else:
             binding = SimpleNamespace(id=None, key=None)
         configs.append(config.chat_config(binding))
+    if not configs:
+        if require_tools:
+            raise HTTPException(503, "当前模型没有能同时处理所需工具、附件和思考设置的同价线路，请更换模型")
+        raise HTTPException(503, "当前模型没有可处理这些附件和思考设置的同价线路，请更换模型或移除附件")
     return replace(configs[0], fallback_configs=tuple(configs[1:]))
+
+
+def equivalent_chat_route(primary, candidate):
+    """不改变协议、思考语义或能力；实际输入与输出是否可承载在发送前检查。"""
+    def semantics(config):
+        thinking = config.thinking
+        return (config.api_protocol, thinking.adapter, thinking.kind, thinking.value,
+                thinking.supports_tools, thinking.stream_only, thinking.always_thinking, thinking.source,
+                 config.supports_attachments is not False,
+                config.supports_temperature is not False, config.supports_structured_output is not False)
+
+    return semantics(primary) == semantics(candidate)
+
+
+def constrain_chat_fallback(primary, candidate):
+    """主备共享冻结预算，实际选线可因更小的物理窗口进一步收紧。"""
+    from dataclasses import replace
+
+    limits = {}
+    for key in ("context_capacity", "max_input_tokens", "max_output_tokens"):
+        values = [value for value in (getattr(primary, key), getattr(candidate, key)) if value is not None]
+        limits[key] = min(values) if values else None
+    modalities = tuple(value for value in primary.effective_input_modalities
+                       if value in candidate.effective_input_modalities)
+    return replace(candidate, input_modalities=modalities, **limits)
 
 
 def load_chat_key(db, config):
@@ -144,7 +182,8 @@ def load_chat_key(db, config):
 
     mapping = db.get(SiteModelProvider, UUID(config.site_provider_id), populate_existing=True)
     connection = db.get(ModelConnection, UUID(config.connection_id), populate_existing=True)
-    if (not mapping or not mapping.enabled or mapping.version != config.config_version
+    if (not mapping or not mapping.enabled or not mapping.published or mapping.version != config.config_version
+            or mapping.catalog_model.retired_at is not None
             or str(mapping.model_id) != config.catalog_model_id or mapping.connection_id != UUID(config.connection_id)
             or not connection or not connection.enabled or connection.base_url != config.base_url):
         raise LLMNotExecutedError("当前模型服务配置已变更，请稍后重试")

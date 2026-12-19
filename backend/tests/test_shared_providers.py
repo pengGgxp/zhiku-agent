@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import HTTPException
 from pydantic import SecretStr
 from sqlalchemy import select
 
@@ -9,7 +10,7 @@ from app.model_catalog import shared_providers as shared, providers as llm_provi
 from app.infra.config import Settings
 from app.model_runtime.client import OpenAICompatibleChatProvider
 from app.models import (
-    LLMProviderConfig, ModelBillingSettings, ModelConnection,
+    CatalogModel, LLMProviderConfig, ModelBillingSettings, ModelConnection,
     SiteModelProvider, UsagePolicy, User,
 )
 from test_auth import accounts, register
@@ -26,8 +27,6 @@ def setup_site(accounts, monkeypatch):
     db.get(User, UUID(session["user"]["id"])).is_site_admin = True
     db.add(ModelBillingSettings(id=1, shared_pricing_enabled=True, enabled=False, template={}, version=0))
     db.commit()
-    monkeypatch.setattr(shared, "_encrypt_api_key", lambda value: f"enc:{value}")
-    monkeypatch.setattr(shared, "_decrypt_api_key", lambda value: value.removeprefix("enc:"))
     from app.model_catalog import connections as model_connections
     monkeypatch.setattr(model_connections, "_encrypt_api_key", lambda value: f"enc:{value}")
     monkeypatch.setattr(model_connections, "_decrypt_api_key", lambda value: value.removeprefix("enc:"))
@@ -36,10 +35,12 @@ def setup_site(accounts, monkeypatch):
 
 
 def provider(client, key="one", rate=4):
+    from app.main import app, get_db
+    model_id = standard_model(app.dependency_overrides[get_db](), key)
     connection = client.post("/site/admin/model-connections", json={"name": key,
         "api_protocol": "chat_completions", "base_url": "https://provider.example/v1", "api_key": "secret"}).json()
     result = client.post("/site/admin/llm-providers", json={"name": key,
-        "model": "model-one", "connection_id": connection["id"], "connection_version": connection["version"]})
+        "model": "model-one", "connection_id": connection["id"], "connection_version": connection["version"], "model_id": model_id})
     assert result.status_code == 201, result.text
     row = result.json()
     result = client.put(f"/site/admin/model-pricing/models/{row['model_id']}", json={"version": 1, "policies": prices(rate)})
@@ -49,6 +50,13 @@ def provider(client, key="one", rate=4):
         "version": row["version"]})
     assert result.status_code == 200, result.text
     return result.json()
+
+
+def standard_model(db, name="Standard chat"):
+    row = CatalogModel(name=name, capabilities=["chat"], prices={})
+    db.add(row)
+    db.commit()
+    return str(row.id)
 
 
 def choose(client, identifier):
@@ -123,7 +131,9 @@ def test_permissions_universal_visibility_versions_and_secrets(accounts, monkeyp
         json={"version": private["version"]}).status_code == 200
     other_id = UUID(other.get("/auth/me").json()["user"]["id"])
     other_workspace = other_id
-    shared.request_binding(db, other_workspace, UUID(private["id"]))
+    with pytest.raises(HTTPException) as denial:
+        shared.request_binding(db, other_workspace, UUID(private["id"]))
+    assert denial.value.status_code == 403
     db.rollback()
     assert owner.put("/auth/members", json={"email": "viewer@example.com", "role": "viewer"}).status_code == 404
     assert other.post("/auth/workspace", json={"workspace_id": session["user"]["id"]}).status_code == 404
@@ -174,7 +184,12 @@ def test_migration_idempotent_preserves_ids_and_partial_prices(accounts, monkeyp
     db.add(User(name="Environment account", email="environment@example.com"))
     db.commit()
     settings = Settings(llm_base_url="https://env.example/v1", llm_api_key=SecretStr("env-secret"), llm_model="env-model")
-    assert shared.migrate_connections(db, settings) == 2
+    with pytest.raises(ValueError, match="请先添加标准模型"):
+        shared.migrate_connections(db, settings)
+    assert not db.scalars(select(CatalogModel)).all()
+    assert not db.scalars(select(SiteModelProvider)).all()
+    assert not db.scalars(select(ModelConnection)).all()
+    db.get(ModelBillingSettings, 1).connections_migrated = True
     db.commit()
     assert shared.migrate_connections(db, settings) == 0
     db.commit()
@@ -183,11 +198,9 @@ def test_migration_idempotent_preserves_ids_and_partial_prices(accounts, monkeyp
     db.commit()
     assert shared.migrate_connections(db, settings) == 0
     assert not db.scalar(select(LLMProviderConfig.id).where(LLMProviderConfig.account_id == later.id))
-    assert db.get(LLMProviderConfig, old_id).site_provider_id
-    assert not db.get(LLMProviderConfig, old_id).encrypted_api_key
-    assert db.get(SiteModelProvider, old.site_provider_id).published is False
+    assert db.get(LLMProviderConfig, old_id).site_provider_id is None
+    assert db.get(LLMProviderConfig, old_id).encrypted_api_key == "enc:key"
     assert policy.credits_per_unit == 19 and policy.version == 6
-    assert "llm_cached_input_tokens" not in db.get(SiteModelProvider, old.site_provider_id).catalog_model.prices
     assert not OpenAICompatibleChatProvider(settings=settings).configured
 
 
@@ -196,7 +209,8 @@ def test_incomplete_enable_and_disabled_resolution(accounts, monkeypatch):
     c = owner.post("/site/admin/model-connections", json={"name": "Bad", "api_protocol": "chat_completions", "base_url": "https://a.example/v1",
         "api_key": "key"}).json()
     result = owner.post("/site/admin/llm-providers", json={"name": "Bad",
-        "connection_id": c["id"], "connection_version": c["version"], "model": "m", "enabled": True})
+        "connection_id": c["id"], "connection_version": c["version"], "model": "m", "enabled": True,
+        "model_id": standard_model(db, "Unpriced")})
     assert result.status_code == 422
     db.rollback()
     p = provider(owner)

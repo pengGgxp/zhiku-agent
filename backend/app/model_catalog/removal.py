@@ -38,8 +38,6 @@ class RemovalImpact:
         for policy in self.policies:
             if policy.default_model == identifier:
                 counts["account_default"] += 1
-            if identifier in (policy.available_models or []):
-                counts["account_allowlist"] += 1
         if self.bindings:
             counts["workspace_binding"] = len(self.bindings)
         if self.mapping.legacy_prices:
@@ -56,7 +54,7 @@ class RemovalImpact:
             "site": self.settings.version if self.settings.default_provider_id == self.mapping.id else None,
             "image": [[self.image.id, self.image.version, operation, getattr(self.image, f"{operation}_model_id")]
                       for operation in self.image_operations],
-            "policies": [[p.user_id, p.version, p.default_model, p.available_models, p.billing_multiplier_percent]
+            "policies": [[p.user_id, p.version, p.default_model, p.billing_multiplier_percent]
                          for p in self.policies],
             "bindings": [[b.id, b.account_id, b.updated_at, b.source_price_version] for b in self.bindings],
         }
@@ -81,7 +79,6 @@ class RemovalImpact:
         for policy in self.policies:
             if policy.default_model == identifier:
                 policy.default_model = None
-            policy.available_models = [item for item in (policy.available_models or []) if item != identifier]
             policy.version += 1
         for binding in self.bindings:
             binding.active = binding.enabled = False
@@ -91,9 +88,8 @@ def load_removal_impact(db, settings, mapping):
     """在站点准入锁和映射锁之后，按固定顺序读取需解除的配置。"""
     identifier = str(mapping.id)
     image = db.get(ImageModelSettings, 1, with_for_update=True, populate_existing=True)
-    policies = [policy for policy in db.scalars(select(UserModelPolicy).order_by(UserModelPolicy.user_id)
-                                                .execution_options(populate_existing=True))
-                if policy.default_model == identifier or identifier in (policy.available_models or [])]
+    policies = db.scalars(select(UserModelPolicy).where(UserModelPolicy.default_model == identifier)
+                         .order_by(UserModelPolicy.user_id).execution_options(populate_existing=True)).all()
     bindings = db.scalars(select(LLMProviderConfig).where(
         LLMProviderConfig.site_provider_id == mapping.id, LLMProviderConfig.active.is_(True),
         LLMProviderConfig.enabled.is_(True)).order_by(LLMProviderConfig.id).with_for_update()

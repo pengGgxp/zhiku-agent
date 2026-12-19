@@ -27,6 +27,7 @@ CONSUMPTION_KINDS = ("usage_settlement", "storage_package_purchase")
 SAFE_CAPABILITIES = (*MODEL_CAPABILITIES, "model_tokens", "web_search", "web_fetch", "ocr_pages",
                      "embedding_tokens", "cloud_computer", "storage_package")
 UNITS = {"tokens", "requests", "free", "images", "spec", "calls", "pages", "seconds"}
+CACHE_STATUSES = ("missing", "reported", "invalid")
 BATCH_SIZE = 200
 
 
@@ -247,6 +248,7 @@ def read_usage_events(db, *, model_id=None, start=None, end=None, limit=50, offs
     for event in events:
         status, source, ledger_id = settlements[event.id]
         frozen = obj(event.policy_snapshot)
+        metadata = obj(event.metadata_json)
         cost = event_cost(event)
         mapping_id = line_id(event)
         line_status = ("unknown" if mapping_id not in archived_at else
@@ -262,6 +264,10 @@ def read_usage_events(db, *, model_id=None, start=None, end=None, limit=50, offs
             "line_status": line_status,
             "line_archived_at": utc(archived_at[mapping_id]).isoformat() if line_status == "archived" else None,
             "settlement_status": status, "settlement_source": source, "ledger_entry_id": str_id(ledger_id),
+            **{key: metadata[key] for key in ("cache_status", "cache_creation_status")
+               if metadata.get(key) in CACHE_STATUSES},
+            **{key: frozen[key] for key in ("context_input_tokens", "sale_context_above_tokens", "cost_context_above_tokens")
+               if key in frozen and (frozen[key] is None or type(frozen[key]) is int and frozen[key] >= 0)},
             "created_at": utc(event.created_at).isoformat(),
         })
     return {"items": items, "total": total, "limit": limit, "offset": offset}

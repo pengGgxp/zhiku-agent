@@ -17,7 +17,7 @@ import { useUrlFilters } from "./operations-filter-hook";
 import { fetchUsageEvents } from "./operations-api";
 import type { RangeQuery, UsageEventPage, UsageEventRow } from "./operations-types";
 import { AdminLoad, Pagination } from "../../app/admin/admin-ui";
-import { capabilityLabels, type ModelCapability } from "../models/unified-types";
+import { usageCapabilityLabel } from "../models/unified-types";
 import "./operations.css";
 
 const pageSize = 20;
@@ -123,7 +123,6 @@ function UsageEventFilters({ filters }: { filters: ReturnType<typeof useUrlFilte
 
 /** 单笔用量：收入、成本、毛利并排展示，缺成本或未知状态如实标注。 */
 function UsageRow({ usage }: { usage: UsageEventRow }) {
-  const capability = usage.capability as ModelCapability;
   const hasCost = usage.cost_credits !== null;
   const hasMargin = usage.gross_margin_credits !== null;
   return <div className="unified-catalog-row" role="row">
@@ -132,7 +131,7 @@ function UsageRow({ usage }: { usage: UsageEventRow }) {
       {usage.request_id && <small>请求 {usage.request_id.slice(0, 8)}…</small>}
     </div>
     <div className="unified-chips" role="cell">
-      <span className="unified-chip">{capabilityLabels[capability] ?? usage.capability}</span>
+      <span className="unified-chip">{usageCapabilityLabel(usage.capability)}</span>
     </div>
     <div role="cell" className="unified-multiplier">
       <span className="unified-cell-label">用量</span>

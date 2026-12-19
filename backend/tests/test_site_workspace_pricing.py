@@ -45,8 +45,6 @@ def test_user_detail_owns_balance_and_model_policy(accounts):
     response = admin.put(
         f"/site/admin/users/{target_id}/model-policy",
         json={
-            "available_models": [],
-            "default_model": None,
             "billing_multiplier_percent": 125,
             "version": 0,
         },
@@ -59,8 +57,6 @@ def test_user_detail_owns_balance_and_model_policy(accounts):
     assert member.put(
         f"/site/admin/users/{target_id}/model-policy",
         json={
-            "available_models": [],
-            "default_model": None,
             "billing_multiplier_percent": 150,
             "version": 1,
         },
@@ -94,8 +90,7 @@ def test_user_policy_rejects_disabled_site_models(accounts):
     response = admin.put(
         f"/site/admin/users/{target['user']['id']}/model-policy",
         json={
-            "available_models": [str(provider.id)],
-            "default_model": str(provider.id),
+            "default_model": str(provider.model_id),
             "billing_multiplier_percent": 100,
             "version": 0,
         },

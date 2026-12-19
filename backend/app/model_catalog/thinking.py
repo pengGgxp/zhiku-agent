@@ -1,5 +1,6 @@
 """Validated model capabilities and immutable request-scoped thinking settings."""
 from dataclasses import dataclass
+from hashlib import sha256
 import json
 from typing import Literal
 
@@ -12,6 +13,15 @@ EFFORTS = {
     "bailian": ("low", "medium", "high"),
     "gemini": ("minimal", "low", "medium", "high"),
 }
+
+# 官方 Astra 文档和推理指南列出可用等级，但没有承诺此型号的默认等级。
+# https://developers.openai.com/api/docs/models/gpt-6.3-astra
+# https://developers.openai.com/api/docs/guides/reasoning
+ASTRA_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+VERIFIED_EFFORTS = {("openai/gpt-6.3-astra", protocol): ASTRA_EFFORTS
+                    for protocol in ("chat_completions", "responses")}
+EFFORT_LABELS = dict(zip(ASTRA_EFFORTS, ("低", "中", "高", "超高", "最高")))
+_SAVED_THINKING = object()
 
 
 class ThinkingOption(BaseModel):
@@ -59,7 +69,7 @@ class ThinkingConfig(BaseModel):
         values = [option.value for option in self.options]
         if not ids or len(ids) != len(set(ids)) or len(values) != len(set(values)):
             raise ValueError("选项标识和实际参数不可重复")
-        if self.default_option_id not in ids:
+        if self.default_option_id is not None and self.default_option_id not in ids:
             raise ValueError("默认选项必须来自已配置选项")
         if self.kind == "toggle" and set(values) != {"enabled", "disabled"}:
             raise ValueError("开关必须包含 enabled 和 disabled")
@@ -86,9 +96,10 @@ class ThinkingSelection:
     supports_tools: bool = True
     stream_only: bool = False
     always_thinking: bool = False
+    source: str | None = None
 
     def parameters(self):
-        if self.adapter == "none":
+        if self.adapter == "none" or (self.kind in ("toggle", "effort", "budget") and self.value is None):
             return {}
         if self.adapter == "anthropic":
             return {"thinking": {"type": "disabled"}} if self.value == "disabled" else {
@@ -125,21 +136,22 @@ class ThinkingSelection:
         return self.adapter in ("deepseek", "bailian", "anthropic", "gemini") and self.kind != "unsupported"
 
     def snapshot(self):
-        if self.kind in ("unconfigured", "unsupported"):
+        if self.kind in ("unconfigured", "unsupported") and self.source != "provider_default":
             return None
         return {"option_id": self.option_id, "label": self.label or "固定思考",
-                "config_version": self.version, "kind": self.kind}
+                 "config_version": self.version, "kind": self.kind}
 
 
 def public_capability(raw, version):
     config = ThinkingConfig.model_validate(raw or {})
     return {"kind": config.kind, "version": version, "default_option_id": config.default_option_id,
+             "source": "unconfigured" if config.kind == "unconfigured" else "manual",
             "options": [{"id": item.id, "label": item.label,
                          "detail": f"{item.value} Token" if config.kind == "budget" else str(item.value)}
                         for item in config.options]}
 
 
-def select_thinking(raw, version, option_id=None, expected_version=None):
+def select_thinking(raw, version, option_id=None, expected_version=None, *, source=None):
     config = ThinkingConfig.model_validate(raw or {})
     if expected_version is not None and expected_version != version:
         raise HTTPException(409, "模型思考配置已更新，请重新加载模型并确认思考设置")
@@ -151,9 +163,74 @@ def select_thinking(raw, version, option_id=None, expected_version=None):
         raise HTTPException(422, "当前模型不支持所选思考设置")
     return ThinkingSelection(
         adapter=config.adapter, kind=config.kind, option_id=chosen,
-        label=option.label if option else None, value=option.value if option else None,
+        label=option.label if option else "跟随供应商" if config.kind in ("toggle", "effort", "budget")
+            or source == "provider_default" else None, value=option.value if option else None,
         version=version, supports_tools=config.supports_tools, stream_only=config.stream_only,
-        always_thinking=config.always_thinking)
+        always_thinking=config.always_thinking, source=source)
+
+
+@dataclass(frozen=True)
+class ThinkingPolicy:
+    config: ThinkingConfig
+    source: str
+    version: int
+
+    def public(self):
+        return {**public_capability(self.config, self.version), "source": self.source}
+
+    def select(self, option_id=None, expected_version=None):
+        return select_thinking(self.config, self.version, option_id, expected_version, source=self.source)
+
+
+def same_thinking_parameters(first, second):
+    """初始选线不能改变用户所选思考语义；工具能力由该条线路单独检查。"""
+    return ((first.adapter, first.kind, first.value, first.always_thinking, first.stream_only)
+            == (second.adapter, second.kind, second.value, second.always_thinking, second.stream_only))
+
+
+def resolve_thinking(mapping, *, parameters=None, raw=_SAVED_THINKING, validate_override=False):
+    """解析实际策略；读取不会改写已保存的手动设置。"""
+    from app.model_catalog.runtime_parameters import effective_parameters
+
+    params = effective_parameters(mapping) if parameters is None else parameters
+    saved = mapping.thinking_config if raw is _SAVED_THINKING else raw
+    config = ThinkingConfig.model_validate(saved or {})
+    original = config
+    model = mapping.catalog_model
+    verified = VERIFIED_EFFORTS.get((model.canonical_model_id, mapping.chat_protocol))
+    if params.get("supports_reasoning") is False:
+        if validate_override and config.adapter != "none":
+            raise ValueError("标准模型或线路不支持思考；请移除思考适配器")
+        source = "restricted"
+        config = ThinkingConfig(kind="unsupported", supports_tools=config.supports_tools)
+    elif config.kind == "unconfigured":
+        if verified:
+            source = "inherited"
+            config = ThinkingConfig(kind="effort", adapter="openai", supports_tools=config.supports_tools,
+                options=[ThinkingOption(id=value, label=EFFORT_LABELS[value], value=value) for value in verified])
+        else:
+            # 公开结构化能力标记只表明推理支持，不给出协议档位或默认值。
+            source = "provider_default" if params.get("supports_reasoning") is True else "unconfigured"
+    else:
+        source = "manual"
+        if verified and config.adapter == "openai" and config.kind == "effort":
+            allowed = [option for option in config.options if option.value in verified]
+            if len(allowed) != len(config.options):
+                if validate_override:
+                    raise ValueError("包含此标准模型不支持的思考等级")
+                default = config.default_option_id if any(option.id == config.default_option_id for option in allowed) else None
+                config = (config.model_copy(update={"options": allowed, "default_option_id": default}) if allowed
+                          else ThinkingConfig(kind="unconfigured", supports_tools=config.supports_tools))
+                if not allowed:
+                    source = "provider_default"
+    config = config.model_copy(update={"supports_tools": config.supports_tools and params.get("supports_tools") is not False})
+    version = mapping.thinking_version or 0
+    if source not in ("manual", "unconfigured") or config != original:
+        # 回执存储为 PostgreSQL INTEGER；高位保留给派生版本，价格等无关修改不使档位失效。
+        payload = json.dumps([str(mapping.id), version, mapping.chat_protocol, source,
+                              config.model_dump(mode="json")], ensure_ascii=True, sort_keys=True).encode()
+        version = (1 << 30) | (int.from_bytes(sha256(payload).digest()[:4], "big") & ((1 << 30) - 1))
+    return ThinkingPolicy(config, source, version)
 
 
 def encrypt_continuation(config, messages):
@@ -173,7 +250,7 @@ def encrypt_continuation(config, messages):
 def history_message(row, config, skill_versions=None):
     if row.role == "user" and getattr(row, "attachments", None):
         from app.conversations.attachments import user_content
-        return [{"role": "user", "content": user_content(row.content, row.attachments)}]
+        return [{"role": "user", "content": user_content(row.content, row.attachments, getattr(row, "attachment_manifest", None))}]
     if row.role == "assistant" and row.encrypted_continuation and config.continuation_required:
         from app.integrations.mcp_client import decrypt_headers, MCPError
         from app.model_runtime.client import LLMConfigurationError

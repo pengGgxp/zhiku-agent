@@ -8,6 +8,7 @@ from sqlalchemy import select
 from app.billing import model_usage as model_billing
 from app.search import web as web_search
 from app.billing.amounts import amount, exact_charge
+from app.billing.chat_usage import priced_parts
 from app.billing.credits import CreditError
 from app.models import ModelCallUsage, ModelUsageRequest, SearchToolCall, SiteSearchSettings
 from app.identity.site_auth import protect, reveal
@@ -18,10 +19,8 @@ def accrued(db, request):
     total = Fraction()
     factor = multiplier(request.billing_context)
     for call in db.scalars(select(ModelCallUsage).where(ModelCallUsage.request_id == request.request_id)):
-        for capability, field in zip(model_billing.CAPABILITIES, model_billing.USAGE_FIELDS):
-            units = call.usage.get(field)
-            if type(units) is int and units >= 0:
-                total += exact_charge(units, call.prices[capability]) * factor
+        for _, units, price in priced_parts(call.usage, call.prices):
+            total += exact_charge(units, price) * factor
     for call in db.scalars(select(SearchToolCall).where(SearchToolCall.request_id == request.request_id)):
         if call.units or call.status == "started":
             total += exact_charge(call.units or 1, call.price) * factor

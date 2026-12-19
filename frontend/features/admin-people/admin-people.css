@@ -81,11 +81,6 @@
   align-items: center;
   gap: 8px;
 }
-.admin-user-detail-section h2 .admin-user-section-note {
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 400;
-}
 
 /* 账号操作区：危险操作用语义危险色并保持明确动词。 */
 .admin-user-actions .danger-button,
@@ -154,7 +149,7 @@
   overflow-wrap: anywhere;
 }
 
-/* 模型策略编辑器：授权线路 / 标准模型 / 空白名单三个分区。 */
+/* 默认模型与计费设置。 */
 .admin-policy-editor {
   display: grid;
   gap: 28px;
@@ -181,75 +176,6 @@
   font-size: var(--form-label-size);
   margin: 0;
   line-height: 1.6;
-}
-.admin-policy-count {
-  color: var(--muted);
-  font-size: var(--form-label-size);
-}
-
-/* 复选候选：授权线路与标准模型共用。 */
-.admin-model-candidates {
-  display: grid;
-  gap: 8px;
-}
-.admin-model-candidate {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  min-height: var(--form-control-height);
-  padding: 8px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--form-radius);
-  background: var(--surface);
-  color: var(--ink);
-  cursor: pointer;
-  font-size: var(--form-font-size);
-  overflow-wrap: anywhere;
-}
-.admin-model-candidate:hover {
-  background: var(--surface-muted);
-}
-.admin-model-candidate input {
-  flex-shrink: 0;
-  width: 16px;
-  height: 16px;
-  margin-top: 3px;
-  accent-color: var(--brand);
-}
-.admin-model-candidate:focus-within {
-  border-color: var(--brand-border);
-  box-shadow: 0 0 0 3px var(--focus-ring-soft);
-}
-.admin-model-candidate small {
-  display: block;
-  margin-top: 2px;
-  color: var(--muted);
-  font-size: var(--form-label-size);
-}
-@media (max-width: 760px) {
-  .admin-model-candidate {
-    min-height: var(--form-touch-height);
-  }
-}
-
-/* 空白名单：与普通授权区分的明确表达。 */
-.admin-whitelist-state {
-  display: grid;
-  gap: 12px;
-  padding: 20px;
-  border: 1px solid var(--line);
-  border-radius: var(--form-radius);
-  background: var(--surface-muted);
-}
-.admin-whitelist-state p {
-  margin: 0;
-  color: var(--muted);
-  line-height: 1.6;
-}
-.admin-whitelist-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
 }
 
 /* 策略保存条：未保存状态明确，不伪装成已保存。 */

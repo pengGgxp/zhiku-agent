@@ -46,6 +46,8 @@ class ContextManager:
 
     def start(self, system, query=None):
         _, pending = groups(self.items)
+        if self.requires_tools() and not self.config.thinking.supports_tools:
+            raise ContextWindowError("context_tools_required", "当前对话包含工具记录，请选择支持工具的模型或新建对话")
         if pending:
             self.recover_tools(pending)
         self.archive_large_results()
@@ -55,6 +57,11 @@ class ContextManager:
             self.record([{"role": "user", "content": query}], "user", "input",
                         message_id=self.current_message_id, sequence=self.current_sequence)
         return self.messages
+
+    def requires_tools(self):
+        # 历史预览故意省略未完成的调用，但开始回答时仍要恢复它们。
+        return any(item.get("pair_ids") or item["message"].get("tool_calls")
+                   or item["message"].get("role") == "tool" for item in self.items)
 
     def record(self, messages, source, key, *, message_id=None, sequence=None, plan=None, session=None):
         items = [make_item(uuid5(self.request_id, f"{key}:{index}"), message,
@@ -75,7 +82,7 @@ class ContextManager:
 
     def steer(self, message_id):
         from fastapi import HTTPException
-        from ..conversations.attachments import attachment_read, select_attachments, user_content
+        from ..conversations.attachments import attachment_manifest, attachment_read, select_attachments, user_content, validate_messages
         from ..conversations.jobs import finish_steering, lock_steering
         from ..conversations.messages import live_conversation, resolve_input_mentions
 
@@ -95,7 +102,10 @@ class ContextManager:
                 if any(mentions.values()) and not self.config.thinking.supports_tools:
                     raise HTTPException(422, "当前模型无法使用资料引用")
                 attachments = select_attachments(db, checked, [UUID(value)
-                    for value in submission.get("attachment_ids", [])], self.config)
+                    for value in submission.get("attachment_ids", [])])
+                manifest = attachment_manifest(attachments, self.config, submission.get("attachment_modes"))
+                validate_messages([*self.messages, {"content": user_content(text, attachments, manifest)}],
+                                  self.config, db, checked)
             except HTTPException as exc:
                 error = (exc.detail if exc.status_code in (409, 413, 422)
                          else "补充消息的附件或资料已不可用，请重新选择")
@@ -108,14 +118,17 @@ class ContextManager:
                 content += ("\n\n本条消息引用的资料（文档和知识库供 search_knowledge_base 定位，"
                             "资源文件仅提供定位信息）：\n" + json.dumps(mentions, ensure_ascii=False))
             block = {"id": message_id, "type": "user", "text": text, **mentions,
-                "attachments": [attachment_read(attachment) for attachment in attachments]}
+                "attachments": [attachment_read(attachment, manifest[str(attachment.id)]) for attachment in attachments]}
             finish_steering(row, payload, entry, block=block)
-            self.record([{"role": "user", "content": user_content(content, attachments)}],
+            self.record([{"role": "user", "content": user_content(content, attachments, manifest)}],
                 "user", f"steer:{message_id}", message_id=message_id, session=db)
             return "steered", block
 
     def output_budget(self, calls=1):
-        return max(300, min(4000, (input_budget(self.config) or 24000) // 4 // max(1, calls)))
+        budget = input_budget(self.config)
+        if budget is None:
+            budget = 24000
+        return max(1, min(4000, budget // 4 // max(1, calls)))
 
     def result_projections(self, db=None):
         complete, pending = groups(self.items)
@@ -483,7 +496,7 @@ class ContextManager:
             # System/tool schemas cannot be compacted. Shrink history while
             # leaving a bounded handoff allowance above that fixed floor.
             budget = min(budget, before - 1, max(math.floor(before * .65), fixed + 1024))
-        trigger = min(budget, math.floor(self.config.context_capacity * 0.9))
+        trigger = min(budget, self.config.context_capacity * 9 // 10) if self.config.context_capacity else budget
         if not self.manual and not force and before < trigger:
             return messages
         if not force and self.attempted_revision == self.revision:
@@ -537,6 +550,10 @@ class ContextManager:
                     check_active()
                     result = metered_invoke()
             check_active()
+            effective_budget = input_budget(self.config)
+            if effective_budget is not None:
+                budget = min(budget, effective_budget)
+                trigger = min(trigger, budget)
             replacement = self._candidate(result.content, messages[:1], tools, budget)
             compacted = messages[:1] + project(replacement, self.config)
             after = estimate_request(self.config, compacted, tools)

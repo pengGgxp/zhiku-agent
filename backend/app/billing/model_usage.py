@@ -9,11 +9,11 @@ from app.billing.credits import CreditError, _entry, authorization_hold, ensure_
 from app.model_runtime.client import measured_usage
 from app.models import ModelBillingSettings, ModelCallUsage, ModelUsageRequest, SearchToolCall, UsageEvent
 from app.billing.workspace import context_for_workspace, resolve_prices, multiplier, allocate, finish_operation, chat_admission_prices
-from app.billing.catalog_prices import margin_fields
+from app.billing.catalog_prices import LEGACY_CHAT, margin_fields
+from app.billing.chat_usage import priced_parts
 from app.billing.amounts import exact_charge
 
-CAPABILITIES = ("llm_input_tokens", "llm_cached_input_tokens", "llm_output_tokens")
-USAGE_FIELDS = ("input_tokens", "cached_input_tokens", "completion_tokens")
+CAPABILITIES = LEGACY_CHAT
 
 
 def enabled(db):
@@ -22,7 +22,8 @@ def enabled(db):
 
 
 def price_snapshot(db, account_id, provider_id=None, *, context=None):
-    return resolve_prices(db, account_id, CAPABILITIES, provider_id, context=context)
+    keys = tuple((context or {}).get("model_prices", {})) or CAPABILITIES
+    return resolve_prices(db, account_id, keys, provider_id, context=context)
 
 
 def pending_credits(db, account_id):
@@ -52,12 +53,14 @@ def settle_pending(db, account_id, hold=0):
 
 
 def start_request(db, account_id, actor_user_id, request_id, provider_id, hold, *, search_config=None, tool_only=False,
-                  model_id=None):
+                  model_id=None, internal_model_diagnostic=False):
     account = ensure_account(db, account_id)
     existing = db.get(ModelUsageRequest, request_id, populate_existing=True)
     if existing:
         raise HTTPException(409, "模型请求已存在，请勿重复提交")
     context = context_for_workspace(db, account_id)
+    if internal_model_diagnostic:
+        context["internal_model_diagnostic"] = True
     prices = {} if tool_only else (
         chat_admission_prices(db, account_id, provider_id, context, model_id=model_id)
         if model_id is not None or context["source_mode"] == "shared"
@@ -127,15 +130,9 @@ def finalize_request(db, request_id, outcome):
     for call in calls:
         if call.status == "started":
             call.status = "interrupted"
-        for order, (capability, field) in enumerate(zip(CAPABILITIES, USAGE_FIELDS)):
-            units = call.usage.get(field)
-            if field == "cached_input_tokens" and units is None and call.usage.get("input_tokens") is not None:
-                units = 0
-            if type(units) is not int or units < 0:
-                continue
-            price = call.prices[capability]
+        for capability, units, price in priced_parts(call.usage, call.prices):
             exact = exact_charge(units, price) * multiplier(row.billing_context)
-            parts.append((call, capability, units, exact, order))
+            parts.append((call, capability, units, price, exact))
     tool_calls = db.scalars(select(SearchToolCall).where(SearchToolCall.request_id == request_id)
         .order_by(SearchToolCall.created_at, SearchToolCall.id)).all()
     tool_parts = []
@@ -144,9 +141,8 @@ def finalize_request(db, request_id, outcome):
             tool.status = "interrupted"
         if tool.units:
             tool_parts.append((tool, exact_charge(tool.units, tool.price) * multiplier(row.billing_context)))
-    total, allocations = allocate([item[3] for item in parts] + [item[1] for item in tool_parts])
-    for (call, capability, units, exact, _), credits in zip(parts, allocations[:len(parts)]):
-        price = call.prices[capability]
+    total, allocations = allocate([item[-1] for item in parts] + [item[1] for item in tool_parts])
+    for (call, capability, units, price, exact), credits in zip(parts, allocations[:len(parts)]):
         db.add(UsageEvent(account_id=row.account_id, actor_user_id=row.actor_user_id,
             request_id=request_id, provider_id=call.provider_id, provider_key=call.provider_key,
             capability=capability, units=units, credits=credits, policy_version=price["version"],
@@ -157,7 +153,8 @@ def finalize_request(db, request_id, outcome):
                     ("source_mode", "legacy"), ("multiplier_percent", 100), ("multiplier_version", 0))}},
             idempotency_key=f"usage:{request_id}:model:{call.round}:{capability}",
             metadata_json={"call_id": str(call.id), "round": call.round,
-                "source": call.usage.get("source"), "cache_status": call.usage.get("cache_status"),
+                 "source": call.usage.get("source"), "cache_status": call.usage.get("cache_status"),
+                 "cache_creation_status": call.usage.get("cache_creation_status"),
                 "exact_numerator": str(exact.numerator), "exact_denominator": str(exact.denominator)}))
     for (tool, exact), credits in zip(tool_parts, allocations[len(parts):]):
         db.add(UsageEvent(account_id=row.account_id, actor_user_id=row.actor_user_id,

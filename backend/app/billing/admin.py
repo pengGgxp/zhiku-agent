@@ -13,6 +13,7 @@ from app.models import (BillingSnapshot, Conversation, IngestionJob, JobState, L
                      ModelUsageRequest, SiteModelProvider, UsagePolicy, User, UserModelPolicy)
 from app.operations.site_audit import record
 from app.billing.workspace import MODEL_CAPABILITIES, DOCUMENT_CAPABILITIES, resolve_prices
+from app.billing.catalog_prices import LEGACY_CHAT
 from app.billing.amounts import amount, effective_rate, exact_charge
 
 def display_rate(percent):
@@ -32,14 +33,15 @@ def effective_prices(db, user_id, binding, percent, shared=True):
     context = {"source_mode": "shared" if shared else "legacy", "multiplier_percent": percent}
     result = list(resolve_prices(db, user_id, DOCUMENT_CAPABILITIES, context=context, required=False).values())
     if binding is not None:
+        keys = MODEL_CAPABILITIES if shared else LEGACY_CHAT
         try:
-            model = resolve_prices(db, user_id, MODEL_CAPABILITIES, binding.id, context=context, required=False)
+            model = resolve_prices(db, user_id, keys, binding.id, context=context, required=False)
             result.extend(model.values())
         except HTTPException:
             result.extend({"capability": key, "unit": "tokens", "unit_size": 1000,
                 "credits_per_unit": None, "enabled": False, "version": 0, "configured": False,
                 "source": "model_provider", "source_id": str(binding.site_provider_id) if binding.site_provider_id else None,
-                "provider_id": str(binding.id)} for key in MODEL_CAPABILITIES)
+                "provider_id": str(binding.id)} for key in keys)
     return [price_read(price, percent if shared else 100) for price in result]
 
 

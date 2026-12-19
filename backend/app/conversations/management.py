@@ -34,7 +34,9 @@ def visible(access):
     )
 
 
-def page(db, access, cursor, serialize):
+def page(db, access, cursor):
+    from .messages import conversation_read, conversation_selections
+
     pin = case((Conversation.pinned_at.is_not(None), 1), else_=0)
     statement = select(Conversation).where(*visible(access))
     values = decode_cursor(cursor, 3)
@@ -49,7 +51,8 @@ def page(db, access, cursor, serialize):
     rows = list(db.scalars(statement.order_by(pin.desc(), Conversation.updated_at.desc(), Conversation.id.desc()).limit(31)))
     items = rows[:30]
     last = items[-1] if items else None
-    return {"items": [serialize(row) for row in items], "next_cursor": encode_cursor([
+    available = conversation_selections(db, access, items)
+    return {"items": [conversation_read(row, available=available) for row in items], "next_cursor": encode_cursor([
         int(last.pinned_at is not None), last.updated_at.isoformat(), str(last.id)]) if len(rows) > 30 else None}
 
 

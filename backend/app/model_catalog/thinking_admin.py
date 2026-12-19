@@ -17,7 +17,7 @@ from app.models import ModelUsageRequest, ThinkingTest, User
 from app.model_catalog.shared_providers import lock_provider
 from app.operations.site_audit import record
 from app.identity.site_auth import site_admin
-from app.model_catalog.thinking import ThinkingConfig, select_thinking
+from app.model_catalog.thinking import ThinkingConfig, resolve_thinking
 from app.billing.workspace import LegacyPriceMeter, finish_operation, legacy_call_usage, operation_snapshot
 
 router = APIRouter(prefix="/site/admin/llm-providers", tags=["site-admin"])
@@ -28,7 +28,7 @@ class PreviewInput(BaseModel):
     version: int = Field(ge=1, strict=True)
     connection_id: UUID | None = None
     connection_version: int | None = Field(default=None, ge=1, strict=True)
-    thinking: ThinkingConfig
+    thinking: ThinkingConfig | None = None
     option_id: str | None = Field(default=None, min_length=1, max_length=40)
     max_output_tokens: int | None = Field(default=None, ge=1, le=10_000_000, strict=True)
 
@@ -60,15 +60,27 @@ def parameter_preview(config):
 @router.post("/{identifier}/thinking/preview")
 def preview(identifier: UUID, payload: PreviewInput, db=Depends(get_db), actor=Depends(site_admin)):
     from app.model_catalog.connections import lock_connection
+    from app.model_catalog.runtime_parameters import effective_parameters
 
     lock_model_admission(db)
     row = lock_provider(db, identifier, payload.version)
-    lock_connection(db, payload.connection_id or row.connection_id, payload.connection_version)
+    if payload.connection_id not in (None, row.connection_id):
+        raise HTTPException(409, "已绑定线路的供应商连接不可更换")
+    lock_connection(db, row.connection_id, payload.connection_version)
+    params = effective_parameters(row)
+    limits = [value for value in (payload.max_output_tokens, params.get("max_output_tokens")) if value is not None]
+    try:
+        if "thinking" in payload.model_fields_set:
+            policy = resolve_thinking(row, parameters=params, raw=payload.thinking, validate_override=True)
+        else:
+            policy = resolve_thinking(row, parameters=params)
+        thinking = policy.select(payload.option_id)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
     config = ChatProviderConfig("", "", row.model,
-        thinking=select_thinking(payload.thinking.model_dump(), row.thinking_version, payload.option_id),
-        max_output_tokens=payload.max_output_tokens, api_protocol=row.chat_protocol)
+        thinking=thinking, max_output_tokens=min(limits) if limits else None, api_protocol=row.chat_protocol)
     return {"parameters": parameter_preview(config), "version": row.version,
-        "thinking_version": row.thinking_version}
+        "thinking_version": policy.version, "thinking_source": policy.source}
 
 
 @router.post("/{identifier}/thinking/test")
@@ -99,20 +111,32 @@ def test_configuration(identifier: UUID, payload: TestInput, request: Request,
             or db.scalar(select(BillingSnapshot.id).where(BillingSnapshot.request_id == payload.request_id))):
         raise HTTPException(409, "测试请求已被使用，请重新发起")
     config = request_provider_config(db, access.user_id, identifier, payload.option_id,
-        payload.thinking_config_version)
+        payload.thinking_config_version, platform=True)
     if config.config_version != payload.version or config.connection_version != payload.connection_version:
         raise HTTPException(409, "供应商已更新，请重新加载后测试")
     config = replace(config, max_output_tokens=min(config.max_output_tokens or 1024, 1024),
         timeout_seconds=min(config.timeout_seconds, 90))
+    from app.agent.conversation_context import estimate_request, input_budget, request_output_limit
+
+    messages = [{"role": "user", "content": "计算17乘23，只输出结果。"}]
+    budget = input_budget(config)
+    measured = estimate_request(config, messages) if budget is not None else 0
+    if budget is not None and measured > budget:
+        raise HTTPException(422, "此模型的输入容量不足，未发起测试")
+    config = replace(config, max_output_tokens=request_output_limit(config, measured))
+    parameters = parameter_preview(config)
     metered = model_billing.enabled(db)
     hold = authorization_hold_amount()
     if metered:
         model_billing.start_request(db, access.user_id, actor.id, payload.request_id,
-            UUID(config.provider_id), hold)
+            UUID(config.provider_id), hold, internal_model_diagnostic=True)
     else:
         model_billing.settle_pending(db, access.user_id, hold)
+        from app.billing.workspace import context_for_workspace
+
+        context = {**context_for_workspace(db, access.user_id), "internal_model_diagnostic": True}
         operation_snapshot(db, access.user_id, payload.request_id, "model",
-            capabilities=model_billing.CAPABILITIES, provider_id=UUID(config.provider_id))
+            capabilities=model_billing.CAPABILITIES, provider_id=UUID(config.provider_id), context=context)
         authorization_hold(db, access.user_id, actor.id, payload.request_id, hold)
     row = ThinkingTest(request_id=payload.request_id, actor_user_id=actor.id, account_id=access.user_id,
         provider_id=identifier, version=payload.version, connection_version=config.connection_version,
@@ -124,11 +148,11 @@ def test_configuration(identifier: UUID, payload: TestInput, request: Request,
     meter = (model_billing.ModelMeter(factory, payload.request_id) if metered else
         LegacyPriceMeter(factory, access.user_id, payload.request_id))
     provider = OpenAICompatibleChatProvider(config=config)
-    messages = [{"role": "user", "content": "计算17乘23，只输出结果。"}]
+    provider.internal_diagnostic = True
     result = {"request_id": str(payload.request_id), "version": payload.version,
         "connection_version": config.connection_version,
         "thinking_version": payload.thinking_config_version, "option_id": payload.option_id,
-        "parameters": parameter_preview(config), "completed": False, "error": None}
+        "parameters": parameters, "completed": False, "error": None}
     try:
         def invoke():
             response = None

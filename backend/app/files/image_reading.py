@@ -8,7 +8,7 @@ from pathlib import PurePosixPath
 
 from fastapi import HTTPException
 
-from app.conversations.attachments import IMAGE_TYPES, MAX_IMAGE_BYTES, image_size
+from app.conversations.attachments import IMAGE_TYPES, MAX_IMAGE_BYTES, image_size, supports_modality
 from app.model_runtime.client import ChatProviderConfig
 
 WORKSPACE_ROOT = "/home/user/workspace"
@@ -90,7 +90,7 @@ def read_image(arguments, *, config: ChatProviderConfig, local_loader, check_act
     if not isinstance(arguments, dict) or set(arguments) != {"path"}:
         return {"error": "请提供一个本地图片路径",
                 "error_code": "image_arguments"}
-    if not config.supports_images:
+    if not supports_modality(config, "image"):
         return {"error": "当前模型不支持图片输入，请选择支持图片的模型",
                 "error_code": "image_model_unsupported"}
     try:
@@ -104,7 +104,8 @@ def read_image(arguments, *, config: ChatProviderConfig, local_loader, check_act
             return {"error": "图片在读取过程中发生变化，请重试",
                     "error_code": "image_changed"}
         image = workspace_image(path, content_type, width, height, digest, data)
-        return ImageInput(image.image, {**image.public, **{key: metadata[key] for key in
+        identity = {"resource_id": metadata["resource_id"]} if metadata.get("resource_id") else {}
+        return ImageInput({**image.image, **identity, "size_bytes": len(data)}, {**image.public, **{key: metadata[key] for key in
             ("files", "computer_id", "cloud_computer", "command_id") if key in metadata}}, image.data)
     except ImageReadError as error:
         reason = {"http_429": "图片读取服务繁忙，重试次数已用尽；请稍后重新读取",

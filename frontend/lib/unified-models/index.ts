@@ -66,7 +66,7 @@ export const getImageModelDefaults = (signal?: AbortSignal) =>
 export const updateImageModelDefaults = (body: ImageModelDefaults) =>
   write<ImageModelDefaults>(imageModels, "PUT", body);
 export const createModel = (body: ModelWrite) => write<CatalogModel>(models, "POST", body);
-export const updateModel = (id: string, body: ModelWrite & { version: number }) =>
+export const updateModel = (id: string, body: Partial<Omit<ModelWrite, "model_key">> & { version: number }) =>
   write<CatalogModel>(pathFor(models, id), "PUT", body);
 export const previewModelPrices = (id: string, body: ModelPriceDraft) =>
   write<PricePreview>(`${pathFor(models, id)}/price-preview`, "POST", body);

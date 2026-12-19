@@ -50,11 +50,46 @@ def test_price_units_and_defaults():
     prices = unified_models.Prices.model_validate({"embedding": {"credits_per_unit": "0.04"},
         "rerank": {"credits_per_unit": "2"}, "image_edit": {"unit": "spec", "specs": [
             {"key": "1024x1024:standard", "credits_per_unit": "1.2500"}]}}).stored()
-    assert (prices["embedding"]["unit"], prices["embedding"]["unit_size"]) == ("tokens", 1000)
+    assert (prices["embedding"]["unit"], prices["embedding"]["unit_size"]) == ("tokens", 1_000_000)
     assert prices["rerank"]["unit"] == "requests"
     assert prices["image_edit"]["specs"][0]["credits_per_unit"] == "1.2500"
     with pytest.raises(ValueError):
         unified_models.Prices.model_validate({"rerank": {"unit": "free", "credits_per_unit": 1}})
+
+
+def test_manual_token_defaults_only_apply_when_unit_size_is_omitted():
+    prices = unified_models.Prices.model_validate({"chat": {
+        "input_tokens": {"credits_per_unit": "20"},
+        "output_tokens": {"unit": "tokens", "unit_size": 1000, "credits_per_unit": "3.4"},
+        "cache_creation_1h_input_tokens": {"unit": "tokens", "credits_per_unit": "0"},
+    }, "embedding": {"unit_size": 1000, "credits_per_unit": "0.04"},
+        "rerank": {"unit": "tokens", "credits_per_unit": "2"},
+        "image_generation": {"credits_per_unit": "1.25"}}).stored()
+    assert prices["llm_input_tokens"]["unit_size"] == 1_000_000
+    assert prices["llm_output_tokens"]["unit_size"] == 1000 and prices["llm_output_tokens"]["credits_per_unit"] == "3.4"
+    assert prices["llm_cache_creation_1h_input_tokens"]["unit_size"] == 1_000_000
+    assert prices["embedding"]["unit_size"] == 1000 and prices["rerank"]["unit_size"] == 1_000_000
+    assert prices["image_generation"]["unit_size"] == 1
+
+
+def test_context_tiers_sort_and_validate_in_manual_and_legacy_schemas():
+    from app.billing.pricing import ModelPrice, TemplatePrice
+
+    tiers = [{"above_tokens": 272000, "credits_per_unit": "2.5011"}, {"above_tokens": 100000, "credits_per_unit": "0"}]
+    price = {"unit": "tokens", "credits_per_unit": "1.25", "context_tiers": tiers}
+    stored = unified_models.Prices.model_validate({"chat": {"output_tokens": price}}).stored()
+    assert stored["llm_output_tokens"]["context_tiers"] == tiers[::-1]
+    wire = unified_models.wire_prices(stored, Decimal("2.5"))
+    assert wire["chat"]["output_tokens"]["context_tiers"] == [{"above_tokens": 100000, "credits_per_unit": "0"},
+                                                           {"above_tokens": 272000, "credits_per_unit": "6.25275"}]
+    legacy = {**price, "capability": "llm_output_tokens", "unit_size": 1000}
+    assert ModelPrice.model_validate(legacy).context_tiers[-1].above_tokens == 272000
+    with pytest.raises(ValueError):
+        TemplatePrice.model_validate(legacy)
+    with pytest.raises(ValueError):
+        ModelPrice.model_validate({**legacy, "context_tiers": tiers[:1] * 2})
+    with pytest.raises(ValueError):
+        unified_models.Prices.model_validate({"embedding": price})
 
 
 def test_catalog_usage_is_frozen_idempotent_and_preserves_pending(auth_postgres):

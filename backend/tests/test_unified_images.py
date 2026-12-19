@@ -132,6 +132,24 @@ def test_backup_cannot_change_output_spec(configured, monkeypatch):
     assert db.get(ImageTask, identifier).status == "failed"
 
 
+def test_worker_never_sends_to_unpublished_saved_candidates(configured, monkeypatch):
+    client, db, uid, model = configured
+    before = db.get(UserCreditAccount, uid).balance
+    response = client.post("/image-tasks", json={"prompt": "synthetic sample", "model_id": str(model.id),
+        "idempotency_key": str(uuid4())})
+    assert response.status_code == 202, response.text
+    identifier = UUID(response.json()["task_id"])
+    for line in db.scalars(select(SiteModelProvider).where(SiteModelProvider.model_id == model.id)):
+        line.published = False
+    db.commit()
+    monkeypatch.setattr(adapters.httpx, "stream", lambda *_a, **_kw: pytest.fail("已取消发布的图片线路不得发送"))
+    tasks.run(identifier, sessionmaker(bind=db.get_bind(), expire_on_commit=False))
+    db.expire_all()
+    assert db.get(ImageTask, identifier).status == "failed"
+    assert db.get(ImageTask, identifier).charged_credits == 0
+    assert db.get(UserCreditAccount, uid).balance == before
+
+
 def test_defaults_and_independent_edit_spec(configured, monkeypatch):
     client, db, uid, model = configured
     default = client.put("/site/admin/image-models", json={"version": 0, "generate_model_id": str(model.id),
@@ -244,7 +262,8 @@ def test_migrated_legacy_default_keeps_original_price_without_fallback(configure
     assert response.json()["model_id"] == str(model.id)
 
 
-def test_preexisting_queued_task_uses_legacy_snapshot(configured, monkeypatch):
+@pytest.mark.parametrize("published", [True, False], ids=["published", "unpublished"])
+def test_preexisting_queued_task_checks_publication_and_keeps_legacy_snapshot(configured, monkeypatch, published):
     client, db, uid, _ = configured
     primary = db.scalar(select(SiteModelProvider).where(SiteModelProvider.key == "primary"))
     connection = db.get(ModelConnection, primary.connection_id)
@@ -260,6 +279,11 @@ def test_preexisting_queued_task_uses_legacy_snapshot(configured, monkeypatch):
                   "timeout": 60, "rate": "5.75", "model_version": 1, "model": primary.model},
         encrypted_credentials=connection.encrypted_api_key, held_credits=Decimal("5.75")))
     db.commit()
+    # 模拟受理后的配置变更；旧快照不比对版本，但必须重新检查发布状态。
+    primary.published = published
+    primary.version += 1
+    connection.version += 1
+    db.commit()
     seen = []
 
     def produce(snapshot, secret, payload, references):
@@ -271,12 +295,16 @@ def test_preexisting_queued_task_uses_legacy_snapshot(configured, monkeypatch):
     tasks.run(identifier, factory)
     tasks.run(identifier, factory)
     db.expire_all()
-    assert seen == [primary.model]
-    assert db.get(UserCreditAccount, uid).balance == admission_balance - Decimal("5.75")
-    event = db.scalar(select(UsageEvent).where(UsageEvent.request_id == identifier))
-    assert event.units == 1 and event.credits == Decimal("5.75")
+    assert seen == ([primary.model] if published else [])
+    charged = Decimal("5.75") if published else Decimal(0)
+    assert db.get(UserCreditAccount, uid).balance == admission_balance - charged
+    task = db.get(ImageTask, identifier)
+    assert task.settled and task.charged_credits == charged
+    event = db.scalars(select(UsageEvent).where(UsageEvent.request_id == identifier)).one()
+    assert event.units == int(published) and event.credits == charged
     user = client.get(f"/image-tasks/{identifier}")
-    assert user.json()["status"] == "completed" and primary.model not in user.text
+    assert user.json()["status"] == ("completed" if published else "failed")
+    assert primary.model not in user.text
 
 
 def test_simplified_preset_validates_default_even_without_specs(monkeypatch):

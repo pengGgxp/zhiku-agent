@@ -8,8 +8,8 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 from sqlalchemy import select
 
 from app.billing.amounts import decimal_string, effective_multiplier, effective_rate, parse_decimal
-from app.billing.catalog_prices import CHAT
-from app.billing.pricing import ModelPrice, complete, settings_locked
+from app.billing.catalog_prices import CHAT, price_for
+from app.billing.pricing import ModelPrice, complete, preserve_context_tiers, settings_locked
 from app.identity.site_auth import site_admin
 from app.infra.db import get_db
 from app.models import CatalogModel, ModelConnection, SiteModelProvider
@@ -22,15 +22,23 @@ ModelMultiplier = Annotated[Decimal, BeforeValidator(parse_decimal),
 
 def quote(prices: dict, default: Decimal, override: Decimal | None):
     multiplier = effective_multiplier(default, override)
+    def effective(price):
+        result = {**price, "credits_per_unit": decimal_string(effective_rate(price["credits_per_unit"], multiplier))
+                  if price.get("credits_per_unit") is not None else None}
+        if tiers := price.get("context_tiers"):
+            result["context_tiers"] = [{**tier, "credits_per_unit": decimal_string(
+                effective_rate(tier["credits_per_unit"], multiplier))} for tier in tiers]
+        return result
+
     return {"effective_multiplier": decimal_string(multiplier), "effective_prices": [
-        {**price, "credits_per_unit": decimal_string(effective_rate(price["credits_per_unit"], multiplier))
-         if price.get("credits_per_unit") is not None else None}
-         for key, price in prices.items() if key in CHAT
+        effective({**price, "capability": key}) for key in CHAT if (price := price_for(prices, key))
     ]}
 
 
-def complete_prices(policies: list[ModelPrice]):
-    prices = {p.capability: p.model_dump() for p in policies}
+def complete_prices(policies: list[ModelPrice], previous=None):
+    prices = {p.capability: preserve_context_tiers(price_for(previous, p.capability), p.model_dump(
+        mode="json", exclude={"context_tiers"} if "context_tiers" not in p.model_fields_set else None))
+        for p in policies}
     if len(prices) != len(policies) or not complete(prices):
         raise HTTPException(422, "请完整填写三项模型价格，免费请明确填写 0")
     return prices
@@ -65,7 +73,8 @@ class PreviewInput(BaseModel):
 
 def read_model(row):
     return {"id": str(row.id), "name": row.name, "version": row.version,
-             "configured": complete(row.prices), "prices": [value for key, value in row.prices.items() if key in CHAT]}
+             "configured": complete(row.prices), "prices": [{**price, "capability": key}
+                 for key in CHAT if (price := price_for(row.prices, key))]}
 
 
 def read_connection(row):
@@ -82,7 +91,7 @@ def read_mapping(row, model, connection):
 
 def get_model(db, identifier, *, version=None):
     row = db.get(CatalogModel, identifier, with_for_update=version is not None, populate_existing=True)
-    if row is None:
+    if row is None or row.retired_at is not None:
         raise HTTPException(404, "共享模型不存在")
     if version is not None and row.version != version:
         raise HTTPException(409, "模型定价已更新，请重新加载后保存")
@@ -91,10 +100,14 @@ def get_model(db, identifier, *, version=None):
 
 @router.get("")
 def list_prices(db=Depends(get_db), actor=Depends(site_admin)):
-    models = db.scalars(select(CatalogModel).order_by(CatalogModel.name, CatalogModel.id)).all()
-    connections = db.scalars(select(ModelConnection).order_by(ModelConnection.name, ModelConnection.id)).all()
+    models = db.scalars(select(CatalogModel).where(CatalogModel.retired_at.is_(None))
+                        .order_by(CatalogModel.name, CatalogModel.id)).all()
+    connections = db.scalars(select(ModelConnection).where(ModelConnection.deleted_at.is_(None))
+                             .order_by(ModelConnection.name, ModelConnection.id)).all()
     mappings = db.execute(select(SiteModelProvider, CatalogModel, ModelConnection)
-        .join(CatalogModel).join(ModelConnection).order_by(SiteModelProvider.created_at, SiteModelProvider.id))
+        .join(CatalogModel).join(ModelConnection).where(CatalogModel.retired_at.is_(None),
+            SiteModelProvider.deleted_at.is_(None), ModelConnection.deleted_at.is_(None))
+        .order_by(SiteModelProvider.created_at, SiteModelProvider.id))
     return {"models": [read_model(row) for row in models],
             "connections": [read_connection(row) for row in connections],
             "mappings": [read_mapping(*rows) for rows in mappings]}
@@ -106,11 +119,15 @@ def update_base(identifier: UUID, payload: BasePriceInput, db=Depends(get_db), a
     row = get_model(db, identifier, version=payload.version)
     if "chat" not in (row.capabilities or []) and row.capabilities:
         raise HTTPException(422, "此标准模型不支持 Chat")
-    from app.billing.catalog_prices import price_for
     if any(price_for(mapping.legacy_prices, key) for mapping in db.scalars(select(SiteModelProvider).where(
             SiteModelProvider.model_id == row.id)) for key in CHAT):
         raise HTTPException(409, "存在旧售价，请在统一模型中预览并确认")
-    row.prices = {**{key: value for key, value in row.prices.items() if key != "chat"}, **complete_prices(payload.policies)}
+    previous = row.prices or {}
+    # 旧三项售价编辑器不会清掉独立配置的缓存创建价或上下文档位。
+    nested = {key: value for key, value in (previous.get("chat") or {}).items()
+              if key not in {"input_tokens", "cached_input_tokens", "output_tokens"}}
+    replacement = {key: value for key, value in previous.items() if key != "chat"}
+    row.prices = {**replacement, **({"chat": nested} if nested else {}), **complete_prices(payload.policies, previous)}
     row.capabilities = row.capabilities or ["chat"]
     row.version += 1
     record(db, actor, "models.base_prices_updated", "catalog_model", row.id, details={"fields": list(row.prices)})
@@ -151,13 +168,13 @@ def update_override(identifier: UUID, payload: OverrideInput, db=Depends(get_db)
 def preview(payload: PreviewInput, db=Depends(get_db), actor=Depends(site_admin)):
     model = get_model(db, payload.model_id)
     connection = db.get(ModelConnection, payload.connection_id)
-    if connection is None:
+    if connection is None or connection.deleted_at is not None:
         raise HTTPException(404, "供应商连接不存在")
     mapping = db.get(SiteModelProvider, payload.mapping_id) if payload.mapping_id is not None else None
-    if payload.mapping_id is not None and mapping is None:
+    if payload.mapping_id is not None and (mapping is None or mapping.deleted_at is not None):
         raise HTTPException(404, "模型映射不存在")
     override = payload.multiplier_override if "multiplier_override" in payload.model_fields_set else (
         mapping.multiplier_override if mapping is not None else None)
-    return quote(complete_prices(payload.policies) if payload.policies is not None else model.prices,
+    return quote(complete_prices(payload.policies, model.prices) if payload.policies is not None else model.prices,
                  payload.default_multiplier if payload.default_multiplier is not None else connection.default_multiplier,
                  override)

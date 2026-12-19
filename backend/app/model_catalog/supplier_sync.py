@@ -6,7 +6,7 @@ from collections import defaultdict
 from time import monotonic
 from typing import Literal
 from urllib.parse import quote
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
@@ -19,8 +19,10 @@ from app.identity.site_auth import site_admin
 from app.infra.db import get_db
 from app.model_catalog import connections
 from app.model_catalog.connections import CHAT_PROTOCOLS, ConnectionVersion, discovered_catalog, discovery_config, lock_connection
-from app.model_catalog.shared_providers import Capability, check_mapping_enable, configured_capabilities, lock_provider, mapping_router, provider_writer, validate_mapping_capabilities
-from app.models import CatalogModel, SiteAuditEvent, SiteModelProvider, User
+from app.model_catalog.parameters import TechnicalParameters
+from app.model_catalog.shared_providers import (Capability, apply_mapping_limits, check_mapping_enable, configured_capabilities,
+    lock_provider, mapping_router, new_mapping, provider_writer, validate_mapping_capabilities, validate_mapping_limits)
+from app.models import CatalogModel, CatalogModelSource, SiteAuditEvent, SiteModelProvider, User
 from app.operations.site_audit import record
 
 router = APIRouter(prefix="/site/admin/model-connections", tags=["site-admin"])
@@ -29,13 +31,14 @@ router = APIRouter(prefix="/site/admin/model-connections", tags=["site-admin"])
 class SyncSelection(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     upstream_model: str = Field(min_length=1, max_length=200)
-    action: Literal["map", "add", "ignore"]
+    action: Literal["map", "ignore"]
     model_id: UUID | None = None
     name: str | None = Field(default=None, min_length=1, max_length=120)
     capabilities: list[Capability] | None = Field(default=None, max_length=5)
     enabled: bool | None = Field(default=None, strict=True)
     priority: int | None = Field(default=None, ge=-100000, le=100000, strict=True)
     multiplier_override: ModelMultiplier | None = None
+    technical_parameters: TechnicalParameters | None = None
 
 
 class SyncApply(ConnectionVersion):
@@ -48,15 +51,17 @@ class BatchMatch(SyncApply):
 
 
 def _connection_models(db, connection_id, *, lock=False):
-    query = select(SiteModelProvider).where(SiteModelProvider.connection_id == connection_id).order_by(SiteModelProvider.model)
+    query = select(SiteModelProvider).join(CatalogModel).where(SiteModelProvider.connection_id == connection_id,
+        CatalogModel.retired_at.is_(None)).order_by(SiteModelProvider.model)
     if lock:
-        query = query.with_for_update().execution_options(populate_existing=True)
+        query = query.with_for_update(of=SiteModelProvider).execution_options(populate_existing=True)
     return db.scalars(query).all()
 
 
 def _catalog_keys(catalog):
     metadata = catalog.source_metadata or {}
-    return {key for key in (catalog.name, metadata.get("source_model_id"), metadata.get("canonical_model_id"))
+    return {key for key in (catalog.model_key, catalog.name, catalog.canonical_model_id,
+                            metadata.get("source_model_id"), metadata.get("canonical_model_id"))
             if isinstance(key, str) and key}
 
 
@@ -65,14 +70,18 @@ def _preview(db, connection, discovered, *, lock=False):
     current_by_alias = {item.model: item for item in mappings}
     aliases, exact = defaultdict(dict), defaultdict(dict)
     lookup = set(discovered)
-    catalogs = db.scalars(select(CatalogModel).order_by(CatalogModel.id)).all()
+    catalogs = db.scalars(select(CatalogModel).where(CatalogModel.retired_at.is_(None)).order_by(CatalogModel.id)).all()
     catalog_by_id = {catalog.id: catalog for catalog in catalogs}
     for catalog in catalogs:
         for key in _catalog_keys(catalog) & lookup:
             exact[key][catalog.id] = {"model_id": str(catalog.id), "name": catalog.name, "match": "exact_name"}
     if lookup:
+        for source in db.scalars(select(CatalogModelSource).where(CatalogModelSource.retired_at.is_(None),
+                CatalogModelSource.source_key.in_(lookup))):
+            if catalog := catalog_by_id.get(source.model_id):
+                exact[source.source_key][catalog.id] = {"model_id": str(catalog.id), "name": catalog.name, "match": "exact_name"}
         for row in db.scalars(select(SiteModelProvider).where(SiteModelProvider.model.in_(lookup)).order_by(SiteModelProvider.id)):
-            if row.connection_id == connection.id:
+            if row.connection_id == connection.id or row.model_id not in catalog_by_id:
                 continue
             catalog = catalog_by_id[row.model_id]
             aliases[row.model].setdefault(row.model_id, {"model_id": str(row.model_id), "name": catalog.name,
@@ -90,7 +99,7 @@ def _preview(db, connection, discovered, *, lock=False):
             matches = {current.model_id: {"model_id": model_id, "name": current.catalog_model.name,
                 "match": "confirmed_alias", "mapping_id": str(current.id)}, **matches}
         elif len(matches) == 1 and alias in exact:
-            action, model_id = "add", str(next(iter(matches)))
+            action, model_id = "match", str(next(iter(matches)))
         else:
             action = "ambiguous" if matches else "unmatched"
         candidates.append({"upstream_model": alias, "action": action,
@@ -149,31 +158,24 @@ def apply(connection_id: UUID, payload: SyncApply, db=Depends(get_db), actor=Dep
                               item.model_fields_set - {"upstream_model", "action", "model_id", "enabled"}):
             conflicts.append({"upstream_model": alias, "reason": "upstream_unavailable"})
             continue
-        if row and (item.action == "add" or item.model_id not in (None, row.model_id)):
+        if row and item.model_id not in (None, row.model_id):
             conflicts.append({"upstream_model": alias, "reason": "mapping_identity_conflict"})
             continue
+        new = row is None
         if row:
             catalog = row.catalog_model
-        elif item.action == "add" and item.model_id is None:
-            if candidate["action"] != "unmatched":
-                conflicts.append({"upstream_model": alias, "reason": "standard_model_required"})
-                continue
-            if not item.name or not item.capabilities:
-                conflicts.append({"upstream_model": alias, "reason": "new_standard_model_requires_name_and_capabilities"})
-                continue
-            catalog = CatalogModel(name=item.name, capabilities=sorted(set(item.capabilities)), prices={}, cost_prices={})
-            db.add(catalog)
         else:
-            catalog = db.get(CatalogModel, item.model_id) if item.model_id else None
-        if catalog is None:
-            conflicts.append({"upstream_model": alias, "reason": "standard_model_required"})
-            continue
-        caps = validate_mapping_capabilities(catalog, item.capabilities) if "capabilities" in item.model_fields_set else (row.capabilities if row else None)
-        new = row is None
+            try:
+                row, new = new_mapping(db, connection, alias, item.model_id)
+            except HTTPException as exc:
+                conflicts.append({"upstream_model": alias, "reason": "mapping_identity_conflict"
+                                  if exc.status_code == 409 else "standard_model_required"})
+                continue
+            catalog = row.catalog_model
+        caps = validate_mapping_capabilities(catalog, item.capabilities) if "capabilities" in item.model_fields_set else row.capabilities
         if new:
-            row = SiteModelProvider(key=f"model-{uuid4().hex}", connection_id=connection_id,
-                catalog_model=catalog, model=alias, name=item.name or catalog.name, enabled=False,
-                chat_protocol=connection.api_protocol if connection.api_protocol in CHAT_PROTOCOLS else "chat_completions")
+            row.name = item.name or catalog.name
+            row.chat_protocol = connection.api_protocol if connection.api_protocol in CHAT_PROTOCOLS else "chat_completions"
         elif item.name is not None:
             row.name = item.name
         if new or "capabilities" in item.model_fields_set:
@@ -185,6 +187,8 @@ def apply(connection_id: UUID, payload: SyncApply, db=Depends(get_db), actor=Dep
             row.priority = item.priority
         if "multiplier_override" in item.model_fields_set:
             row.multiplier_override = item.multiplier_override
+        apply_mapping_limits(row, item)
+        validate_mapping_limits(row)
         check_mapping_enable(row, connection)
         if new:
             db.add(row)
@@ -221,19 +225,22 @@ def _probe_call(row, connection, secret, capability):
     headers = {"Authorization": f"Bearer {secret}"}
     sample = "Test"
     if capability == "chat":
+        from app.model_catalog.runtime_parameters import effective_parameters
+
+        output = min(16, effective_parameters(row).get("max_output_tokens", 16))
         protocol = row.chat_protocol
         if protocol == "anthropic":
             url = root if root.endswith("/messages") else root + "/messages"
             return url, {"x-api-key": secret, "anthropic-version": "2023-06-01"}, {
-                "json": {"model": model, "messages": [{"role": "user", "content": sample}], "max_tokens": 16}}, "content"
+                "json": {"model": model, "messages": [{"role": "user", "content": sample}], "max_tokens": output}}, "content"
         if protocol == "gemini":
             return _gemini_url(root, model, "generateContent"), {"x-goog-api-key": secret}, {
-                "json": {"contents": [{"parts": [{"text": sample}]}], "generationConfig": {"maxOutputTokens": 16}}}, "candidates"
+                "json": {"contents": [{"parts": [{"text": sample}]}], "generationConfig": {"maxOutputTokens": output}}}, "candidates"
         if protocol == "responses":
             return endpoint(connection.base_url, protocol), headers, {"json": {
-                "model": model, "input": sample, "max_output_tokens": 16, "store": False}}, "output"
+                "model": model, "input": sample, "max_output_tokens": output, "store": False}}, "output"
         return endpoint(connection.base_url, protocol), headers, {"json": {
-            "model": model, "messages": [{"role": "user", "content": sample}], "max_tokens": 16}}, "choices"
+            "model": model, "messages": [{"role": "user", "content": sample}], "max_tokens": output}}, "choices"
     if capability == "embedding":
         if connection.api_protocol in {"gemini", "gemini_embeddings"}:
             return _gemini_url(root, model, "embedContent"), {"x-goog-api-key": secret}, {"json": {

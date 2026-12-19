@@ -11,11 +11,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import contains_eager
 
 from app.billing.amounts import amount, decimal_string, effective_multiplier, exact_charge
-from app.billing.catalog_prices import CHAT, margin_fields, price_for, rate
+from app.billing.catalog_prices import CHAT, context_band, cost_basis, inherited_price, margin_fields, price_for, rate, sale_basis
 from app.model_catalog.capabilities import ImageConfig
 from app.model_catalog.providers import _decrypt_api_key, mcp_client, validate_base_url
 from app.model_catalog.shared_providers import configured_capabilities
-from app.model_catalog.thinking import select_thinking
+from app.model_catalog.thinking import resolve_thinking
+from app.model_runtime.responses import validate_thinking
 from app.models import ModelConnection, SiteModelProvider
 
 ReadinessFilter = Literal["ready", "partial", "blocked", "attention"]
@@ -47,21 +48,22 @@ def _state(reason):
     return {"status": "ready" if reason is None else "blocked", "reason": reason}
 
 
-def _quote(price, factor=Decimal(1), *, spec_key=None):
+def _quote(price, factor=Decimal(1), *, spec_key=None, inheritance=None):
     try:
         value = rate(price, factor, spec_key=spec_key)
     except RATE_ERRORS:
         return None
     if value is None or value["credits_per_unit"] is None:
         return None
-    return {key: value[key] for key in ("unit", "unit_size", "credits_per_unit")}
+    return {**{key: value[key] for key in ("unit", "unit_size", "credits_per_unit", "context_tiers") if key in value},
+            **(inheritance or {})}
 
 
 def _sale(model, mapping, key, spec_key=None):
-    legacy = price_for(mapping.legacy_prices, key)
-    current = price_for(model.prices, key)
-    return (_quote(legacy or current, Decimal(1) if legacy else model.sales_multiplier, spec_key=spec_key),
-            "legacy_mapping_sale" if legacy else "catalog_model" if current else None)
+    current, legacy, basis = sale_basis(model.prices, mapping.legacy_prices, key)
+    return (_quote(current, Decimal(1) if legacy else model.sales_multiplier, spec_key=spec_key,
+                   inheritance=inherited_price(key, basis)),
+             "legacy_mapping_sale" if legacy else "catalog_model" if current else None)
 
 
 def _connected(connection, credentials):
@@ -86,10 +88,11 @@ def describe_lines(model, pairs, *, credentials=None):
         supported = set(mapping.capabilities or model.capabilities)
         caps = [cap for cap in model.capabilities if cap in supported]
         configured = configured_capabilities(mapping, connection)
-        try:
-            select_thinking(mapping.thinking_config, mapping.thinking_version)
-        except (HTTPException, ValueError, TypeError):
-            configured.clear()
+        if "chat" in configured:
+            try:
+                validate_thinking(mapping.chat_protocol, resolve_thinking(mapping).select())
+            except (HTTPException, ValueError, TypeError):
+                configured.discard("chat")
 
         image_defaults, image_specs = {}, {}
         if configured.intersection(IMAGE_OPERATIONS):
@@ -169,17 +172,15 @@ def read_readiness_detail(db, model):
             "pricing_comparison": pricing_comparison(model, lines)}
 
 
-def _cost_basis(model, line, key):
-    legacy = price_for(line.mapping.legacy_cost_prices, key)
-    independent = price_for(model.cost_prices, key)
-    base = price_for(model.prices, key)
+def _cost_basis(model, line, key, *, prices=None, cost_prices=None):
+    base, source, basis = cost_basis(model.prices if prices is None else prices,
+                                     model.cost_prices if cost_prices is None else cost_prices,
+                                     line.mapping.legacy_cost_prices, key)
     factor = effective_multiplier(line.connection.default_multiplier, line.mapping.multiplier_override)
     factor_source = "connection_default" if line.mapping.multiplier_override is None else "mapping_override"
-    if legacy:
-        return legacy, "legacy_mapping_cost", Decimal(1), "legacy_mapping_cost"
-    if independent:
-        return independent, "catalog_cost", factor, factor_source
-    return base, "catalog_sale_base" if base else None, factor, factor_source
+    if source == "legacy_mapping_cost":
+        factor, factor_source = Decimal(1), source
+    return base, source, factor, factor_source, inherited_price(key, basis)
 
 
 def _margin(sale, cost, *, unsupported=False):
@@ -203,7 +204,33 @@ def _specs(*prices):
             for spec in price.get("specs", [])}
 
 
-def pricing_comparison(model, lines, *, proposed_prices=None, proposed_multiplier=None):
+def _band_quote(quote, minimum):
+    if quote is None:
+        return None
+    effective = dict(quote)
+    band = context_band(effective.pop("context_tiers", ()), minimum)
+    if band:
+        effective["credits_per_unit"] = band["credits_per_unit"]
+    return effective
+
+
+def _context_comparisons(sale, current_sale, cost, after, *, unsupported, cost_changes):
+    thresholds = {tier["above_tokens"] for quote in (sale, current_sale, cost, after) if quote
+                  for tier in quote.get("context_tiers", ())}
+    result = []
+    for threshold in sorted(thresholds):
+        draft_band, current_band, cost_band, after_band = (
+            _band_quote(quote, threshold + 1) for quote in (sale, current_sale, cost, after))
+        status, normalized_cost, margin = _margin(draft_band, cost_band, unsupported=unsupported)
+        result.append({"above_tokens": threshold, "sale": draft_band, "current_sale": current_band, "cost": cost_band,
+                       "comparison_status": status, "cost_for_sale_unit": normalized_cost, "gross_margin_credits": margin,
+                       "after_cost": after_band if cost_changes else None,
+                       "after_gross_margin_credits": _margin(draft_band, after_band, unsupported=unsupported)[2]
+                       if cost_changes else None})
+    return result
+
+
+def pricing_comparison(model, lines, *, proposed_prices=None, proposed_multiplier=None, proposed_cost_prices=None):
     """把拟售与每条线路的当前成本对齐；绝不据此冻结或扣费。"""
     proposed = model.prices if proposed_prices is None else proposed_prices
     factor = model.sales_multiplier if proposed_multiplier is None else proposed_multiplier
@@ -211,7 +238,7 @@ def pricing_comparison(model, lines, *, proposed_prices=None, proposed_multiplie
     for cap in model.capabilities:
         relevant = [line for line in lines if cap in line.reasons]
         for key in CHAT if cap == "chat" else (cap,):
-            draft = price_for(proposed, key)
+            draft, _, basis = sale_basis(proposed, None, key)
             costs = [_cost_basis(model, line, key) for line in relevant]
             specs = _specs(*(price_for(line.mapping.legacy_prices, key) for line in relevant),
                            *(price for price, *_ in costs), price_for(model.prices, key), draft)
@@ -222,16 +249,19 @@ def pricing_comparison(model, lines, *, proposed_prices=None, proposed_multiplie
                         specs.setdefault(spec, None)
             rows = specs.items() if specs else [(None, None)]
             for spec_key, label in rows:
-                sale = _quote(draft, factor, spec_key=spec_key)
+                sale = _quote(draft, factor, spec_key=spec_key, inheritance=inherited_price(key, basis))
                 comparisons = []
-                for line, (current_base, source, cost_factor, factor_source) in zip(relevant, costs):
+                for line, (current_base, source, cost_factor, factor_source, cost_inheritance) in zip(relevant, costs):
                     unsupported = spec_key is not None and spec_key not in line.image_specs.get(cap, ())
                     current_sale, sale_source = _sale(model, line.mapping, key, spec_key)
-                    cost = _quote(current_base, cost_factor, spec_key=spec_key)
+                    cost = _quote(current_base, cost_factor, spec_key=spec_key, inheritance=cost_inheritance)
                     comparison, normalized_cost, margin = _margin(sale, cost, unsupported=unsupported)
-                    after = (_quote(draft, cost_factor, spec_key=spec_key)
-                             if proposed_prices is not None and source in (None, "catalog_sale_base") else cost)
+                    after_base, _, after_factor, _, after_inheritance = _cost_basis(
+                        model, line, key, prices=proposed_prices, cost_prices=proposed_cost_prices)
+                    after = _quote(after_base, after_factor, spec_key=spec_key, inheritance=after_inheritance)
                     cost_changes = after != cost
+                    tiers = _context_comparisons(sale, current_sale, cost, after, unsupported=unsupported,
+                                                 cost_changes=cost_changes)
                     comparisons.append({**line.identity(), **_state(line.reasons[cap]),
                         "current_sale": current_sale, "current_sale_source": sale_source,
                         "cost": cost, "cost_source": source,
@@ -241,7 +271,7 @@ def pricing_comparison(model, lines, *, proposed_prices=None, proposed_multiplie
                         "gross_margin_credits": margin, "cost_changes_on_apply": cost_changes,
                         "after_cost": after if cost_changes else None,
                         "after_gross_margin_credits": _margin(sale, after, unsupported=unsupported)[2]
-                        if cost_changes else None})
+                         if cost_changes else None, **({"context_tiers": tiers} if tiers else {})})
                 items.append({"capability": cap, "dimension": CHAT.get(key), "spec_key": spec_key,
                               "spec_label": label, "sale": sale, "lines": comparisons})
     return items

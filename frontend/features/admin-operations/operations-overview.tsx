@@ -183,14 +183,14 @@ function AccountStatus({ data }: { data: OverviewData }) {
   );
 }
 
-/** 模型服务就绪：站点级就绪，明确不等于账户授权或实时健康。 */
+/** 模型服务就绪：站点级配置状态，不是上游实时健康。 */
 function ModelReadiness({ data }: { data: OverviewData }) {
   const { total, ready, partial, blocked } = data.model_readiness;
   return (
     <section className="admin-operations-section">
       <h2>模型服务就绪</h2>
       <p className="admin-operations-section-note">
-        站点级就绪，不等于特定账户授权、上游可达性或实时健康。
+        站点级就绪，不代表上游当前可达或健康。
       </p>
       <dl className="admin-metrics">
         <div>

@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, object_session
 
 from app.files import mentions as resource_references
+from app.integrations.runtime import available_selection
 from ..identity.auth import Access
 from ..models import CatalogModel, ChatMessage, ContextCheckpoint, Conversation, Document, DocumentStatus, KnowledgeBaseStatus
 from .attachments import attachment_read
@@ -62,7 +63,8 @@ def message_read(message: ChatMessage) -> dict:
         "document_mentions": message.document_mentions or [],
         "knowledge_base_mentions": message.knowledge_base_mentions or [],
         "resource_mentions": message.resource_mentions or [],
-        "attachments": [attachment_read(row) for row in message.attachments],
+        "attachments": [attachment_read(row, (message.attachment_manifest or {}).get(str(row.id)))
+                        for row in message.attachments],
         "request_id": str(message.request_id) if message.request_id else None,
         "model_id": str(message.catalog_model_id) if message.catalog_model_id else None,
         "model_name": model.name if model else None,
@@ -78,15 +80,26 @@ def message_read(message: ChatMessage) -> dict:
     }
 
 
-def conversation_read(conversation: Conversation, detail=False) -> dict:
+def conversation_selections(db, access, conversations):
+    """对整页会话合并查询所选扩展，仅保留当前可用的标识。"""
+    initialized = [row for row in conversations if row.extensions_initialized]
+    return available_selection(db, access,
+        {value for row in initialized for value in (row.skill_ids or [])},
+        {value for row in initialized for value in (row.mcp_server_ids or [])})
+
+
+def conversation_read(conversation: Conversation, detail=False, *, available) -> dict:
+    skills, servers = available
     data = {
         "id": str(conversation.id), "title": conversation.title,
         "title_source": conversation.title_source, "revision": conversation.revision,
         "pinned_at": conversation.pinned_at.isoformat() if conversation.pinned_at else None,
         "knowledge_bases": [],
         "active_request_id": str(conversation.active_request_id) if conversation.active_request_id else None,
-        "skill_ids": conversation.skill_ids if conversation.extensions_initialized else [],
-        "mcp_server_ids": conversation.mcp_server_ids if conversation.extensions_initialized else [],
+        "skill_ids": [value for value in (conversation.skill_ids or []) if value in skills]
+            if conversation.extensions_initialized else [],
+        "mcp_server_ids": [value for value in (conversation.mcp_server_ids or []) if value in servers]
+            if conversation.extensions_initialized else [],
         "created_at": conversation.created_at.isoformat(),
         "updated_at": conversation.updated_at.isoformat(),
     }

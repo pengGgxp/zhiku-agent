@@ -1,192 +1,251 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  batchSelections,
-  cacheAgeText,
-  fetchedAtText,
-  formatDecimal,
-  importReasonText,
-  importSummary,
-  isManualPricingWarning,
-  previewPriceRows,
-  selectable,
-  selectableIds,
-  sourceHealth,
-  usdPriceText,
-} from "../app/admin/pricing/model-import.ts";
+  applyRequest, directoryPath, emptyImportSelection, hasConvertedBasePrices, newModelImportSelection,
+  priceImportNextStep, priceIssueText, priceRows, priceUpdateState, publicImportEndpoint, supplierReturnPath,
+} from "../features/admin-models/public-model-catalog.ts";
+import {
+  modelKeyError, parameterDraft, parameterPayload, parameterRows, parameterValueText,
+} from "../features/admin-models/model-parameters.ts";
 
-const policy = (capability, credits_per_unit, unit_size = 1000) => ({
-  capability, unit: "tokens", unit_size, credits_per_unit, enabled: true,
+const preview = (resolution, available = true) => ({
+  resolution, item: { source_key: "p:org/m" }, preview_token: "single-preview",
+  parameters: { available }, pricing: { available },
 });
-// 同步接口的 before/after 统一为 {policies:[...]} 对象。
-const set = (...policies) => ({ policies });
-const item = (modelId, action, extra = {}) => ({
-  model_id: modelId, action, before: null, after: null, ...extra,
+const all = { parameters: true, prices: true, allowParameters: true, allowPrices: true };
+const tokenPrice = (credits_per_unit, unit_size = 1_000_000) => ({ unit: "tokens", unit_size, credits_per_unit, enabled: true });
+const convertiblePreview = (resolution = "new") => ({
+  ...preview(resolution),
+  parameters: { available: true, after: { context_window: 8192 } },
+  pricing: { available: true, after: { chat: { input_tokens: tokenPrice("0"), output_tokens: tokenPrice("125.5") } } },
 });
 
-test("只有新增和更新可以被选中应用", () => {
-  assert.equal(selectable(item("a", "new")), true);
-  assert.equal(selectable(item("b", "updated")), true);
-  assert.equal(selectable(item("c", "unchanged")), false);
-  assert.equal(selectable(item("d", "skipped")), false);
-  assert.deepEqual(selectableIds([item("a", "new"), item("b", "unchanged"),
-    item("c", "updated"), item("d", "skipped")]), ["a", "c"]);
+test("公开查询正确编码关键词，并按服务端分页取下一批", () => {
+  const url = new URL(directoryPath(" Chat & 预览 ", 3), "https://local.invalid");
+  assert.equal(publicImportEndpoint, "/site/admin/model-pricing/import");
+  assert.equal(url.pathname, "/site/admin/model-pricing/import/models.dev");
+  assert.equal(url.searchParams.get("q"), "Chat & 预览");
+  assert.equal(url.searchParams.get("offset"), "30");
+  assert.equal(url.searchParams.get("limit"), "15");
 });
 
-test("预览统计按动作分桶", () => {
-  const summary = importSummary([
-    item("a", "new"), item("b", "new"), item("c", "updated"),
-    item("d", "unchanged"), item("e", "skipped"), item("f", "skipped"),
+test("公开目录将厂商和能力作为独立筛选，并与关键词和分页一起传给服务端", () => {
+  const url = new URL(directoryPath("model/m", 2, " 厂商 + ID ", "embedding"), "https://local.invalid");
+  assert.deepEqual(Object.fromEntries(url.searchParams), {
+    q: "model/m", limit: "15", offset: "15", provider: "厂商 + ID", capability: "embedding",
+  });
+  const empty = new URL(directoryPath("", 1, "  "), "https://local.invalid");
+  assert.equal(empty.searchParams.has("provider"), false);
+  assert.equal(empty.searchParams.has("capability"), false);
+});
+
+test("首次单项添加默认写入可用参数和转换后的基准价，不授权覆盖", () => {
+  const entry = convertiblePreview();
+  assert.deepEqual(applyRequest(entry, { source_key: "p:org/m", model_key: "org/m" }, "add", newModelImportSelection(entry, "add")), {
+    source_key: "p:org/m", preview_token: "single-preview", model_key: "org/m",
+    apply_parameters: true, apply_prices: true, allow_manual_parameters: false, allow_manual_prices: false,
+  });
+});
+
+test("每项可单独取消，切换预览时不继承旧选择或覆盖授权", () => {
+  const entry = convertiblePreview();
+  const defaults = newModelImportSelection(entry, "add");
+  const parameterOnly = applyRequest(entry, {}, "add", { ...defaults, prices: false });
+  assert.equal(parameterOnly.apply_parameters, true);
+  assert.equal(parameterOnly.apply_prices, false);
+  const priceOnly = applyRequest(entry, {}, "add", { ...defaults, parameters: false });
+  assert.equal(priceOnly.apply_parameters, false);
+  assert.equal(priceOnly.apply_prices, true);
+  const anotherSource = { ...entry, pricing: { ...entry.pricing, available: false } };
+  assert.deepEqual(newModelImportSelection(anotherSource, "add"), { ...emptyImportSelection, parameters: true });
+  assert.deepEqual(newModelImportSelection(convertiblePreview("existing"), "add"), emptyImportSelection);
+  assert.deepEqual(newModelImportSelection(convertiblePreview("ambiguous"), "add"), emptyImportSelection);
+  assert.deepEqual(newModelImportSelection(entry, "prices"), emptyImportSelection);
+});
+
+test("空参数和无法换算的报价不默认选用；明确的 false、空数组和零价不丢失", () => {
+  const entry = convertiblePreview();
+  const noReference = { ...entry, parameters: { available: true, after: { context_window: null } },
+    pricing: { available: false, after: {}, issues: { reference: "reference_unavailable" } } };
+  assert.deepEqual(newModelImportSelection(noReference, "add"), emptyImportSelection);
+  const partial = { chat: { input_tokens: tokenPrice("0") } };
+  assert.equal(hasConvertedBasePrices(partial), false);
+  assert.equal(hasConvertedBasePrices(entry.pricing.after), true);
+  assert.deepEqual(newModelImportSelection({ ...entry, parameters: { available: true, after: { supports_tools: false, input_modalities: [] } },
+    pricing: { available: true, after: partial } }, "add"), { ...emptyImportSelection, parameters: true });
+  assert.deepEqual(newModelImportSelection({ ...noReference, item: { ...entry.item, capabilities: ["embedding"] } }, "add"),
+    { ...emptyImportSelection, parameters: true });
+});
+
+test("复用已有模型不能顺带改价或改参数，且保留显式选中的标准模型归属", () => {
+  const body = applyRequest(preview("existing"), { catalog_model_id: "chosen-id" }, "add", all);
+  assert.equal(body.catalog_model_id, "chosen-id");
+  assert.equal(body.apply_parameters, false);
+  assert.equal(body.apply_prices, false);
+  assert.equal(body.allow_manual_parameters, false);
+  assert.equal(body.allow_manual_prices, false);
+});
+
+test("两个更新入口严格隔离，未获准或不可用的组不写入", () => {
+  const parameters = applyRequest(preview("existing"), { catalog_model_id: "m" }, "parameters", { ...all, allowParameters: false });
+  assert.equal(parameters.apply_parameters, true);
+  assert.equal(parameters.allow_manual_parameters, false);
+  assert.equal(parameters.apply_prices, false);
+  assert.equal(parameters.allow_manual_prices, false);
+  const prices = applyRequest(preview("existing"), {}, "prices", all);
+  assert.equal(prices.apply_parameters, false);
+  assert.equal(prices.apply_prices, true);
+  assert.equal(prices.allow_manual_prices, true);
+  assert.equal(applyRequest(preview("existing", false), {}, "prices", all).apply_prices, false);
+  assert.equal(applyRequest(convertiblePreview("ambiguous"), {}, "prices", all).apply_prices, false);
+});
+
+test("既有模型无能力或价格时可单独补价；缺价给出原因和下一步", () => {
+  const entry = { ...convertiblePreview("existing"), model: { capabilities: [], prices: {} } };
+  assert.equal(hasConvertedBasePrices(entry.model.prices), false);
+  const body = applyRequest(entry, { catalog_model_id: "existing-id" }, "prices", { ...emptyImportSelection, prices: true });
+  assert.equal(body.catalog_model_id, "existing-id");
+  assert.equal(body.apply_parameters, false);
+  assert.equal(body.apply_prices, true);
+  assert.equal(body.allow_manual_prices, false);
+  assert.match(priceImportNextStep({ reference: "reference_unavailable" }, false), /配置充值档位后重新预览/);
+  assert.match(priceImportNextStep({ chat: "tiered_cost" }, true), /换一个公开来源.*手动定价/);
+  assert.match(priceImportNextStep({ chat: "legacy_price_conflict" }, false), /处理旧售价/);
+  assert.deepEqual(priceIssueText({ input_audio: "unsupported_cost_dimension", chat: "unsupported_price_schema" }),
+    ["音频输入：此项独立报价不自动导入", "公开报价格式无法安全换算为基准售价"]);
+});
+
+test("供应商回跳只回当前站点线路，不隐式提交绑定", () => {
+  const destination = "/admin/model-connections/c-1/models?binding=discover&upstream_model=p%2Fm";
+  assert.equal(supplierReturnPath(destination, "m-2"), `${destination}&catalog_model_id=m-2`);
+  assert.equal(supplierReturnPath(`${destination}&catalog_model_id=stale`), destination);
+  for (const path of ["https://example.org/admin/model-connections/c/models", "//example.org", "/admin/model-connections/../models", "/admin/model-connections/c/models/other"]) {
+    assert.equal(supplierReturnPath(path, "m"), null);
+  }
+});
+
+test("手工唯一 ID 校验与不可变约束的字符范围一致", () => {
+  assert.equal(modelKeyError("vendor/a.b-c_d:003"), "");
+  for (const key of ["", "/a", ".a", "UPPER", "name with spaces", "模型", "a".repeat(201)]) assert.ok(modelKeyError(key));
+});
+
+test("参数部分更新区分清除、false 和未维护字段，容量必须为正整数", () => {
+  const original = parameterDraft({ context_window: 1000, max_output_tokens: 50, input_modalities: [] });
+  const modified = { ...original, max_output_tokens: "", supports_tools: "false", output_modalities: "text、 image, text" };
+  assert.deepEqual(parameterPayload(modified, original), { values: {
+    max_output_tokens: null, supports_tools: false, output_modalities: ["text", "image"],
+  } });
+  for (const value of ["0", "-1", "2.5", "1e9", "999999999999999999"]) {
+    assert.match(parameterPayload({ ...original, context_window: value }, original).error, /正整数/);
+  }
+  assert.deepEqual(parameterPayload({ ...original, input_modalities: "" }, original), { values: { input_modalities: null } });
+  assert.deepEqual(parameterPayload({ ...original, output_modalities: "无" }, original), { values: { output_modalities: [] } });
+  assert.match(parameterPayload({ ...original, max_output_tokens: "2000" }, original).error, /不能大于/);
+  assert.match(parameterPayload({ ...original, input_modalities: "Image" }, original).error, /小写/);
+  assert.equal(parameterValueText(null), "未知");
+  assert.equal(parameterValueText([]), "无");
+  assert.equal(parameterValueText(false), "不支持");
+  assert.equal(parameterRows({ before: { supports_tools: false }, after: { supports_tools: true },
+    manual_fields: ["supports_tools"] })[0].manual, true);
+});
+
+test("价格预览保留精确 Token 单位并显示缓存、零报价与不可用原因", () => {
+  const price = (credits_per_unit, unit_size) => ({ unit: "tokens", unit_size, credits_per_unit, enabled: true });
+  const rows = priceRows({ before: { chat: { input_tokens: price("7", 1000) } }, after: {
+    chat: { input_tokens: price("0.0123", 1_000_000), cached_input_tokens: price("0", 1_000_000),
+      cache_creation_input_tokens: price("2", 1_000_000) },
+  }, manual_fields: ["input_tokens"] });
+  assert.deepEqual(rows.map((row) => row.label), ["输入", "缓存读取", "缓存创建", "输出"]);
+  assert.equal(rows[0].before, "7 积分 / 1,000 Token");
+  assert.equal(rows[0].after, "0.0123 积分 / 1,000,000 Token");
+  assert.equal(rows[0].manual, true);
+  assert.equal(rows[1].after, "0 积分 / 1,000,000 Token");
+  assert.equal(rows[3].after, "未设置");
+  assert.deepEqual(priceIssueText({ output_tokens: "missing_cost", reference: "reference_unavailable" }),
+    ["输出：公开目录未提供报价", "请先配置可用的充值参考套餐"]);
+});
+
+test("没有参考套餐时仍保留公开原价、超长小数及缓存创建的零价", () => {
+  const original = "0.1234567891234567890123456789012";
+  const rows = priceRows({ before: {}, after: {}, manual_fields: [], available: false,
+    issues: { reference: "reference_unavailable" } }, {
+    input: original, output: [0.25], cache_read: "1e-23", cache_write: 0,
+  });
+  assert.deepEqual(rows.map((row) => row.sourcePrice), [
+    `$${original} / 百万 Token`, "$1e-23 / 百万 Token", "$0 / 百万 Token", "无单一报价",
   ]);
-  assert.deepEqual(summary, { total: 6, addable: 2, updatable: 1, unchanged: 1, skipped: 2 });
+  assert.equal(rows[0].after, "未设置");
+  assert.equal(priceRows({ before: {}, after: {}, manual_fields: [] }, {})[0].sourcePrice, "未提供");
 });
 
-test("不可同步原因都有面向管理员的中文说明", () => {
-  const reasons = ["missing_cost", "tiered_cost", "unsupported_unit",
-    "missing_capability_price", "invalid_price", "precision_overflow",
-    "alias_conflict", "version_conflict", "source_unavailable"];
-  for (const reason of reasons) {
-    const text = importReasonText(reason);
-    assert.ok(text.length > 4, `${reason} 应有说明`);
-    assert.doesNotMatch(text, /[a-z_]{6,}/, `${reason} 的说明不应泄露枚举名`);
+const tierPrice = (above_tokens, credits_per_unit) => ({ above_tokens, credits_per_unit });
+const astraPricing = () => ({
+  available: true, manual_fields: [], issues: { reasoning: "unsupported_cost_dimension" },
+  before: { chat: { input_tokens: { ...tokenPrice("10"), context_tiers: [tierPrice(272000, "15"), tierPrice(800000, "30")] } } },
+  after: { chat: { input_tokens: { ...tokenPrice("10"), context_tiers: [tierPrice(272000, "16"), tierPrice(500000, "20")] },
+    output_tokens: tokenPrice("60") } },
+  source_context_tiers: [{ above_tokens: 500000, prices: { input: "20" } },
+    { above_tokens: 272000, prices: { input: "16.000000000000000001", cache_write: "0" } }],
+});
+
+test("上下文分档按服务端精确阈值排序，独立显示美元、积分及档位增改删", () => {
+  const pricing = astraPricing();
+  const [input, , cacheCreation] = priceRows(pricing, { input: "10", context_over_200k: { input: "16" } });
+  assert.equal(input.sourcePrice, "$10 / 百万 Token");
+  assert.equal(input.baseChanged, false);
+  assert.equal(input.changed, true);
+  assert.deepEqual(input.tiers, [
+    { threshold: 272000, sourcePrice: "$16.000000000000000001 / 百万 Token", before: "15 积分 / 1,000,000 Token", after: "16 积分 / 1,000,000 Token", change: "updated" },
+    { threshold: 500000, sourcePrice: "$20 / 百万 Token", before: "无此档", after: "20 积分 / 1,000,000 Token", change: "added" },
+    { threshold: 800000, sourcePrice: "未提供", before: "30 积分 / 1,000,000 Token", after: "无此档", change: "removed" },
+  ]);
+  assert.equal(cacheCreation.changed, false);
+  assert.equal(cacheCreation.tiers[0].sourcePrice, "$0 / 百万 Token");
+  assert.deepEqual(priceIssueText(pricing.issues), ["推理：此项独立报价不自动导入"]);
+});
+
+test("只改上下文档位也能价格-only 更新，手动档位须显式覆盖", () => {
+  const pricing = astraPricing();
+  pricing.before.chat.output_tokens = pricing.after.chat.output_tokens;
+  const rows = priceRows(pricing);
+  assert.equal(rows.every((row) => !row.baseChanged), true);
+  assert.equal(priceUpdateState(pricing, rows, false), "ready");
+  pricing.manual_fields = ["input_tokens"];
+  const manualRows = priceRows(pricing);
+  assert.equal(priceUpdateState(pricing, manualRows, false), "protected");
+  assert.equal(priceUpdateState(pricing, manualRows, true), "ready");
+  const entry = { ...convertiblePreview("existing"), pricing };
+  const selected = { ...emptyImportSelection, prices: true, allowPrices: true };
+  assert.deepEqual(applyRequest(entry, { catalog_model_id: "astra-id" }, "prices", selected), {
+    source_key: "p:org/m", catalog_model_id: "astra-id", preview_token: "single-preview",
+    apply_parameters: false, apply_prices: true, allow_manual_parameters: false, allow_manual_prices: true,
+  });
+
+  pricing.after.chat.input_tokens.context_tiers.reverse();
+  pricing.before = { chat: { ...pricing.after.chat, input_tokens: {
+    ...pricing.after.chat.input_tokens, context_tiers: [...pricing.after.chat.input_tokens.context_tiers].reverse(),
+  } } };
+  assert.equal(priceUpdateState(pricing, priceRows(pricing), false), "unchanged");
+});
+
+test("服务端可换算的上下文分档默认导入；缺套餐仍显示原档，无法确认的分档不提交", () => {
+  const pricing = astraPricing();
+  const entry = { ...convertiblePreview(), pricing };
+  assert.equal(newModelImportSelection(entry, "add").prices, true);
+  for (const issues of [{ reference: "reference_unavailable" }, { chat: "conflicting_context_tiers" },
+    { chat: "invalid_context_tiers" }, { chat: "unknown_context_threshold" }]) {
+    const unavailable = { ...pricing, issues, available: false, before: null, after: null,
+      source_context_tiers: issues.reference ? pricing.source_context_tiers : [] };
+    const rows = priceRows(unavailable);
+    if (issues.reference) {
+      assert.equal(rows[0].tiers[0].sourcePrice, "$16.000000000000000001 / 百万 Token");
+      assert.equal(rows[0].tiers[0].after, "无此档");
+    } else assert.deepEqual(rows[0].tiers, []);
+    assert.equal(priceUpdateState(unavailable, rows, true), "unavailable");
+    assert.equal(newModelImportSelection({ ...entry, pricing: unavailable }, "add").prices, false);
+    assert.equal(applyRequest({ ...entry, pricing: unavailable }, {}, "add", all).apply_prices, false);
   }
-  assert.equal(importReasonText(null), "");
-  assert.equal(importReasonText(undefined), "");
-  // 未知原因不给裸枚举名。
-  assert.equal(importReasonText("some_new_reason"), "暂不支持同步该模型");
-});
-
-test("手动定价是警告而不是阻断，仍可被显式选择覆盖", () => {
-  const manual = item("a", "updated", { reason: "manual_pricing" });
-  assert.equal(isManualPricingWarning(manual), true);
-  assert.equal(selectable(manual), true, "警告项仍可勾选，但需用户明确选择");
-  assert.match(importReasonText("manual_pricing"), /确认|手动/);
-  assert.equal(isManualPricingWarning(item("b", "updated", { reason: "precision_overflow" })), false);
-});
-
-test("来源健康度区分失败、过期缓存与实时抓取", () => {
-  const base = { url: "https://models.dev/api.json", version: "abc", fetched_at: null, cached: false, error: null };
-  assert.equal(sourceHealth({ ...base }).tone, "muted");
-  assert.match(sourceHealth({ ...base }).text, /最新/);
-  assert.equal(sourceHealth({ ...base, error: "网络错误" }).tone, "error");
-  assert.equal(sourceHealth({ ...base, cached: true, stale: true }).tone, "warning");
-  assert.match(sourceHealth({ ...base, cached: true, stale: true }).text, /缓存/);
-});
-
-test("缓存年龄按量级给出可读文案", () => {
-  assert.equal(cacheAgeText(0), "0 秒前");
-  assert.equal(cacheAgeText(45), "45 秒前");
-  assert.equal(cacheAgeText(120), "2 分钟前");
-  assert.equal(cacheAgeText(7200), "2 小时前");
-  assert.equal(cacheAgeText(172800), "2 天前");
-  // 缺失或非法时不编造时长，交给调用方省略。
-  assert.equal(cacheAgeText(null), "");
-  assert.equal(cacheAgeText(undefined), "");
-  assert.equal(cacheAgeText(-1), "");
-});
-
-test("抓取时间缺失时说明未知而不是 Invalid Date", () => {
-  assert.equal(fetchedAtText(null), "未知");
-  assert.equal(fetchedAtText(undefined), "未知");
-  assert.equal(fetchedAtText("not-a-date"), "未知");
-  assert.match(fetchedAtText("2026-12-12T10:00:00Z"), /\d/);
-});
-
-test("美元报价保留原始单位，不换算货币", () => {
-  assert.equal(usdPriceText(0.3), "$0.3 / 百万 Token");
-  assert.equal(usdPriceText(0), "$0 / 百万 Token");
-  assert.equal(usdPriceText(15), "$15 / 百万 Token");
-  assert.equal(usdPriceText(null), "—");
-  assert.equal(usdPriceText(undefined), "—");
-  // 不出现人民币符号，也不出现汇率字样。
-  assert.doesNotMatch(usdPriceText(1.5), /¥|CNY|汇率/);
-});
-
-test("高精度美元报价按原文展示，不丢失小数位或指数", () => {
-  for (const value of ["0", "0.0000", "0.123456789012345678901", "1.234567890123456789e-40", "1E+309"]) {
-    assert.equal(usdPriceText(value), `$${value} / 百万 Token`);
-  }
-});
-
-test("无效的美元报价不会被展示为金额", () => {
-  for (const value of ["", " ", " 0.2", "0.2\n", "-1", "NaN", "Infinity", "0x10", "1e", "1.2.3",
-    -1, Number.NaN, Number.POSITIVE_INFINITY, false, [], {}]) {
-    assert.equal(usdPriceText(value), "—");
-  }
-});
-
-test("浮点尾差不进入展示", () => {
-  assert.equal(formatDecimal(0.1 + 0.2), "0.3");
-  assert.equal(formatDecimal(0.000001), "0.000001");
-  assert.equal(formatDecimal(Number.NaN), "—");
-  assert.equal(formatDecimal(Number.POSITIVE_INFINITY), "—");
-});
-
-test("预览逐项对比前后积分，并识别是否变化", () => {
-  const rows = previewPriceRows(item("a", "updated", {
-    before: set(policy("llm_input_tokens", 100), policy("llm_output_tokens", 400)),
-    after: set(policy("llm_input_tokens", 150), policy("llm_output_tokens", 400)),
-  }));
-  // 现在固定列出三项（输入、缓存读取、输出），缓存读取前后都没有时为 null。
-  assert.equal(rows.length, 3);
-  assert.deepEqual(rows[0], { capability: "llm_input_tokens", label: "输入",
-    before: 100, after: 150, beforeUnitSize: 1000, afterUnitSize: 1000,
-    unitSize: 1000, unitChanged: false, changed: true, afterMissing: false });
-  assert.deepEqual(rows[2], { capability: "llm_output_tokens", label: "输出",
-    before: 400, after: 400, beforeUnitSize: 1000, afterUnitSize: 1000,
-    unitSize: 1000, unitChanged: false, changed: false, afterMissing: false });
-  assert.equal(rows[1].capability, "llm_cached_input_tokens");
-  assert.equal(rows[1].before, null);
-  assert.equal(rows[1].after, null);
-});
-
-test("新增模型没有基准价时对比为空，并按后端 unit_size 展示", () => {
-  const created = previewPriceRows(item("a", "new", {
-    after: set(policy("llm_input_tokens", "12.5", 1000000), policy("llm_output_tokens", "40", 1000000)),
-  }));
-  assert.equal(created[0].before, null);
-  assert.equal(created[0].after, "12.5");
-  assert.equal(created[0].unitSize, 1000000);
-  assert.equal(created[0].changed, true);
-  // 单位必须原样取后端返回值，前端不得自行假定 1000。
-  assert.equal(created[2].unitSize, 1000000);
-  // 缓存读取在这条预览里没有写入：标记缺失，单位回落到默认值而不冒充有价。
-  assert.equal(created[1].afterMissing, true);
-  assert.equal(created[1].after, null);
-});
-
-test("缺失前后价时不产生虚假的变化", () => {
-  const rows = previewPriceRows(item("a", "skipped", { reason: "missing_cost" }));
-  assert.deepEqual(rows.map((row) => row.changed), [false, false, false]);
-  assert.deepEqual(rows.map((row) => row.before), [null, null, null]);
-  assert.deepEqual(rows.map((row) => row.after), [null, null, null]);
-});
-
-test("价格补零与数字字符串都按原值比较", () => {
-  const rows = previewPriceRows(item("a", "updated", {
-    before: set(policy("llm_input_tokens", "100.00"), policy("llm_output_tokens", "400")),
-    after: set(policy("llm_input_tokens", 100), policy("llm_output_tokens", "400.0000")),
-  }));
-  // 数值语义相同即视为无变化，避免把等价报价标成 update。
-  assert.equal(rows[0].changed, false);
-  assert.equal(rows[1].changed, false);
-});
-
-// 后端单次 selections 上限 500，超出会 422，前端必须分批。
-test("超过 500 条时按上限分批提交", () => {
-  const items = Array.from({ length: 1203 }, (_, index) => ({ model_id: `p:${index}` }));
-  const batches = batchSelections(items);
-  assert.equal(batches.length, 3);
-  assert.deepEqual(batches.map((batch) => batch.length), [500, 500, 203]);
-  // 不丢项、不重复。
-  assert.equal(batches.flat().length, 1203);
-  assert.equal(new Set(batches.flat().map((entry) => entry.model_id)).size, 1203);
-});
-
-test("恰好 500 条为单批，空输入不产生请求", () => {
-  assert.equal(batchSelections(Array.from({ length: 500 }, (_, index) => index)).length, 1);
-  assert.equal(batchSelections(Array.from({ length: 501 }, (_, index) => index)).length, 2);
-  assert.deepEqual(batchSelections([]), []);
-  // 自定义上限也遵守，便于以后调整。
-  assert.deepEqual(batchSelections([1, 2, 3], 2).map((batch) => batch.length), [2, 1]);
+  assert.match(priceIssueText({ chat: "conflicting_context_tiers" })[0], /分档.*不一致/);
+  assert.match(priceIssueText({ chat: "invalid_context_tiers" })[0], /阈值或报价不完整/);
+  assert.match(priceIssueText({ chat: "unknown_context_threshold" })[0], /未提供确切.*阈值/);
 });

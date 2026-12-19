@@ -34,6 +34,8 @@ Rollback preserves the added tables, associations and consumption. Do not restor
 
 ## Release procedure
 
+以下是旧版共享供应商迁移的历史流程。自 #187 起，`models migrate` 不再创建标准模型、连接或映射；已完成的迁移返回零变化，未完成时退出并提示先添加标准模型，再通过供应商管理显式绑定。正常升级不改写或删除既有配置。
+
 1. Preserve the existing images with release tags and back up the database, source and configuration in a protected release directory. Record data-service container IDs and the environment-file checksum.
 2. Build API, Worker and Web without switching the running containers. Stop incoming API traffic and drain in-flight model/worker requests before taking the final database backup.
 3. Run `alembic upgrade head`, then `python -m app.manage models migrate` with the new API image and existing environment. The command imports credentials without printing them and commits only if every active association is valid. A persisted completion marker prevents later workspaces from being accidentally imported on reruns.
@@ -52,3 +54,10 @@ Rollback preserves the added tables, associations and consumption. Do not restor
 
 站点模型设置包含独立版本的思考能力，连接凭据由所属供应商集中管理；问答与 Agent 按请求选择。
 参数适配、默认规则和私有续传边界见 [模型思考配置](model-thinking.md)。
+
+## 标准模型绑定与请求预算
+
+- 发现只建议已存在的标准模型；创建线路须明确提交标准模型 UUID。线路在同一连接内以区分大小写的上游 ID 去重，连接、上游 ID 与标准模型 UUID 在绑定后不可改。重复绑定不覆盖既有配置。
+- 运行时继承标准技术参数；线路的数值上限可进一步收紧，能力和模态取双方已知限制的交集，未声明不等同于明确不支持。旧线路的窗口和输出字段仍可读取。
+- 模型窗口、输入上限及输出上限共同约束请求。模型声明的最大输出不是每轮都要预留的额度；实际最大输出还会扣除这次请求占用的上下文。知识库问答只发送完整且预算内的证据；没有片段可容纳时拒答，不发起生成或预授权。
+- 只有确定未执行才可切到同一标准、同一报价且能处理当前实际输入和整份输出预算的备线。收到响应或存在执行不确定性不改线路；切换后不会放宽已冻结的限制。
