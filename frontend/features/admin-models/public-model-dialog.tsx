@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import Link from "next/link";
 import { ApiError, request } from "../../app/api";
 import { json, Pagination, useAdminResource } from "../../app/admin/admin-ui";
 import { Dialog } from "../../components/ui/dialog";
@@ -9,7 +10,7 @@ import { MODEL_CAPABILITIES, type CatalogModel, type ModelCapability } from "../
 import { capabilityLabels } from "../models/unified-types";
 import { modelKeyError, parameterRows } from "./model-parameters";
 import {
-  applyRequest, directoryPath, emptyImportSelection, priceIssueText, priceRows,
+  applyRequest, directoryPath, emptyImportSelection, newModelImportSelection, priceImportNextStep, priceIssueText, priceRows,
   publicImportEndpoint, publicPageSize, publicReceipt,
   type ImportSelection, type PreviewRequest, type PublicApplyResult, type PublicPage, type PublicPreview, type PublicSource,
 } from "./public-model-catalog";
@@ -60,13 +61,17 @@ export function PublicModelDialog(props: Props) {
     if (!target) return;
     const controller = new AbortController();
     void request<PublicPreview>(`${publicImportEndpoint}/preview`, { ...json(target), signal: controller.signal })
-      .then((data) => { if (!controller.signal.aborted) setPreview(data); })
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        setRevision(newModelImportSelection(data, mode));
+        setPreview(data);
+      })
       .catch((caught: unknown) => {
         if (!controller.signal.aborted) setPreviewError(errorText(caught, "无法预览，请重试"));
       });
     review.current?.focus();
     return () => controller.abort();
-  }, [attempt, target]);
+  }, [attempt, mode, target]);
 
   useEffect(() => {
     if (!target && returnToResults.current) {
@@ -106,7 +111,8 @@ export function PublicModelDialog(props: Props) {
       props.onSuccess(result.model, publicReceipt[result.action]);
     } catch (caught) {
       const code = errorCode(caught);
-      setStale(code === "stale_preview" || code === "identity_conflict" || code === "duplicate_model_key" || code === "source_unavailable");
+      setStale(code === "stale_preview" || code === "identity_conflict" || code === "duplicate_model_key"
+        || code === "source_unavailable" || code === "reference_unavailable" || code === "price_unavailable");
       setApplyError(errorText(caught, "操作失败，请重试"));
     } finally { inFlight.current = false; setBusy(false); }
   }
@@ -116,8 +122,10 @@ export function PublicModelDialog(props: Props) {
   const parameters = preview ? parameterRows(preview.parameters).filter((row) => row.changed || row.manual) : [];
   const prices = preview ? priceRows(preview.pricing, preview.item.prices) : [];
   const issues = preview ? priceIssueText(preview.pricing.issues) : [];
-  const parameterAvailable = !!preview?.parameters.available && parameters.some((row) => row.changed);
-  const priceAvailable = !!preview?.pricing.available && prices.some((row) => row.changed);
+  const defaults = preview ? newModelImportSelection(preview, mode) : emptyImportSelection;
+  const parameterAvailable = mode === "add" ? defaults.parameters : !!preview?.parameters.available && parameters.some((row) => row.changed);
+  const priceAvailable = mode === "add" ? defaults.prices : !!preview?.pricing.available && prices.some((row) => row.changed);
+  const priceUnavailable = !preview?.pricing.available || (mode === "add" && !priceAvailable);
   const parameterSelected = mode === "parameters" ? parameterAvailable : revision.parameters;
   const priceSelected = mode === "prices" ? priceAvailable : revision.prices;
   const selected = { ...revision, parameters: parameterSelected, prices: priceSelected };
@@ -222,10 +230,12 @@ export function PublicModelDialog(props: Props) {
               将沿用「{preview.model?.name}」，不创建新模型，不改动已有参数或价格。</p>}
             {allowImport && mode !== "prices" && <section className="public-model-group" aria-label="公开参数">
               <h4>模型参数</h4>
+              {mode === "add" && !!preview.item.capabilities?.length && <p>
+                公开能力：{preview.item.capabilities.map((value) => capabilityLabels[value]).join("、")}</p>}
               {parameters.length > 0 && <Comparison rows={parameters} preserveManual={!revision.allowParameters} />}
               {Object.keys(preview.parameters.issues ?? {}).length > 0 && <p>公开参数与保留的手动上限不兼容。请核对差异，或手动调整后重试。</p>}
               {!parameterAvailable && <p>没有可更新的公开参数。</p>}
-              {mode === "add" && parameterAvailable && <Choice checked={parameterSelected} disabled={busy}
+              {mode === "add" && <Choice checked={parameterSelected} disabled={busy || !parameterAvailable}
                 onChange={switchParameterSelection}>同时写入公开参数</Choice>}
               {parameterSelected && manualParameters && <><p>默认保留手动设置。</p>
                 <Choice checked={revision.allowParameters} disabled={busy}
@@ -237,9 +247,17 @@ export function PublicModelDialog(props: Props) {
               <Comparison rows={prices} preserveManual={!revision.allowPrices} />
               {preview.reference && <p>按每元 {preview.reference.credits_per_cny} 积分折算，公开美元报价按 1:1 折算为人民币。</p>}
               {issues.length > 0 && <ul>{issues.map((issue) => <li key={issue}>{issue}</li>)}</ul>}
-              {!priceAvailable && <p>没有可更新的公开价格。</p>}
-              {priceAvailable && <p>更新仅影响后续计费，不改历史账单、销售倍率和独立成本价。</p>}
-              {mode === "add" && priceAvailable && <Choice checked={priceSelected} disabled={busy}
+              {priceUnavailable ? <>
+                <p>{issues.length === 0 ? "此来源没有可换算的输入和输出基准售价。" : ""}{priceImportNextStep(preview.pricing.issues,
+                  (mode === "add" ? publicSources.length : sources.length) > 1)}</p>
+                {preview.pricing.issues.reference === "reference_unavailable" && <div className="public-model-recovery">
+                  <Link href="/admin/payments" target="_blank" rel="noopener noreferrer"
+                    className="secondary public-model-next-step">去配置充值档位</Link>
+                  {!stale && <button className="secondary" type="button" disabled={busy} onClick={retry}>重新预览</button>}
+                </div>}
+              </> : !priceAvailable ? <p>已有基准售价与本次换算结果一致。</p>
+                : <p>更新仅影响后续计费，不改历史账单、销售倍率和独立成本价。</p>}
+              {mode === "add" && <Choice checked={priceSelected} disabled={busy || !priceAvailable}
                 onChange={switchPriceSelection}>同时写入公开价格</Choice>}
               {priceSelected && manualPrices && <><p>默认保留手动定价。</p>
                 <Choice checked={revision.allowPrices} disabled={busy}
@@ -299,7 +317,8 @@ function errorText(caught: unknown, fallback: string) {
     case "manual_parameters": return "该模型有手动设置的参数，确认覆盖后才能更新。";
     case "parameter_conflict": return "公开参数与现有上限不兼容。请核对预览或手动修改上限。";
     case "manual_pricing": return "该模型有手动设置的价格，确认覆盖后才能更新。";
-    case "price_unavailable": return "没有可应用的公开报价，可稍后重试或手动定价。";
+    case "reference_unavailable": return "充值参考档位已不可用。请配置充值档位后重新预览。";
+    case "price_unavailable": return "公开报价已无法应用，请重新预览以查看原因，或手动定价。";
     default: return caught instanceof ApiError && caught.status === 403 ? "你没有操作公开模型的权限。" : fallback;
   }
 }

@@ -51,6 +51,8 @@
   gap: var(--form-gap);
 }
 .public-model-back { justify-self: start; }
+.public-model-recovery { display: flex; flex-wrap: wrap; gap: var(--form-gap); }
+.public-model-next-step { display: inline-flex; align-items: center; }
 .public-model-group, .public-model-choices {
   display: grid;
   justify-items: stretch;

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  applyRequest, directoryPath, emptyImportSelection, priceIssueText, priceRows, publicImportEndpoint, supplierReturnPath,
+  applyRequest, directoryPath, emptyImportSelection, hasConvertedBasePrices, newModelImportSelection,
+  priceImportNextStep, priceIssueText, priceRows, publicImportEndpoint, supplierReturnPath,
 } from "../features/admin-models/public-model-catalog.ts";
 import {
   modelKeyError, parameterDraft, parameterPayload, parameterRows, parameterValueText,
@@ -12,6 +13,12 @@ const preview = (resolution, available = true) => ({
   parameters: { available }, pricing: { available },
 });
 const all = { parameters: true, prices: true, allowParameters: true, allowPrices: true };
+const tokenPrice = (credits_per_unit, unit_size = 1_000_000) => ({ unit: "tokens", unit_size, credits_per_unit, enabled: true });
+const convertiblePreview = (resolution = "new") => ({
+  ...preview(resolution),
+  parameters: { available: true, after: { context_window: 8192 } },
+  pricing: { available: true, after: { chat: { input_tokens: tokenPrice("0"), output_tokens: tokenPrice("125.5") } } },
+});
 
 test("公开查询正确编码关键词，并按服务端分页取下一批", () => {
   const url = new URL(directoryPath(" Chat & 预览 ", 3), "https://local.invalid");
@@ -32,11 +39,42 @@ test("公开目录将厂商和能力作为独立筛选，并与关键词和分�
   assert.equal(empty.searchParams.has("capability"), false);
 });
 
-test("单项添加默认不同时写参数或价格，并且只发送一个带令牌的来源", () => {
-  assert.deepEqual(applyRequest(preview("new"), { source_key: "p:org/m", model_key: "org/m" }, "add", emptyImportSelection), {
+test("首次单项添加默认写入可用参数和转换后的基准价，不授权覆盖", () => {
+  const entry = convertiblePreview();
+  assert.deepEqual(applyRequest(entry, { source_key: "p:org/m", model_key: "org/m" }, "add", newModelImportSelection(entry, "add")), {
     source_key: "p:org/m", preview_token: "single-preview", model_key: "org/m",
-    apply_parameters: false, apply_prices: false, allow_manual_parameters: false, allow_manual_prices: false,
+    apply_parameters: true, apply_prices: true, allow_manual_parameters: false, allow_manual_prices: false,
   });
+});
+
+test("每项可单独取消，切换预览时不继承旧选择或覆盖授权", () => {
+  const entry = convertiblePreview();
+  const defaults = newModelImportSelection(entry, "add");
+  const parameterOnly = applyRequest(entry, {}, "add", { ...defaults, prices: false });
+  assert.equal(parameterOnly.apply_parameters, true);
+  assert.equal(parameterOnly.apply_prices, false);
+  const priceOnly = applyRequest(entry, {}, "add", { ...defaults, parameters: false });
+  assert.equal(priceOnly.apply_parameters, false);
+  assert.equal(priceOnly.apply_prices, true);
+  const anotherSource = { ...entry, pricing: { ...entry.pricing, available: false } };
+  assert.deepEqual(newModelImportSelection(anotherSource, "add"), { ...emptyImportSelection, parameters: true });
+  assert.deepEqual(newModelImportSelection(convertiblePreview("existing"), "add"), emptyImportSelection);
+  assert.deepEqual(newModelImportSelection(convertiblePreview("ambiguous"), "add"), emptyImportSelection);
+  assert.deepEqual(newModelImportSelection(entry, "prices"), emptyImportSelection);
+});
+
+test("空参数和无法换算的报价不默认选用；明确的 false、空数组和零价不丢失", () => {
+  const entry = convertiblePreview();
+  const noReference = { ...entry, parameters: { available: true, after: { context_window: null } },
+    pricing: { available: false, after: {}, issues: { reference: "reference_unavailable" } } };
+  assert.deepEqual(newModelImportSelection(noReference, "add"), emptyImportSelection);
+  const partial = { chat: { input_tokens: tokenPrice("0") } };
+  assert.equal(hasConvertedBasePrices(partial), false);
+  assert.equal(hasConvertedBasePrices(entry.pricing.after), true);
+  assert.deepEqual(newModelImportSelection({ ...entry, parameters: { available: true, after: { supports_tools: false, input_modalities: [] } },
+    pricing: { available: true, after: partial } }, "add"), { ...emptyImportSelection, parameters: true });
+  assert.deepEqual(newModelImportSelection({ ...noReference, item: { ...entry.item, capabilities: ["embedding"] } }, "add"),
+    { ...emptyImportSelection, parameters: true });
 });
 
 test("复用已有模型不能顺带改价或改参数，且保留显式选中的标准模型归属", () => {
@@ -59,6 +97,22 @@ test("两个更新入口严格隔离，未获准或不可用的组不写入", ()
   assert.equal(prices.apply_prices, true);
   assert.equal(prices.allow_manual_prices, true);
   assert.equal(applyRequest(preview("existing", false), {}, "prices", all).apply_prices, false);
+  assert.equal(applyRequest(convertiblePreview("ambiguous"), {}, "prices", all).apply_prices, false);
+});
+
+test("既有模型无能力或价格时可单独补价；缺价给出原因和下一步", () => {
+  const entry = { ...convertiblePreview("existing"), model: { capabilities: [], prices: {} } };
+  assert.equal(hasConvertedBasePrices(entry.model.prices), false);
+  const body = applyRequest(entry, { catalog_model_id: "existing-id" }, "prices", { ...emptyImportSelection, prices: true });
+  assert.equal(body.catalog_model_id, "existing-id");
+  assert.equal(body.apply_parameters, false);
+  assert.equal(body.apply_prices, true);
+  assert.equal(body.allow_manual_prices, false);
+  assert.match(priceImportNextStep({ reference: "reference_unavailable" }, false), /配置充值档位后重新预览/);
+  assert.match(priceImportNextStep({ chat: "tiered_cost" }, true), /换一个公开来源.*手动定价/);
+  assert.match(priceImportNextStep({ chat: "legacy_price_conflict" }, false), /处理旧售价/);
+  assert.deepEqual(priceIssueText({ input_audio: "unsupported_cost_dimension", chat: "unsupported_price_schema" }),
+    ["音频输入：此项独立报价不自动导入", "公开报价格式无法安全换算为基准售价"]);
 });
 
 test("供应商回跳只回当前站点线路，不隐式提交绑定", () => {
