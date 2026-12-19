@@ -67,7 +67,8 @@ def payload(config, messages, temperature=0.0, *, tools=None, tool_choice="auto"
                 "name": call["function"]["name"], "arguments": call["function"]["arguments"]})
     result = {"model": config.model, "input": items, "store": False,
               "include": ["reasoning.encrypted_content"]}
-    if config.thinking.kind == "effort":
+    # 未选档位时由上游决定；不要发送空值改变默认语义。
+    if config.thinking.kind == "effort" and config.thinking.value is not None:
         result["reasoning"] = {"effort": config.thinking.value}
     if config.max_output_tokens:
         result["max_output_tokens"] = config.max_output_tokens
@@ -91,7 +92,7 @@ def usage(raw):
     from .client import _parse_usage
     if not isinstance(raw, dict):
         return None
-    # 保留供应商返回的总量；明细不额外加入总输入，也不据时长推断供应商费用。
+    # 使用供应商总量；音频输入或推理输出明细都不重复加入，也不据时长推断费用。
     return _parse_usage({"prompt_tokens": raw.get("input_tokens"),
         "completion_tokens": raw.get("output_tokens"), "total_tokens": raw.get("total_tokens"),
         "prompt_tokens_details": raw.get("input_tokens_details"),
