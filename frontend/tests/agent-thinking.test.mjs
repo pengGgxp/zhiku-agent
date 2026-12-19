@@ -4,7 +4,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { runInNewContext } from "node:vm";
 import test from "node:test";
 import { resolveAgentThinking, scopedThinkingOverride } from "../features/chat/agent-thinking.ts";
-import { planAttachments, resolveWebSearch } from "../features/chat/agent-media.ts";
+import { acceptsAttachments, mediaForThinking, planAttachments, plannedRouteSupportsTools, resolveWebSearch, supportsMedia, validateMediaBatch } from "../features/chat/agent-media.ts";
 
 const options = ["low", "medium", "high", "xhigh", "max"].map(id => ({ id, label: id, detail: "" }));
 const astra = { kind: "effort", source: "inherited", version: 41, default_option_id: null, options };
@@ -97,4 +97,56 @@ test("同价工具线路必须同时支持附件；扩展在不兼容时仍可�
   assert.match(slash, /onChange\(\{ \.\.\.effective, skill_ids: \[\.\.\.effective\.skill_ids, item\.id\]/);
   assert.match(extensions, /!supportsTools && !effective\.mcp_server_ids\.includes\(item\.id\)/);
   assert.match(extensions, /skill_ids: effective\.skill_ids\.filter\(id => id !== item\.id\)/);
+});
+
+const scan = { id: "scan", filename: "scan.pdf", size_bytes: 10, content_type: "application/pdf", kind: "document", text_fallback_available: false };
+const nativeTools = { input_modalities: ["text", "pdf"], supports_tools: true };
+
+function currentMedia(model, optionId) {
+  return mediaForThinking(model, resolveAgentThinking(model.thinking, { version: model.thinking.version, optionId }).optionId);
+}
+
+test("默认 CC 不借 Responses 默认 low；选共同 high 后原生 PDF 和工具可同时发送，重置不丢附件", () => {
+  const model = { ...available(cc), thinking: astra, input_modality_options_by_thinking_option: { high: [cc, nativeTools] } };
+  const draft = Object.freeze([Object.freeze(scan)]);
+  const initial = currentMedia(model, "");
+  assert.equal(supportsMedia(initial, "pdf"), false);
+  assert.match(planAttachments(draft, initial, true).error, /没有可提取的文字/);
+  const high = currentMedia(model, "high");
+  assert.equal(high.supports_tools, false, "首条 CC 保持默认不联网");
+  assert.equal(supportsMedia(high, "pdf"), true);
+  assert.deepEqual(planAttachments(draft, high, true), { error: "", modes: { scan: "native_pdf" } });
+  assert.equal(plannedRouteSupportsTools([], high, {}, false), false);
+  assert.equal(plannedRouteSupportsTools(draft, high, { scan: "native_pdf" }, false), true);
+  assert.equal(resolveWebSearch("on", true, !planAttachments(draft, high, true).error), true);
+  const reset = currentMedia(model, "");
+  assert.strictEqual(reset, initial);
+  assert.match(planAttachments(draft, reset, true).error, /切换到支持原生 PDF 的思考档位/);
+  assert.deepEqual(draft, [scan]);
+});
+
+test("能用工具和 PDF 的默认不会借给不兼容的显式档，文本 PDF 只在确有文字时可降级", () => {
+  const model = { ...available(nativeTools), thinking: astra, supports_tools: true,
+    input_modality_options_by_thinking_option: { high: [cc], max: [] } };
+  assert.equal(currentMedia(model, "").supports_tools, true);
+  assert.equal(planAttachments([scan], currentMedia(model, ""), true).modes.scan, "native_pdf");
+  const high = currentMedia(model, "high");
+  assert.match(planAttachments([], high, true).error, /当前思考档位不支持所选工具/);
+  assert.deepEqual(planAttachments([{ ...scan, text_fallback_available: true }], high), { error: "", modes: { scan: "parsed_text" } });
+  assert.match(planAttachments([], currentMedia(model, "max")).error, /没有可用线路/);
+  assert.match(planAttachments([], currentMedia(model, "low")).error, /没有可用线路/);
+  assert.match(validateMediaBatch([{ name: "photo.png", size: 12 }], [], currentMedia(model, "low")), /切换思考档位/);
+  assert.equal(currentMedia(model, "low").supports_tools, false);
+  assert.equal(acceptsAttachments(currentMedia(model, "low")), false);
+});
+
+test("具体默认档也按实际请求 ID 查找；旧目录没有逐档表时保持原兼容行为", () => {
+  const model = { ...available(cc), thinking: manual, input_modality_options_by_thinking_option: { medium: [nativeTools] } };
+  assert.deepEqual(payload("manual", manual), { model_id: "manual", thinking_config_version: 41, thinking_option_id: "medium" });
+  assert.equal(currentMedia(model, "").supports_tools, true);
+  const legacy = { ...model, input_modality_options_by_thinking_option: undefined };
+  assert.strictEqual(currentMedia(legacy, "medium"), legacy);
+  assert.match(workspace, /useMemo\(\(\) => mediaForThinking\(model, thinkingId\), \[model, thinkingId\]\)/);
+  assert.match(workspace, /attachments\.add\(files, selectedModel\)/);
+  assert.match(workspace, /selectResource\(item, selectedModel\)/);
 });

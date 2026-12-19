@@ -11,6 +11,16 @@ export type ChatAttachment = {
 type MediaKind = "image" | "pdf" | "audio" | "document";
 type FileInfo = { name: string; contentType?: string; size: number };
 
+/** 使用与本次请求的 option ID 完全一致的线路集合，不用默认档补缺。 */
+export function mediaForThinking<T extends MediaModel & Pick<PublicModel, "input_modality_options_by_thinking_option">>(model: T | undefined, optionId: string): T | undefined {
+  const byOption = model?.input_modality_options_by_thinking_option;
+  if (!model || !optionId || !byOption) return model;
+  const options = Object.hasOwn(byOption, optionId) ? byOption[optionId] : [];
+  const primary = options[0];
+  return { ...model, input_modality_options: options, input_modalities: primary?.input_modalities ?? [],
+    supports_attachments: primary?.supports_attachments ?? false, supports_tools: primary?.supports_tools === true };
+}
+
 export function mediaKind(name: string, type = ""): MediaKind | null {
   if (/\.(png|jpe?g|webp)$/i.test(name) || /^(image\/png|image\/jpeg|image\/webp)$/.test(type)) return "image";
   if (/\.pdf$/i.test(name) || type === "application/pdf") return "pdf";
@@ -31,6 +41,16 @@ export function supportsMedia(model: MediaModel | undefined, kind: ChatInputModa
   return profiles(model).some(option => option.supports_attachments !== false && option.input_modalities.includes(kind));
 }
 
+export function plannedRouteSupportsTools(items: ChatAttachment[], model: MediaModel | undefined, modes: Record<string, PdfInputMode>, requireTools: boolean) {
+  const required = new Set(items.flatMap(item => item.kind === "image" || item.kind === "audio" ? [item.kind] : []));
+  const nativePdf = Object.values(modes).includes("native_pdf");
+  const route = profiles(model).find(option => (!items.length || option.supports_attachments !== false)
+    && (!requireTools || (option.supports_tools ?? model?.supports_tools) !== false)
+    && (!nativePdf || option.input_modalities.includes("pdf"))
+    && [...required].every(kind => option.input_modalities.includes(kind)));
+  return !!route && (route.supports_tools ?? model?.supports_tools) !== false;
+}
+
 export type WebSearchMode = "auto" | "on" | "off";
 
 export function resolveWebSearch(mode: WebSearchMode, available: boolean, toolsFit: boolean) {
@@ -46,11 +66,11 @@ export function modelMediaLabel(model: MediaModel) {
 
 export function mediaBlockReason(kind: MediaKind, model: MediaModel | undefined, fallback?: boolean) {
   if (!model?.available) return "请先选择可用的模型。";
-  if (!acceptsAttachments(model)) return "当前模型不支持附件，请切换模型或移除附件。";
-  if (kind === "image" && !supportsMedia(model, "image")) return "当前模型不支持图片，请切换模型或移除图片。";
-  if (kind === "audio" && !supportsMedia(model, "audio")) return "当前模型不支持音频，请切换模型或移除音频。";
+  if (!acceptsAttachments(model)) return "当前思考设置不支持附件，请切换思考档位或模型，或移除附件。";
+  if (kind === "image" && !supportsMedia(model, "image")) return "当前思考设置不支持图片，请切换思考档位或模型，或移除图片。";
+  if (kind === "audio" && !supportsMedia(model, "audio")) return "当前思考设置不支持音频，请切换思考档位或模型，或移除音频。";
   if (kind === "pdf" && !supportsMedia(model, "pdf") && fallback === false)
-    return "此 PDF 没有可提取的文字，请切换到支持原生 PDF 的模型或移除该文件。";
+    return "此 PDF 没有可提取的文字，请切换到支持原生 PDF 的思考档位或模型，或移除该文件。";
   return "";
 }
 
@@ -77,6 +97,8 @@ export function attachmentDecision(item: ChatAttachment, model?: MediaModel): { 
 }
 
 export function planAttachments(items: ChatAttachment[], model?: MediaModel, requireTools = false) {
+  if (model?.available && model.input_modality_options?.length === 0)
+    return { error: "当前思考档位没有可用线路，请切换思考档位或模型。", modes: {} };
   const pdfs: ChatAttachment[] = [];
   const required = new Set<ChatInputModality>();
   for (const item of items) {
@@ -90,11 +112,11 @@ export function planAttachments(items: ChatAttachment[], model?: MediaModel, req
   }
   const fitting = profiles(model).filter(option => (!items.length || option.supports_attachments !== false)
     && [...required].every(kind => option.input_modalities.includes(kind)));
-  if (items.length && !fitting.length) return { error: "当前模型没有可同时处理这些附件的线路，请移除部分附件或切换模型。", modes: {} };
+  if (items.length && !fitting.length) return { error: "当前思考档位没有可同时处理这些附件的线路，请移除部分附件或切换思考档位或模型。", modes: {} };
   const candidates = requireTools ? fitting.filter(option => (option.supports_tools ?? model?.supports_tools) !== false) : fitting;
   if (requireTools && !candidates.length) return { error: items.length
-    ? "当前模型无法同时使用这些附件和工具，请关闭联网、移除扩展或引用，或更换模型。"
-    : "当前模型不支持所选工具，请关闭联网、移除扩展或引用，或更换模型。", modes: {} };
+    ? "当前思考档位无法同时使用这些附件和工具，请切换思考档位或模型，或关闭联网、移除扩展或引用。"
+    : "当前思考档位不支持所选工具，请切换思考档位或模型，或关闭联网、移除扩展或引用。", modes: {} };
   const mode: PdfInputMode = candidates.some(option => option.input_modalities.includes("pdf")) ? "native_pdf" : "parsed_text";
   const modes = Object.fromEntries(pdfs.map(item => [item.id, mode]));
   return { error: "", modes };

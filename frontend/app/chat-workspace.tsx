@@ -65,7 +65,7 @@ import { acceptContextState } from "./conversation-context-state";
 import { activityItem, appendActivity, appendText, processBlocks, updateThinking, type DisplayBlock, type ToolEvent } from "./conversation-display";
 import "./conversation-experience.css";
 import { AttachmentButton, DraftAttachments, MessageAttachments, useChatAttachments, type ChatAttachment } from "./chat-attachments";
-import { acceptsAttachments, planAttachments, resolveWebSearch, type WebSearchMode } from "../features/chat/agent-media";
+import { acceptsAttachments, mediaForThinking, planAttachments, plannedRouteSupportsTools, resolveWebSearch, type WebSearchMode } from "../features/chat/agent-media";
 import { resolveAgentThinking, scopedThinkingOverride, type ThinkingOverride } from "../features/chat/agent-thinking";
 
 type Library = {
@@ -600,7 +600,11 @@ export function ChatWorkspace({
     return () => { save(); window.removeEventListener("pagehide", save); window.removeEventListener("rag-session-expired", clear); window.removeEventListener("rag-session-ended", clear); };
   }, []);
   viewRef.current = conversation;
-  const selectedModel = modelOptions?.models.find(item => item.id === modelId);
+  const model = modelOptions?.models.find(item => item.id === modelId);
+  const capability = model?.thinking;
+  const thinking = resolveAgentThinking(capability, scopedThinkingOverride(thinkingOverride, draftRouteKey, modelId, capability));
+  const { version: thinkingVersion, optionId: thinkingId } = thinking;
+  const selectedModel = useMemo(() => mediaForThinking(model, thinkingId), [model, thinkingId]);
   const toolPlan = planAttachments(attachments.ready, selectedModel, true);
   const toolsFit = !!selectedModel?.available && !toolPlan.error;
   const draftWebSearch = resolveWebSearch(webMode, webAvailable, toolsFit);
@@ -608,15 +612,14 @@ export function ChatWorkspace({
     : draftExtensions ?? (!toolsFit ? noExtensions : null);
   const extensionScope = selectedExtensions ? `${selectedExtensions.skill_ids.join(",")}:${selectedExtensions.mcp_server_ids.join(",")}` : "";
   const draftRequiresTools = draftWebSearch === true || hasSelectedExtensions(selectedExtensions) || documentMentions.length > 0;
+  const draftMedia = draftRequiresTools ? toolPlan : planAttachments(attachments.ready, selectedModel);
   const webUnavailableError = webMode === "on" && !webAvailable ? "联网搜索暂不可用，请关闭联网后重试。" : "";
-  const autoWebActive = webMode === "auto" && webAvailable && toolsFit && selectedModel?.supports_tools !== false;
+  const autoWebActive = webMode === "auto" && webAvailable && !draftMedia.error
+    && plannedRouteSupportsTools(attachments.ready, selectedModel, draftMedia.modes, draftRequiresTools);
   const webStatus = webFailed ? "联网状态加载失败，点击重试" : !webAvailable ? "联网搜索暂不可用"
     : webMode === "on" ? "联网已开启 · 按有效调用计费"
     : webMode === "off" ? "联网已关闭" : autoWebActive ? "自动联网 · 按有效调用计费"
     : toolsFit ? "默认不联网，点击开启" : "此请求无法联网";
-  const capability = selectedModel?.thinking;
-  const thinking = resolveAgentThinking(capability, scopedThinkingOverride(thinkingOverride, draftRouteKey, modelId, capability));
-  const { version: thinkingVersion, optionId: thinkingId } = thinking;
   const refreshThinkingConflict = useCallback((error: unknown) => {
     if (!(error instanceof ApiError) || error.status !== 409 || !error.message.includes("思考配置")) return false;
     setThinkingOverride(null);
@@ -642,7 +645,7 @@ export function ChatWorkspace({
   useEffect(() => {
     const controller = new AbortController();
     setContextError("");
-    if (!conversation?.id || !selectedModel?.available || modelLoading || modelError || thinkingStale) {
+    if (!conversation?.id || !selectedModel?.available || selectedModel.input_modality_options?.length === 0 || modelLoading || modelError || thinkingStale) {
       setContextLoading(false);
       setContextInfo({ ...emptyContext, capacity: selectedModel?.context_capacity ?? null,
         outputReserve: selectedModel?.max_output_tokens ?? null });
@@ -1411,7 +1414,6 @@ export function ChatWorkspace({
   const running = asking || !!conversation?.active_request_id;
   const activeTurn = conversation?.active_request_id ?? generation.current?.requestId;
   const draftReferencesDisabled = loading || (running && !conversation?.active_request_id);
-  const draftMedia = draftRequiresTools ? toolPlan : planAttachments(attachments.ready, selectedModel);
   function addAttachmentFiles(files: File[]) {
     if (draftReferencesDisabled || modelLoading) return;
     const error = attachments.add(files, selectedModel);
@@ -1835,7 +1837,7 @@ export function ChatWorkspace({
             {!modelLoading && (draftMedia.error || webUnavailableError) &&
               <p className="chat-attachment-warning" role="alert">{draftMedia.error || webUnavailableError}</p>}
             {selectedModel?.available && !acceptsAttachments(selectedModel) && !draftMedia.error &&
-              <p className="chat-attachment-warning" role="status">当前模型不支持附件，可切换模型后添加。</p>}
+              <p className="chat-attachment-warning" role="status">当前思考设置不支持附件，可切换档位或模型后添加。</p>}
             <DocumentMentionMenu key={`mentions:${session.user.id}:${conversation?.id ?? "draft"}`} ref={mentionMenu}
               draft={question} caret={caret} disabled={draftReferencesDisabled || extensionBusy}
               supportsTools={toolsFit}
@@ -1907,7 +1909,7 @@ export function ChatWorkspace({
             </div>
             <div className="composer-footer">
               <AttachmentButton disabled={draftReferencesDisabled || modelLoading || !acceptsAttachments(selectedModel)} model={selectedModel}
-                disabledReason={selectedModel?.available && !acceptsAttachments(selectedModel) ? "当前模型不支持附件" : undefined}
+                disabledReason={selectedModel?.available && !acceptsAttachments(selectedModel) ? "当前思考设置不支持附件" : undefined}
                 select={item => attachments.selectResource(item, selectedModel)} add={addAttachmentFiles} />
               <RequestModelPicker models={modelOptions?.models ?? []} modelId={modelId} thinking={thinking}
                 loading={modelLoading} disabled={running || loading || modelLoading || !!modelError}

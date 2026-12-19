@@ -396,6 +396,7 @@ export type PublicModel = {
   supports_images?: boolean;
   input_modalities?: ChatInputModality[];
   input_modality_options?: ChatInputProfile[];
+  input_modality_options_by_thinking_option?: Record<string, ChatInputProfile[]>;
   output_modalities?: "text"[];
   supports_attachments?: boolean;
   supports_tools?: boolean;
