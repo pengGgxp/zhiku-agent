@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, field_validator, model_validator
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 
@@ -16,7 +16,8 @@ from app.billing.catalog_prices import CHAT
 from app.billing.model_pricing import ModelMultiplier, get_model
 from app.billing.model_readiness import (ReadinessFilter, describe_lines, load_model_readiness,
                                         pricing_comparison, read_readiness_detail)
-from app.billing.pricing import settings_locked
+from app.billing.pricing import (ContextPriceTier, MAX_CONTEXT_TIERS, ordered_context_tiers,
+                                 preserve_context_tiers, settings_locked)
 from app.identity.site_auth import site_admin
 from app.infra.db import get_db
 from app.model_catalog.parameters import TechnicalParameters
@@ -56,6 +57,9 @@ class Price(Input):
     credits_per_unit: Rate | None = None
     enabled: bool = True
     specs: list[Spec] = Field(default_factory=list, max_length=100)
+    context_tiers: list[ContextPriceTier] = Field(default_factory=list, max_length=MAX_CONTEXT_TIERS)
+
+    _sort_tiers = field_validator("context_tiers")(ordered_context_tiers)
 
     @model_validator(mode="before")
     @classmethod
@@ -66,6 +70,8 @@ class Price(Input):
 
     @model_validator(mode="after")
     def check_shape(self):
+        if self.context_tiers and (self.unit != "tokens" or self.credits_per_unit is None):
+            raise ValueError("上下文档位需要按 Token 计价的基础费率")
         if self.unit == "spec":
             if self.credits_per_unit is not None or not self.specs or len({s.key for s in self.specs}) != len(self.specs):
                 raise ValueError("请填写唯一规格的价格，不要同时填写统一单价")
@@ -129,6 +135,8 @@ class Prices(Input):
             allowed = {"images", "spec"} if key.startswith("image_") else {"tokens", "requests", "free"}
             if value and value.unit not in allowed:
                 raise ValueError(f"{key} 的计价单位不受支持")
+            if value and value.context_tiers:
+                raise ValueError("仅 Chat 价格支持上下文档位")
         return self
 
     def stored(self):
@@ -139,8 +147,11 @@ class Prices(Input):
             if chat.get(field) is not None:
                 item = chat[field].copy()
                 item.pop("specs", None)
+                if "context_tiers" not in getattr(self.chat, field).model_fields_set:
+                    item.pop("context_tiers", None)
                 prices[key] = {"capability": key, **item}
-        return {key: value for key, value in prices.items() if value is not None}
+        return {key: ({k: v for k, v in value.items() if k != "context_tiers"} if key not in CHAT_FIELDS else value)
+                for key, value in prices.items() if value is not None}
 
 
 class SalesPrices(Prices):
@@ -183,8 +194,12 @@ def wire_prices(prices, multiplier=Decimal(1)):
     """仅输出规范价格字段，包含尚未配置或已停用的历史项。"""
     def scalar(item):
         value = item.get("credits_per_unit")
-        return {"unit": item["unit"], "unit_size": item["unit_size"], "enabled": item.get("enabled", True),
-                "credits_per_unit": decimal_string(Decimal(str(value)) * multiplier) if value is not None else None}
+        result = {"unit": item["unit"], "unit_size": item["unit_size"], "enabled": item.get("enabled", True),
+                  "credits_per_unit": decimal_string(Decimal(str(value)) * multiplier) if value is not None else None}
+        if tiers := item.get("context_tiers"):
+            result["context_tiers"] = [{"above_tokens": tier["above_tokens"], "credits_per_unit": decimal_string(
+                Decimal(str(tier["credits_per_unit"])) * multiplier)} for tier in tiers]
+        return result
 
     result = {}
     for key in ("image_generation", "image_edit", "embedding", "rerank"):
@@ -201,6 +216,15 @@ def wire_prices(prices, multiplier=Decimal(1)):
 
 def raw_chat_price(prices, key):
     return (prices.get("chat") or {}).get(CHAT_FIELDS[key]) or prices.get(key)
+
+
+def preserve_chat_context_tiers(previous, proposed):
+    result = dict(proposed)
+    for key in CHAT_FIELDS:
+        row = preserve_context_tiers(raw_chat_price(previous, key), result.get(key))
+        if row is not None:
+            result[key] = row
+    return result
 
 
 def active_sources(db, model_id):
@@ -375,7 +399,8 @@ def update_model(identifier: UUID, payload: ModelUpdate, db=Depends(get_db), act
     if (payload.prices is not None and wire_prices(payload.prices.stored()) != wire_prices(row.prices)
             or payload.sales_multiplier is not None and payload.sales_multiplier != row.sales_multiplier):
         raise HTTPException(409, "请先预览并确认统一售价")
-    costs = payload.cost_prices.stored() if payload.cost_prices is not None else row.cost_prices
+    costs = (preserve_chat_context_tiers(row.cost_prices, payload.cost_prices.stored())
+             if payload.cost_prices is not None else row.cost_prices)
     capabilities = row.capabilities if payload.capabilities is None else payload.capabilities
     parameters = row.technical_parameters
     if "technical_parameters" in payload.model_fields_set:
@@ -406,7 +431,7 @@ def update_model(identifier: UUID, payload: ModelUpdate, db=Depends(get_db), act
 
 
 def preview_state(row, mappings, payload, connection_versions):
-    proposed = payload.prices.stored()
+    proposed = preserve_chat_context_tiers(row.prices, payload.prices.stored())
     before_base, after_base = wire_prices(row.prices), wire_prices(proposed)
     # 目录可预先保存尚未启用能力的售价；编辑其它能力时不能改写或丢弃待用价格。
     staged = set(before_base) - set(row.capabilities)

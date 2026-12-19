@@ -72,6 +72,26 @@ def test_manual_token_defaults_only_apply_when_unit_size_is_omitted():
     assert prices["image_generation"]["unit_size"] == 1
 
 
+def test_context_tiers_sort_and_validate_in_manual_and_legacy_schemas():
+    from app.billing.pricing import ModelPrice, TemplatePrice
+
+    tiers = [{"above_tokens": 272000, "credits_per_unit": "2.5011"}, {"above_tokens": 100000, "credits_per_unit": "0"}]
+    price = {"unit": "tokens", "credits_per_unit": "1.25", "context_tiers": tiers}
+    stored = unified_models.Prices.model_validate({"chat": {"output_tokens": price}}).stored()
+    assert stored["llm_output_tokens"]["context_tiers"] == tiers[::-1]
+    wire = unified_models.wire_prices(stored, Decimal("2.5"))
+    assert wire["chat"]["output_tokens"]["context_tiers"] == [{"above_tokens": 100000, "credits_per_unit": "0"},
+                                                           {"above_tokens": 272000, "credits_per_unit": "6.25275"}]
+    legacy = {**price, "capability": "llm_output_tokens", "unit_size": 1000}
+    assert ModelPrice.model_validate(legacy).context_tiers[-1].above_tokens == 272000
+    with pytest.raises(ValueError):
+        TemplatePrice.model_validate(legacy)
+    with pytest.raises(ValueError):
+        ModelPrice.model_validate({**legacy, "context_tiers": tiers[:1] * 2})
+    with pytest.raises(ValueError):
+        unified_models.Prices.model_validate({"embedding": price})
+
+
 def test_catalog_usage_is_frozen_idempotent_and_preserves_pending(auth_postgres):
     with Session(auth_postgres) as db:
         actor = account(db, 5)

@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.billing.amounts import SCALE, decimal_string
 from app.billing.calculator import package_read, reference_package
-from app.billing.pricing import settings_locked
+from app.billing.pricing import MAX_CONTEXT_THRESHOLD, MAX_CONTEXT_TIERS, settings_locked
 from app.billing.unified_models import (CHAT_FIELDS, TOKEN_UNIT_SIZE, Capability, ModelKey, active_sources,
                                          raw_chat_price, read_model, wire_prices)
 from app.identity.site_auth import site_admin
@@ -388,7 +388,10 @@ def _chat_policy(prices):
     return {key: {"capability": key, "unit": price["unit"], "unit_size": price["unit_size"],
                    "credits_per_unit": (decimal_string(Decimal(str(price["credits_per_unit"])))
                                         if price.get("credits_per_unit") is not None else None),
-                   "enabled": price.get("enabled", True)}
+                   "enabled": price.get("enabled", True),
+                   **({"context_tiers": [{"above_tokens": tier["above_tokens"], "credits_per_unit": decimal_string(
+                       Decimal(str(tier["credits_per_unit"])))} for tier in price["context_tiers"]]}
+                      if price.get("context_tiers") else {})}
             for key in CHAT_FIELDS if (price := raw_chat_price(prices, key))}
 
 
@@ -396,39 +399,95 @@ def _replace_chat(prices, chat):
     return {**{key: value for key, value in prices.items() if key not in CHAT_FIELDS and key != "chat"}, **chat}
 
 
-def _candidate_prices(entry, rate):
+def _context_tiers(cost):
+    """读取精确阈值，并校验旧字段只是在复制可识别的结构化档。"""
+    rows = cost.get("tiers")
+    compatibility = cost.get("context_over_200k")
+    if cost.get("tier") is not None:
+        return [], "invalid_context_tiers"
+    if rows is None or rows == []:
+        return [], "unknown_context_threshold" if compatibility is not None else None
+    if not isinstance(rows, list) or len(rows) > MAX_CONTEXT_TIERS:
+        return [], "invalid_context_tiers"
+    result, seen = [], set()
+    for row in rows:
+        if not isinstance(row, dict) or set(row) - {"tier"} - PRICE_FIELDS.keys() - INDEPENDENT_COST_FIELDS:
+            return [], "invalid_context_tiers"
+        tier = row.get("tier")
+        if not isinstance(tier, dict) or set(tier) - {"type", "size"} or tier.get("type", "context") != "context":
+            return [], "invalid_context_tiers"
+        threshold = tier.get("size")
+        if type(threshold) is not int or not 0 <= threshold <= MAX_CONTEXT_THRESHOLD:
+            return [], "invalid_context_tiers"
+        if threshold in seen:
+            return [], "conflicting_context_tiers"
+        seen.add(threshold)
+        rates = {key: value for key, value in row.items() if key != "tier"}
+        if any(_cost(value)[1] for value in rates.values()) or not {"input", "output"} <= rates.keys():
+            return [], "invalid_context_tiers"
+        result.append({"above_tokens": threshold, "prices": rates})
+    if compatibility is not None:
+        # models.dev 的 v1 投影复制原始顺序中第一个达到 200K 的档位，而不是固定 200K。
+        projected = next((row["prices"] for row in result if row["above_tokens"] >= 200_000), None)
+        if (not isinstance(compatibility, dict) or projected is None or set(projected) != set(compatibility)
+                or any(_cost(compatibility[key]) != _cost(value) for key, value in projected.items())):
+            return [], "conflicting_context_tiers"
+    return sorted(result, key=lambda row: row["above_tokens"]), None
+
+
+def _candidate_prices(entry, rate, *, source_tiers=None):
     cost = entry["prices"]
     if "chat" not in entry["capabilities"]:
         return {}, {"chat": "unsupported_chat"}, False
     if not isinstance(cost, dict):
         return {}, {"chat": _cost(cost)[1] or "invalid_price"}, False
-    if any(cost.get(key) is not None for key in TIER_COST_FIELDS - {"tiers"}) or cost.get("tiers") not in (None, []):
-        return {}, {"chat": "tiered_cost"}, False
     if set(cost) - PRICE_FIELDS.keys() - INDEPENDENT_COST_FIELDS - TIER_COST_FIELDS:
         # 未知字段可能改变文本价格，不能假设与基础价无关。
         return {}, {"chat": "unsupported_price_schema"}, False
-    issues = {key: "unsupported_cost_dimension" for key in sorted(cost.keys() & INDEPENDENT_COST_FIELDS)
-              if cost[key] is not None}
+    tiers, tier_issue = source_tiers if source_tiers is not None else _context_tiers(cost)
+    if tier_issue:
+        return {}, {"chat": tier_issue}, False
+    extra = {key for row in [cost, *(tier["prices"] for tier in tiers)] for key in INDEPENDENT_COST_FIELDS
+             if row.get(key) is not None}
+    issues = dict.fromkeys(sorted(extra), "unsupported_cost_dimension")
     if rate is None:
         return {}, {**issues, "reference": "reference_unavailable"}, False
     prices = {}
     for source_field, field in PRICE_FIELDS.items():
+        has_tier = any(source_field in tier["prices"] for tier in tiers)
         if source_field in ("cache_read", "cache_write") and cost.get(source_field) is None:
+            if has_tier:
+                return {}, {**issues, field: "missing_cost"}, False
             continue
         raw, reason = _cost(cost.get(source_field))
         if reason == "tiered_cost":
             # 缓存价分层时也不能用普通输入继承来冒充已换算的缓存价。
             return {}, {**issues, field: reason}, False
         if reason:
+            if has_tier:
+                return {}, {**issues, field: reason}, False
             issues[field] = reason
             continue
         unit_size, credits = _credits(raw, rate)
         if unit_size is None:
+            if has_tier:
+                return {}, {**issues, field: "precision_overflow"}, False
             issues[field] = "precision_overflow"
             continue
         key = f"llm_{field}"
         prices[key] = {"capability": key, "unit": "tokens", "unit_size": unit_size,
                        "credits_per_unit": credits, "enabled": True}
+        if has_tier:
+            converted_tiers = []
+            for tier in tiers:
+                if source_field not in tier["prices"]:
+                    continue
+                usd, _ = _cost(tier["prices"][source_field])
+                _, amount = _credits(usd, rate)
+                if amount is None:
+                    return {}, {**issues, field: "precision_overflow"}, False
+                converted_tiers.append({"above_tokens": tier["above_tokens"], "credits_per_unit": amount})
+            prices[key]["context_tiers"] = converted_tiers
     return prices, issues, all(key in prices for key in ("llm_input_tokens", "llm_output_tokens"))
 
 
@@ -466,7 +525,8 @@ def _proposal(db, entry, source, selected_id, requested_key, trusted_keys):
         reference = _reference_read(rate, package_info, fingerprint)
     except HTTPException:
         pass
-    price_patch, issues, available = _candidate_prices(entry, rate)
+    source_tiers = _context_tiers(_dict(entry["prices"]))
+    price_patch, issues, available = _candidate_prices(entry, rate, source_tiers=source_tiers)
     price_manual = _manual_fields(current_chat, price_patch, _chat_policy(alias.price_baseline) if alias else {})
     if row is not None and any(_chat_policy(legacy) for legacy in db.scalars(select(SiteModelProvider.legacy_prices)
             .where(SiteModelProvider.model_id == row.id, SiteModelProvider.deleted_at.is_(None)))):
@@ -487,7 +547,7 @@ def _proposal(db, entry, source, selected_id, requested_key, trusted_keys):
                              "available": _valid({**parameters, **parameter_patch}) or not parameter_issues},
               "pricing": {"before": wire_prices(prices), "after": wire_prices(_replace_chat(prices, {**current_chat, **price_patch})),
                           "manual_fields": sorted(CHAT_FIELDS[key] for key in price_manual),
-                          "issues": issues, "available": available}}
+                          "issues": issues, "available": available, "source_context_tiers": source_tiers[0]}}
     return result, row, alias, parameter_manual, price_patch, price_manual
 
 
