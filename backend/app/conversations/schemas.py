@@ -32,9 +32,16 @@ class ContextRequest(BaseModel):
 
 class InputReferences(BaseModel):
     attachment_ids: list[UUID] = Field(default_factory=list, max_length=6)
+    attachment_modes: dict[UUID, Literal["native_pdf", "parsed_text"]] = Field(default_factory=dict, max_length=6)
     document_ids: list[UUID] = Field(default_factory=list, max_length=8)
     knowledge_base_ids: list[UUID] = Field(default_factory=list, max_length=8)
     resource_ids: list[UUID] = Field(default_factory=list, max_length=8)
+
+    @model_validator(mode="after")
+    def validate_attachment_modes(self):
+        if not self.attachment_modes.keys() <= set(self.attachment_ids):
+            raise ValueError("附件读取方式包含未选择的附件")
+        return self
 
 
 class TurnRequest(ContextRequest, InputReferences):

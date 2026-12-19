@@ -127,7 +127,7 @@ class ExtensionRuntime:
                 tool_request_id(self.request_id, call_id), path, check_active, computer_id=computer_id, **execution)
             from app.files.links import get_file_link, file_reference
             linked = get_file_link(db, access, {"path": path})
-            return image.data, {"size_bytes": len(image.data), "sha256": image.image["sha256"],
+            return image.data, {"size_bytes": len(image.data), "sha256": image.image["sha256"], "resource_id": linked["id"],
                 "files": [file_reference(linked)], "computer_id": receipt["computer_id"],
                 "cloud_computer": receipt["cloud_computer"], "command_id": receipt["command_id"]}
 

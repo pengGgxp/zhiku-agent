@@ -146,7 +146,8 @@ async def generate(factory, conversation_id, message_id, request_id, access, hol
                 ChatMessage.conversation_id == conversation_id,
                 ChatMessage.sequence == message.sequence - 1,
             )) if not manual else None
-            query = user_content(user_message.content, user_message.attachments) if user_message else None
+            query = (user_content(user_message.content, user_message.attachments, user_message.attachment_manifest)
+                     if user_message else None)
             retrieval_query = user_message.content if user_message else None
             current_knowledge_mentions = []
             current_document_mentions = []

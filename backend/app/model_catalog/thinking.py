@@ -173,7 +173,7 @@ def encrypt_continuation(config, messages):
 def history_message(row, config, skill_versions=None):
     if row.role == "user" and getattr(row, "attachments", None):
         from app.conversations.attachments import user_content
-        return [{"role": "user", "content": user_content(row.content, row.attachments)}]
+        return [{"role": "user", "content": user_content(row.content, row.attachments, getattr(row, "attachment_manifest", None))}]
     if row.role == "assistant" and row.encrypted_continuation and config.continuation_required:
         from app.integrations.mcp_client import decrypt_headers, MCPError
         from app.model_runtime.client import LLMConfigurationError

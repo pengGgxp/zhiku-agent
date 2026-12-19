@@ -33,9 +33,10 @@ PNG = (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8
 def objects(monkeypatch):
     values = {}
     monkeypatch.setattr(attachments, "upload_fileobj", lambda source, key, mime: values.update({key: source.read()}))
-    monkeypatch.setattr(attachments, "download_fileobj", lambda key: io.BytesIO(values[key]))
     from app.files import downloads as storage_downloads
-    monkeypatch.setattr(storage_downloads, "download_range_fileobj", lambda key, start, end: io.BytesIO(values[key][start:end+1]))
+    from app.files import cache as storage_cache
+    for module in (storage_downloads, storage_cache):
+        monkeypatch.setattr(module, "download_range_fileobj", lambda key, start, end: io.BytesIO(values[key][start:end+1]))
     from test_cloud_computer_mount import MemoryMount
     storage = MemoryMount(); storage.objects = values
     monkeypatch.setattr("app.files.shared.backend", lambda _db: storage)
@@ -98,7 +99,7 @@ def test_pdf_scan_no_paid_ocr_and_office_text(accounts, objects):
     writer.add_blank_page(width=100, height=100)
     data = io.BytesIO(); writer.write(data)
     result = upload(owner, "scan.pdf", data.getvalue())
-    assert result.status_code == 422 and "扫描件" in result.json()["detail"]
+    assert result.status_code == 201 and result.json()["text_fallback_available"] is False
     document = Document(); document.add_paragraph("paragraph")
     document.add_table(rows=1, cols=1).cell(0, 0).text = "table fact"
     data = io.BytesIO(); document.save(data)
@@ -126,16 +127,20 @@ def test_encrypted_pdf_attachment_preserves_original_and_reports_password(accoun
     assert "已损坏或格式无效" in broken.json()["detail"]
 
 
-def test_model_capability_is_explicit_and_multimodal_protocols(objects):
+def test_model_capability_is_explicit_and_multimodal_protocols(accounts, objects):
     assert attachments.image_size(PNG, ".png") == (1, 1)
-    row = SimpleNamespace(id=uuid4(), filename="image.png", kind="image", object_key="private-key",
-        content_type="image/png", width=1, height=1, content_hash=hashlib.sha256(PNG).hexdigest())
-    objects[row.object_key] = PNG
+    (owner, _, _), db = accounts
+    register(owner)
+    row = db.get(ChatAttachment, UUID(upload(owner, "image.png", PNG).json()["id"]))
+    from test_extensions import access_for
+    from sqlalchemy.orm import sessionmaker
+    context = (sessionmaker(bind=db.get_bind()), access_for(owner, db))
     messages = [{"role": "user", "content": attachments.user_content("Look", [row])}]
     config = ChatProviderConfig("https://example.com/v1", "test", "vision", supports_images=True)
     original = repr(messages)
     for protocol in ("chat_completions", "responses"):
         provider = OpenAICompatibleChatProvider(config=replace(config, api_protocol=protocol))
+        provider.resource_context = context
         payload = provider._payload(messages, stream=True)
         content = payload["messages"][0]["content"] if protocol == "chat_completions" else payload["input"][0]["content"]
         assert content[0]["type"] == ("text" if protocol == "chat_completions" else "input_text")
@@ -151,8 +156,8 @@ def test_model_capability_is_explicit_and_multimodal_protocols(objects):
     with pytest.raises(LLMConfigurationError, match="图片"):
         attachments.model_messages(messages, replace(config, supports_images=False))
     objects[row.object_key] = b"tampered"
-    with pytest.raises(LLMConfigurationError, match="校验"):
-        attachments.model_messages(messages, config)
+    with pytest.raises(LLMConfigurationError, match="变更|校验"):
+        attachments.model_messages(messages, config, context)
 
 
 def test_unattached_history_keeps_existing_checkpoint_digest():
@@ -188,7 +193,7 @@ def test_send_history_retry_and_no_extra_attachment_charge(client, objects, monk
     events, payload = turn(http, conv["id"], None, attachment_ids=[image.json()["id"], document["id"]])
     assert events[-1][1]["status"] == "completed", events[-1]
     assert any(part["type"] == "chat_image" for part in calls[0][-1]["content"])
-    assert any("Private attached facts" in part.get("text", "") for part in calls[0][-1]["content"])
+    assert any(part["type"] == "chat_document" for part in calls[0][-1]["content"])
     detail = http.get(f"/conversations/{conv['id']}").json()
     assert len(detail["messages"][0]["attachments"]) == 2
     assert detail["messages"][0]["content"] == ""
@@ -265,7 +270,7 @@ def test_steering_checks_references_at_admission_and_keeps_attachments(client, o
         assert len(calls) == 2
         parts = calls[1][-1]["content"]
         assert any(part["type"] == "chat_image" and part["attachment_id"] == image["id"] for part in parts)
-        assert any("Private attached facts" in part.get("text", "") for part in parts)
+        assert any(part["type"] == "chat_document" for part in parts)
         assert any(str(document_id) in part.get("text", "") for part in parts)
         assert [item["id"] for item in blocks[0]["attachments"]] == [image["id"], attachment["id"]]
         assert blocks[0]["document_mentions"][0]["id"] == str(document_id)
@@ -289,7 +294,7 @@ def test_text_model_accepts_documents_rejects_image_before_hold(client, objects,
     events, _ = turn(http, conv["id"], None, attachment_ids=[document["id"]])
     assert events[-1][1]["status"] == "completed"
     row = db.get(ChatAttachment, UUID(document["id"]))
-    assert isinstance(attachments.user_content("", [row]), str)
+    assert any(part["type"] == "chat_document" for part in attachments.user_content("", [row]))
 
 
 def test_admin_image_capability_roundtrip(accounts, monkeypatch):
@@ -311,12 +316,14 @@ def test_admin_image_capability_roundtrip(accounts, monkeypatch):
 
 
 @pytest.mark.parametrize("protocol", ["chat_completions", "responses"])
-def test_images_reach_actual_http_stream_and_usage_is_authoritative(objects, protocol):
+def test_images_reach_actual_http_stream_and_usage_is_authoritative(accounts, objects, protocol):
     from test_conversation_streaming import upstream, sse
     seen = []
-    row = SimpleNamespace(id=uuid4(), filename="image.png", kind="image", object_key="private-key",
-        content_type="image/png", width=1, height=1, content_hash=hashlib.sha256(PNG).hexdigest())
-    objects[row.object_key] = PNG
+    (owner, _, _), db = accounts
+    register(owner)
+    row = db.get(ChatAttachment, UUID(upload(owner, "image.png", PNG).json()["id"]))
+    from test_extensions import access_for
+    from sqlalchemy.orm import sessionmaker
     def respond(handler, payload):
         seen.append(payload)
         handler.send_response(200); handler.send_header("Content-Type", "text/event-stream"); handler.end_headers()
@@ -332,6 +339,7 @@ def test_images_reach_actual_http_stream_and_usage_is_authoritative(objects, pro
     with upstream(respond) as url:
         provider = OpenAICompatibleChatProvider(config=ChatProviderConfig(
             url, "test-only", "vision", api_protocol=protocol, supports_images=True))
+        provider.resource_context = (sessionmaker(bind=db.get_bind()), access_for(owner, db))
         events = list(provider.stream_with_tools([{"role": "user", "content": attachments.user_content("", [row])}], []))
     assert events[0] == ("delta", {"text": "看到了图片"})
     assert events[-1][1].usage.prompt_tokens == 235 and events[-1][1].usage.completion_tokens == 12
