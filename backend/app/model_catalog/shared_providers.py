@@ -192,7 +192,8 @@ def read_provider(db, row):
         "multiplier_override": None if override is None else decimal_string(override),
         "effective_multiplier": decimal_string(effective_multiplier(connection.default_multiplier, override)) if connection else None,
         "version": row.version,
-        "supports_images": has_chat and "image" in params.get("input_modalities", ()),
+        # 非对话线路在管理接口中保留旧字段，不据此公开对话输入能力。
+        "supports_images": "image" in params["input_modalities"] if has_chat else row.supports_images,
         "legacy_supports_images": row.supports_images,
         "thinking": row.thinking_config or ThinkingConfig().model_dump(),
         "thinking_version": row.thinking_version,

@@ -6,6 +6,8 @@ from sqlalchemy import select
 from app.infra.config import Settings
 from app.model_catalog import shared_providers as shared
 from app.models import CatalogModel, LLMProviderConfig, SiteModelProvider
+from test_auth import accounts as user_accounts
+from test_auth import register
 from test_shared_providers import setup_site
 from test_supplier_sync import _connection, accounts
 
@@ -77,8 +79,10 @@ def test_legacy_sale_requires_confirmation_before_relink_or_delete(accounts, mon
     assert archived.deleted_at is not None and archived.model_id == original_id and archived.legacy_prices == {}
 
 
-def test_mapping_availability_uses_per_key_legacy_and_catalog_prices(accounts, monkeypatch):
-    client, db, _ = setup_site(accounts, monkeypatch)
+def test_mapping_availability_uses_per_key_legacy_and_catalog_prices(user_accounts, monkeypatch):
+    client, db, _ = setup_site(user_accounts, monkeypatch)
+    (_, ordinary, _), _ = user_accounts
+    register(ordinary, "legacy-prices-user@example.com")
     connection = _connection(client)
     image = _price(None, "spec", 1, specs=[{"key": "1:1:native", "unit_size": 1, "credits_per_unit": "0"}])
     catalog = CatalogModel(name="Mixed", capabilities=["chat", "image_generation"], prices={
@@ -111,6 +115,13 @@ def test_mapping_availability_uses_per_key_legacy_and_catalog_prices(accounts, m
     mapping.legacy_prices = {"image_generation": image}
     db.commit()
     assert client.get(url).json()["available"]
+    public = ordinary.get("/models")
+    assert public.status_code == 200, public.text
+    model, = public.json()["models"]
+    assert model["id"] == str(catalog.id) and model["capabilities"] == ["image_generation"]
+    assert not {"supports_images", "input_modalities", "input_modality_options"} & model.keys()
+    choices = ordinary.get("/models/available")
+    assert choices.status_code == 200 and choices.json()["providers"] == []
 
     disabled = client.put(url, json={"name": mapping.name, "model": mapping.model,
         "connection_id": connection["id"], "connection_version": connection["version"],
@@ -118,6 +129,9 @@ def test_mapping_availability_uses_per_key_legacy_and_catalog_prices(accounts, m
     assert disabled.status_code == 200, disabled.text
     assert disabled.json()["effective_capabilities"] == ["image_generation"]
     assert disabled.json()["image_config"]["generate"] and disabled.json()["supports_images"]
+    assert disabled.json()["legacy_supports_images"] is True
+    assert disabled.json()["supports_chat"] is False
+    assert "input_modalities" not in disabled.json()["effective_technical_parameters"]
     assert mapping.legacy_prices == {"image_generation": image}
 
 
