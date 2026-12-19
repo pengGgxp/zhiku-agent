@@ -119,11 +119,11 @@ def legacy_capabilities(supports_chat, image_config):
 
 def configured_capabilities(row, connection):
     """返回模型与映射都声明、且具有对应协议配置的能力。"""
-    from app.model_catalog.runtime_parameters import accepts_text, effective_parameters
+    from app.model_catalog.runtime_parameters import accepts_text, effective_chat_parameters
 
     values = set(mapping_capabilities(row))
     image = row.image_config or {}
-    params = effective_parameters(row)
+    params = effective_chat_parameters(row)
     if not row.supports_chat or row.chat_protocol not in CHAT_PROTOCOLS or not accepts_text(params):
         values.discard("chat")
     for operation, capability in (("generate", "image_generation"), ("edit", "image_edit")):
@@ -170,12 +170,14 @@ def mapping_availability(row, connection):
 
 
 def read_provider(db, row):
-    from app.model_catalog.runtime_parameters import effective_parameters
+    from app.model_catalog.runtime_parameters import effective_chat_parameters, effective_parameters
 
     settings = db.get(ModelBillingSettings, 1)
     connection = connection_for(db, row)
     reason = mapping_availability(row, connection)
     override = row.multiplier_override
+    has_chat = "chat" in mapping_capabilities(row) and row.supports_chat
+    params = effective_chat_parameters(row) if has_chat else effective_parameters(row)
     return {"id": str(row.id), "key": row.key, "name": row.name, "model": row.model,
         "model_id": str(row.model_id), "model_name": row.catalog_model.name, "model_key": row.catalog_model.model_key,
         "connection_id": str(row.connection_id), "connection_name": connection.name if connection else "",
@@ -190,12 +192,13 @@ def read_provider(db, row):
         "multiplier_override": None if override is None else decimal_string(override),
         "effective_multiplier": decimal_string(effective_multiplier(connection.default_multiplier, override)) if connection else None,
         "version": row.version,
-        "supports_images": row.supports_images,
+        "supports_images": has_chat and "image" in params.get("input_modalities", ()),
+        "legacy_supports_images": row.supports_images,
         "thinking": row.thinking_config or ThinkingConfig().model_dump(),
         "thinking_version": row.thinking_version,
         "context_capacity": row.context_capacity, "max_output_tokens": row.max_output_tokens,
         "technical_parameters": row.technical_parameters or {},
-        "effective_technical_parameters": effective_parameters(row),
+        "effective_technical_parameters": params,
         "is_default": bool(settings and settings.default_provider_id == row.id),
         "configured": any(mapping_price_configured(row, key) for key in mapping_capabilities(row)),
         "available": reason is None, "unavailable_reason": reason,
@@ -458,9 +461,9 @@ def delete_global(identifier: UUID, payload: RemovalInput, db=Depends(get_db), a
 
 
 def unavailable_reason(db, provider, binding, shared, *, platform=False):
-    from app.model_catalog.runtime_parameters import accepts_text, effective_parameters
+    from app.model_catalog.runtime_parameters import accepts_text, effective_chat_parameters
 
-    params = effective_parameters(provider)
+    params = effective_chat_parameters(provider)
     if (provider.catalog_model.retired_at is not None or not provider.supports_chat
             or "chat" not in mapping_capabilities(provider) or not accepts_text(params)):
         return "not_chat_model"
@@ -491,11 +494,14 @@ def visible_providers(db, account_id):
 
 
 def choices(db, account_id):
+    from app.model_catalog.runtime_parameters import effective_chat_parameters
+
     providers = []
     for row in visible_providers(db, account_id):
         reason = unavailable_reason(db, row, None, True)
+        modalities = effective_chat_parameters(row)["input_modalities"]
         providers.append({"id": str(row.id), "name": row.name, "model": row.model,
-            "supports_images": row.supports_images,
+            "supports_images": "image" in modalities, "input_modalities": modalities,
             "supports_tools": ThinkingConfig.model_validate(row.thinking_config or {}).supports_tools,
             "thinking": public_capability(row.thinking_config, row.thinking_version),
             "context_capacity": row.context_capacity, "max_output_tokens": row.max_output_tokens,

@@ -59,13 +59,13 @@ def request_provider_config(db, account_id, site_provider_id, thinking_option_id
     from app.model_catalog.shared_providers import request_binding
     from app.model_catalog.connections import lock_connection
     from app.model_catalog.thinking import select_thinking
-    from app.model_catalog.runtime_parameters import effective_parameters, effective_thinking, supports_images
+    from app.model_catalog.runtime_parameters import effective_chat_parameters, effective_thinking
     row, shared = request_binding(db, account_id, site_provider_id, platform=platform)
     connection = lock_connection(db, shared.connection_id)
     thinking = select_thinking(shared.thinking_config, shared.thinking_version,
                               thinking_option_id, thinking_config_version)
     from app.model_runtime.responses import validate_thinking
-    params = effective_parameters(shared)
+    params = effective_chat_parameters(shared)
     try:
         thinking = effective_thinking(thinking, params)
         validate_thinking(shared.chat_protocol, thinking)
@@ -84,18 +84,19 @@ def request_provider_config(db, account_id, site_provider_id, thinking_option_id
         max_output_tokens=params.get("max_output_tokens"), supports_attachments=params.get("supports_attachments"),
         supports_temperature=params.get("supports_temperature"), supports_structured_output=params.get("supports_structured_output"),
         config_version=shared.version, connection_id=str(connection.id), connection_version=connection.version,
-        api_protocol=shared.chat_protocol, supports_images=supports_images(shared, params),
+        api_protocol=shared.chat_protocol, supports_images="image" in params["input_modalities"],
+        input_modalities=tuple(params["input_modalities"]),
         responses_websocket=shared.chat_protocol == "responses" and connection.platform == "openai"
          and connection.base_url.rstrip("/") in ("https://api.openai.com/v1", "https://api.openai.com/v1/responses"))
 
 
 def request_chat_config(db, account_id, model_id, thinking_option_id=None, thinking_config_version=None,
-                        *, bind=True):
+                        *, bind=True, required_input_modalities=(), require_attachments=False):
     """以标准模型选择等价映射，只在提交请求时创建内部工作区计量引用。"""
     from dataclasses import replace
     from types import SimpleNamespace
 
-    from app.model_catalog.routing import resolve_candidates
+    from app.model_catalog.routing import accepts_input, resolve_candidates
     from app.model_catalog.runtime_parameters import effective_parameters, effective_thinking
     from app.model_catalog.thinking import select_thinking
     from app.model_runtime.responses import validate_thinking
@@ -105,18 +106,24 @@ def request_chat_config(db, account_id, model_id, thinking_option_id=None, think
         lock_model_admission(db)
         db.get(User, account_id, with_for_update=True)
     candidates = resolve_candidates(db, account_id=account_id, model_id=model_id, capability="chat")
+    advertised = candidates[0]
+    if thinking_config_version is not None and thinking_config_version != advertised.thinking.version:
+        raise HTTPException(409, "模型思考配置已更新，请重新加载模型并确认思考设置")
+    required = frozenset(required_input_modalities)
     configs = []
     for quote in candidates:
+        if not accepts_input(quote.input_modalities, quote.supports_attachments, required, require_attachments):
+            continue
         mapping = db.get(SiteModelProvider, quote.mapping_id, populate_existing=True)
-        if mapping is None or mapping.version != quote.mapping_version:
+        if (mapping is None or mapping.version != quote.mapping_version
+                or mapping.thinking_version != quote.thinking.version):
             raise HTTPException(409, "模型配置已更新，请重新提交")
         try:
-            thinking = select_thinking(mapping.thinking_config, mapping.thinking_version, thinking_option_id,
-                                        thinking_config_version if not configs else None)
+            thinking = select_thinking(mapping.thinking_config, mapping.thinking_version, thinking_option_id)
             thinking = effective_thinking(thinking, effective_parameters(mapping))
             validate_thinking(mapping.chat_protocol, thinking)
         except (HTTPException, ValueError) as exc:
-            if configs:
+            if configs or quote is not advertised:
                 continue
             if isinstance(exc, HTTPException):
                 raise
@@ -138,6 +145,8 @@ def request_chat_config(db, account_id, model_id, thinking_option_id=None, think
         else:
             binding = SimpleNamespace(id=None, key=None)
         configs.append(config.chat_config(binding))
+    if not configs:
+        raise HTTPException(503, "当前模型没有可处理这些附件和思考设置的同价线路，请更换模型或移除附件")
     return replace(configs[0], fallback_configs=tuple(configs[1:]))
 
 
@@ -147,7 +156,7 @@ def equivalent_chat_route(primary, candidate):
         thinking = config.thinking
         return (config.api_protocol, thinking.adapter, thinking.kind, thinking.value,
                 thinking.supports_tools, thinking.stream_only, thinking.always_thinking,
-                config.supports_images, config.supports_attachments is not False,
+                 config.supports_attachments is not False,
                 config.supports_temperature is not False, config.supports_structured_output is not False)
 
     return semantics(primary) == semantics(candidate)
@@ -161,7 +170,9 @@ def constrain_chat_fallback(primary, candidate):
     for key in ("context_capacity", "max_input_tokens", "max_output_tokens"):
         values = [value for value in (getattr(primary, key), getattr(candidate, key)) if value is not None]
         limits[key] = min(values) if values else None
-    return replace(candidate, **limits)
+    modalities = tuple(value for value in primary.effective_input_modalities
+                       if value in candidate.effective_input_modalities)
+    return replace(candidate, input_modalities=modalities, **limits)
 
 
 def load_chat_key(db, config):
