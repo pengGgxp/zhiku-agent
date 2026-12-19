@@ -46,6 +46,8 @@ class ContextManager:
 
     def start(self, system, query=None):
         _, pending = groups(self.items)
+        if self.requires_tools() and not self.config.thinking.supports_tools:
+            raise ContextWindowError("context_tools_required", "当前对话包含工具记录，请选择支持工具的模型或新建对话")
         if pending:
             self.recover_tools(pending)
         self.archive_large_results()
@@ -55,6 +57,11 @@ class ContextManager:
             self.record([{"role": "user", "content": query}], "user", "input",
                         message_id=self.current_message_id, sequence=self.current_sequence)
         return self.messages
+
+    def requires_tools(self):
+        # 历史预览故意省略未完成的调用，但开始回答时仍要恢复它们。
+        return any(item.get("pair_ids") or item["message"].get("tool_calls")
+                   or item["message"].get("role") == "tool" for item in self.items)
 
     def record(self, messages, source, key, *, message_id=None, sequence=None, plan=None, session=None):
         items = [make_item(uuid5(self.request_id, f"{key}:{index}"), message,

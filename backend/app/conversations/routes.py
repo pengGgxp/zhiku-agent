@@ -347,13 +347,54 @@ def export(conversation_id: UUID, db: Session = Depends(get_db), access: Access 
         headers={"Content-Disposition": f'attachment; filename="conversation-{conversation.id}.md"'},
     )
 
+def uses_selected_extensions(conversation):
+    return bool(conversation.extensions_initialized and (conversation.skill_ids or conversation.mcp_server_ids))
+
+
+def select_turn_route(db, access, model_id, thinking_option_id, thinking_config_version,
+                      messages, *, require_tools, bind):
+    from .attachments import has_attachments, required_modalities
+
+    return request_chat_config(db, access.user_id, model_id, thinking_option_id, thinking_config_version,
+        bind=bind, required_input_modalities=required_modalities(messages),
+        require_attachments=has_attachments(messages), require_tools=require_tools)
+
+
+def require_compatible_route(exc, require_tools, messages, initial_config):
+    from .attachments import validate_messages
+
+    if exc.status_code == 503:
+        if require_tools:
+            raise HTTPException(422, "当前模型没有能同时使用所需工具、附件和思考设置的同价线路，请选择其他模型") from None
+        validate_messages(messages, initial_config)
+    raise exc
+
+
+def enabled_search(db, config, web_search):
+    from app.search.settings import runtime_config
+
+    search = runtime_config(db) if web_search is not False and config.thinking.supports_tools and model_billing.enabled(db) else None
+    if web_search is True and search is None:
+        raise HTTPException(422, "联网搜索当前不可用，请关闭联网或稍后重试")
+    return search
+
+
 @router.get("/{conversation_id}/context")
 def context(conversation_id: UUID, model_id: UUID, thinking_option_id: str | None = None,
-            thinking_config_version: int | None = None, web_search: bool = True,
+             thinking_config_version: int | None = None, web_search: bool | None = None,
             db: Session = Depends(get_db), access: Access = Depends(get_access)):
     conversation = live_conversation(db, conversation_id, access)
     config = request_chat_config(db, access.user_id, model_id, thinking_option_id, thinking_config_version, bind=False)
     factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
+    manager = ContextManager(factory, access, conversation_id, config, None, None, None)
+    history = manager.history(db, conversation)
+    require_tools = web_search is True or uses_selected_extensions(conversation) or manager.requires_tools()
+    try:
+        config = select_turn_route(db, access, model_id, thinking_option_id, thinking_config_version,
+                                   history, require_tools=require_tools, bind=False)
+    except HTTPException as exc:
+        require_compatible_route(exc, require_tools, history, config)
+    search = enabled_search(db, config, web_search)
     runtime = ExtensionRuntime(factory, access,
         conversation.skill_ids if conversation.extensions_initialized else [],
         conversation.mcp_server_ids if conversation.extensions_initialized else [],
@@ -366,11 +407,9 @@ def context(conversation_id: UUID, model_id: UUID, thinking_option_id: str | Non
     db.commit()
     messages, tools = build_messages(db, conversation, [], config, runtime, history=history)
     messages.extend(history)
-    if web_search and config.thinking.supports_tools and model_billing.enabled(db):
-        from app.search.settings import runtime_config
+    if search:
         from app.search.web import tools as search_tools
-        if runtime_config(db):
-            tools += search_tools()
+        tools += search_tools()
     return manager.state(messages, tools + ([HISTORY_TOOL] if config.thinking.supports_tools else []))
 
 @router.post("/{conversation_id}/compact")
@@ -397,12 +436,20 @@ def compact(conversation_id: UUID, payload: ContextRequest,
     if conversation.active_request_id:
         raise HTTPException(409, "请先停止或等待当前操作完成")
     config = request_chat_config(db, access.user_id, payload.model_id,
-        payload.thinking_option_id, payload.thinking_config_version)
+        payload.thinking_option_id, payload.thinking_config_version, bind=False)
     from app.agent.conversation_context import input_budget
 
+    factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
+    manager = ContextManager(factory, access, conversation_id, config, None, None, payload.request_id, manual=True)
+    history = manager.history(db, conversation)
+    require_tools = uses_selected_extensions(conversation) or manager.requires_tools()
+    try:
+        config = select_turn_route(db, access, payload.model_id, payload.thinking_option_id,
+                                   payload.thinking_config_version, history, require_tools=require_tools, bind=True)
+    except HTTPException as exc:
+        require_compatible_route(exc, require_tools, history, config)
     if input_budget(config) is None:
         raise HTTPException(409, "上下文保护未就绪，请联系管理员配置模型容量")
-    factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
     runtime = ExtensionRuntime(factory, access,
         conversation.skill_ids if conversation.extensions_initialized else [],
         conversation.mcp_server_ids if conversation.extensions_initialized else [],
@@ -411,16 +458,6 @@ def compact(conversation_id: UUID, payload: ContextRequest,
         skill_versions=runtime.versions if config.thinking.supports_tools else [])
     history = manager.history(db, conversation)
     from .attachments import validate_messages
-    from .attachments import has_attachments, required_modalities
-    if has_attachments(history):
-        config = request_chat_config(db, access.user_id, payload.model_id,
-            payload.thinking_option_id, payload.thinking_config_version,
-            required_input_modalities=required_modalities(history), require_attachments=True)
-        manager = ContextManager(factory, access, conversation_id, config, None, None, payload.request_id,
-            manual=True, skill_versions=runtime.versions if config.thinking.supports_tools else [])
-        history = manager.history(db, conversation)
-        if input_budget(config) is None:
-            raise HTTPException(409, "上下文保护未就绪，请联系管理员配置模型容量")
     validate_messages(history, config, db, access.revalidate(db))
     # 检查点已覆盖可整理的前缀时，直接返回且不计费。
     if not manager.eligible():
@@ -511,10 +548,9 @@ def send(conversation_id: UUID, payload: TurnRequest, db: Session = Depends(get_
     try:
         hold_amount = authorization_hold_amount()
         metered = model_billing.enabled(db)
-        search_config = None
         provider_config = request_chat_config(db, access.user_id, payload.model_id,
-            payload.thinking_option_id, payload.thinking_config_version)
-        from .attachments import attachment_manifest, has_attachments, required_modalities, user_content, validate_messages
+            payload.thinking_option_id, payload.thinking_config_version, bind=False)
+        from .attachments import attachment_manifest, user_content, validate_messages
         attachments = select_attachments(db, checked_access, [row.id for row in previous_user.attachments]
             if previous_user else payload.attachment_ids)
         previous_manifest = previous_user.attachment_manifest if previous_user else None
@@ -522,46 +558,37 @@ def send(conversation_id: UUID, payload: TurnRequest, db: Session = Depends(get_
         factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
         manager = ContextManager(factory, checked_access, conversation.id, provider_config, None, None, None)
         history = manager.history(db, conversation)
+        web_search = payload.web_search if "web_search" in payload.model_fields_set else None
+        require_tools = (web_search is True or uses_selected_extensions(conversation)
+                         or any(saved_mentions.values()) or manager.requires_tools())
         prefer_native = attachment_manifest(attachments, None, modes, previous_manifest)
         preferred = [*history, {"content": user_content("", attachments, prefer_native)}]
-        if has_attachments(preferred):
+        try:
+            provider_config = select_turn_route(db, checked_access, payload.model_id,
+                payload.thinking_option_id, payload.thinking_config_version,
+                preferred, require_tools=require_tools, bind=True)
+        except HTTPException as exc:
+            implicit_pdf = {row.id: "parsed_text" for row in attachments if row.content_type == "application/pdf"
+                            and row.text_content and not (modes or {}).get(row.id)
+                            and not (previous_manifest or {}).get(str(row.id), {}).get("input_mode")}
+            if exc.status_code != 503 or not implicit_pdf:
+                require_compatible_route(exc, require_tools, preferred, provider_config)
+            modes = {**(modes or {}), **implicit_pdf}
+            parsed = attachment_manifest(attachments, None, modes, previous_manifest)
+            alternative = [*history, {"content": user_content("", attachments, parsed)}]
             try:
-                provider_config = request_chat_config(db, access.user_id, payload.model_id,
+                provider_config = select_turn_route(db, checked_access, payload.model_id,
                     payload.thinking_option_id, payload.thinking_config_version,
-                    required_input_modalities=required_modalities(preferred), require_attachments=True)
-            except HTTPException as exc:
-                implicit_pdf = {str(row.id): "parsed_text" for row in attachments if row.content_type == "application/pdf"
-                                and row.text_content and not (modes or {}).get(row.id)
-                                and not (previous_manifest or {}).get(str(row.id), {}).get("input_mode")}
-                if exc.status_code != 503:
-                    raise
-                if implicit_pdf:
-                    modes = {**(modes or {}), **implicit_pdf}
-                    parsed = attachment_manifest(attachments, None, modes, previous_manifest)
-                    needed = required_modalities([*history, {"content": user_content("", attachments, parsed)}])
-                    try:
-                        provider_config = request_chat_config(db, access.user_id, payload.model_id,
-                            payload.thinking_option_id, payload.thinking_config_version,
-                            required_input_modalities=needed, require_attachments=True)
-                    except HTTPException as failed:
-                        if failed.status_code != 503:
-                            raise
-                        validate_messages([*history, {"content": user_content("", attachments, parsed)}], provider_config)
-                        raise
-                else:
-                    validate_messages(preferred, provider_config)
-                    raise
-            manager = ContextManager(factory, checked_access, conversation.id, provider_config, None, None, None)
-            history = manager.history(db, conversation)
+                    alternative, require_tools=require_tools, bind=True)
+            except HTTPException as failed:
+                require_compatible_route(failed, require_tools, alternative, provider_config)
+        manager = ContextManager(factory, checked_access, conversation.id, provider_config, None, None, None)
+        history = manager.history(db, conversation)
         manifest = attachment_manifest(attachments, provider_config, modes, previous_manifest)
         validate_messages([*history, {"content": user_content("", attachments, manifest)}],
                           provider_config, db, checked_access)
-        if not provider_config.thinking.supports_tools and any(current_mentions.values()):
-            raise HTTPException(422, "当前模型无法使用资料引用，请选择支持工具的模型")
+        search_config = enabled_search(db, provider_config, web_search)
         if metered:
-            if payload.web_search and provider_config.thinking.supports_tools:
-                from app.search.settings import runtime_config
-                search_config = runtime_config(db)
             model_billing.start_request(db, access.user_id, access.user_id,
                 payload.request_id, UUID(provider_config.provider_id), hold_amount, search_config=search_config,
                 model_id=payload.model_id)
