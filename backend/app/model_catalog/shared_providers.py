@@ -28,7 +28,6 @@ from app.models import (
     ModelConnection,
     SiteModelProvider,
     UsagePolicy,
-    UserModelPolicy,
     User,
 )
 from app.identity.site_auth import site_admin
@@ -398,7 +397,7 @@ def update_global(identifier: UUID, payload: SiteProviderInput, db=Depends(get_d
 def set_default(identifier: UUID, payload: VersionInput, db=Depends(get_db), actor=Depends(provider_writer)):
     settings = settings_locked(db)
     row = lock_provider(db, identifier, payload.version)
-    if unavailable_reason(db, row, None, True):
+    if unavailable_reason(db, row, None, True, platform=True):
         raise HTTPException(422, "默认模型必须启用、连接就绪且价格完整")
     settings.default_provider_id = row.id
     row.version += 1
@@ -458,7 +457,7 @@ def delete_global(identifier: UUID, payload: RemovalInput, db=Depends(get_db), a
     db.commit()
 
 
-def unavailable_reason(db, provider, binding, shared):
+def unavailable_reason(db, provider, binding, shared, *, platform=False):
     from app.model_catalog.runtime_parameters import accepts_text, effective_parameters
 
     params = effective_parameters(provider)
@@ -467,6 +466,8 @@ def unavailable_reason(db, provider, binding, shared):
         return "not_chat_model"
     if not provider.enabled:
         return "model_disabled"
+    if not platform and not provider.published:
+        return "model_unpublished"
     connection = connection_for(db, provider, refresh=True)
     if connection is not None and not connection.enabled:
         return "connection_disabled"
@@ -517,17 +518,16 @@ def available_models(db=Depends(get_db), access: Access = Depends(get_access)):
         "providers": [item for item in data["models"] if "chat" in item["capabilities"]]}
 
 
-def request_binding(db, account_id, identifier):
+def request_binding(db, account_id, identifier, *, platform=False):
     lock_model_admission(db)
     db.get(User, account_id, with_for_update=True, populate_existing=True)
     row = lock_provider(db, identifier)
-    policy = db.get(UserModelPolicy, account_id, populate_existing=True)
-    if policy is not None and str(row.id) not in {str(item) for item in policy.available_models or []}:
-        raise HTTPException(403, "当前账号未开通此模型")
+    if not platform and not row.published:
+        raise HTTPException(403, "当前模型尚未发布")
     binding = db.scalar(select(LLMProviderConfig).where(
         LLMProviderConfig.account_id == account_id,
         LLMProviderConfig.site_provider_id == identifier))
-    reason = unavailable_reason(db, row, binding, True)
+    reason = unavailable_reason(db, row, binding, True, platform=platform)
     if reason:
         messages = {"not_chat_model": "此模型不支持对话，请选择其他模型",
             "model_disabled": "模型已停用，请选择其他模型",
@@ -544,15 +544,16 @@ def request_binding(db, account_id, identifier):
     return binding, row
 
 
-def assert_available(identifier, connection_id=None):
+def assert_available(identifier, connection_id=None, *, platform=False):
     from app.infra.db import SessionLocal
-    from app.model_runtime.client import LLMConfigurationError
+    from app.model_runtime.client import LLMNotExecutedError
     with SessionLocal() as db:
         row = db.get(SiteModelProvider, UUID(identifier))
         connection = (db.get(ModelConnection, UUID(connection_id)) if connection_id
             else connection_for(db, row) if row else None)
-        if row is None or not row.enabled or not connection or not connection.enabled:
-            raise LLMConfigurationError("当前模型已停用，请选择其他模型")
+        if (row is None or not row.enabled or (not platform and not row.published)
+                or row.catalog_model.retired_at is not None or not connection or not connection.enabled):
+            raise LLMNotExecutedError("当前模型已停用或未发布，请选择其他模型")
 
 
 def migrate_connections(db, settings):

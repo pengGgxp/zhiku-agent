@@ -142,7 +142,7 @@ def test_mapping_and_connection_archive_preserves_history(site, endpoint, disabl
 
 @pytest.mark.parametrize(("dependency", "code"), [
     ("site_default", "site_default"), ("legacy_image_default", "image_generate_default"),
-    ("account_policy", "account_allowlist"), ("legacy_price", "legacy_prices"),
+    ("account_policy", "account_default"), ("legacy_price", "legacy_prices"),
     ("active_binding", "workspace_binding"),
 ])
 def test_delete_preserves_unconfirmed_reference(site, dependency, code):
@@ -156,7 +156,7 @@ def test_delete_preserves_unconfirmed_reference(site, dependency, code):
     elif dependency == "legacy_image_default":
         db.add(ImageModelSettings(id=1, generate_model_id=row.model_id, generate_legacy_mapping_id=identifier))
     elif dependency == "account_policy":
-        db.add(UserModelPolicy(user_id=account, available_models=[str(identifier)]))
+        db.add(UserModelPolicy(user_id=account, default_model=str(identifier)))
     elif dependency == "legacy_price":
         row.legacy_prices = {"llm_input_tokens": {"credits_per_unit": "3"}}
     else:

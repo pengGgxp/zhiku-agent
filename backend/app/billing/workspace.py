@@ -56,7 +56,6 @@ def context_for_workspace(db, account_id):
         ),
         "multiplier_version": policy.version if policy is not None else 0,
         "user_id": str(account_id),
-        "policy_available_models": list(policy.available_models or []) if policy is not None else None,
         "policy_default_model": policy.default_model if policy is not None else None,
     }
 
@@ -64,12 +63,7 @@ def context_for_workspace(db, account_id):
 def resolve_prices(db, account_id, capabilities, provider_id=None, *, context=None, required=True):
     from app.model_catalog.connections import connection_for
     context = context or context_for_workspace(db, account_id)
-    allowed_models = context.get("policy_available_models")
-    if provider_id is not None and allowed_models is not None:
-        binding = db.get(LLMProviderConfig, provider_id)
-        mapping = db.get(SiteModelProvider, binding.site_provider_id) if binding and binding.site_provider_id else None
-        if not mapping or not {str(mapping.id), str(mapping.model_id)}.intersection(map(str, allowed_models)):
-            raise HTTPException(403, "当前账号未开通此模型")
+    internal = context.get("internal_model_diagnostic") is True
     if ((context.get("model_provider_id") == str(provider_id) or context.get("catalog_model_id")) and context.get("model_prices")
             and all(key in context["model_prices"] for key in capabilities)):
         if required and provider_id is not None:
@@ -77,7 +71,8 @@ def resolve_prices(db, account_id, capabilities, provider_id=None, *, context=No
             provider = db.get(SiteModelProvider, binding.site_provider_id, populate_existing=True) if binding else None
             connection = connection_for(db, provider, refresh=True) if provider else None
             if (binding is None or binding.account_id != account_id or provider is None
-                    or not provider.enabled or not connection or not connection.enabled):
+                    or not provider.enabled or (not internal and not provider.published)
+                    or not connection or not connection.enabled):
                 raise HTTPException(503, "当前模型已停用，请选择其他模型")
         if context.get("catalog_model_id") and provider_id is not None:
             return chat_attempt_prices(db, account_id, provider_id, context, capabilities)
@@ -90,7 +85,7 @@ def resolve_prices(db, account_id, capabilities, provider_id=None, *, context=No
         if binding is None or binding.account_id != account_id or not binding.site_provider_id:
             raise HTTPException(503, "模型服务暂不可用，请联系站点管理员")
         provider = db.get(SiteModelProvider, binding.site_provider_id, populate_existing=True)
-        if provider is None or (not provider.enabled and required):
+        if provider is None or (required and (not provider.enabled or (not internal and not provider.published))):
             raise HTTPException(503, "当前模型已停用，请选择其他模型")
         connection = connection_for(db, provider, refresh=True)
         if required and (not connection or not connection.enabled):
@@ -163,12 +158,13 @@ def chat_admission_prices(db, account_id, provider_id, context, *, model_id=None
     if not binding or binding.account_id != account_id or not mapping:
         raise HTTPException(503, "模型服务暂不可用")
     connection = db.get(ModelConnection, mapping.connection_id, populate_existing=True)
-    allowed = context.get("policy_available_models")
-    if allowed is not None and not {str(mapping.id), str(mapping.model_id)}.intersection(map(str, allowed)):
-        raise HTTPException(403, "当前账号未开通此模型")
-    if not mapping.enabled or not connection or not connection.enabled or (model_id is not None and model_id != mapping.model_id):
+    internal = context.get("internal_model_diagnostic") is True
+    if (not mapping.enabled or (not internal and not mapping.published) or not connection or not connection.enabled
+            or (model_id is not None and model_id != mapping.model_id)):
         raise HTTPException(503, "模型服务已停用或已更新")
     model = db.get(CatalogModel, mapping.model_id, populate_existing=True)
+    if model is None or model.retired_at is not None:
+        raise HTTPException(503, "模型服务已停用或已更新")
     # 显式标准模型允许读取继承；旧工作区绑定的读取价仍必须明确配置。
     inherit_cache_read = model_id is not None
     keys = MODEL_CAPABILITIES if freeze_routes else capabilities
@@ -179,7 +175,9 @@ def chat_admission_prices(db, account_id, provider_id, context, *, model_id=None
     if freeze_routes:
         candidates = db.scalars(select(SiteModelProvider).join(ModelConnection).where(
             SiteModelProvider.model_id == mapping.model_id, SiteModelProvider.enabled.is_(True),
-            ModelConnection.enabled.is_(True)).execution_options(populate_existing=True)).all()
+            ModelConnection.enabled.is_(True),
+            SiteModelProvider.id == mapping.id if internal else SiteModelProvider.published.is_(True))
+            .execution_options(populate_existing=True)).all()
         # 只封存报价相同的线路身份；实际采购价与倍率留到每次尝试读取。
         compatible = []
         signature = tuple(token_rates(item) for item in prices.values())

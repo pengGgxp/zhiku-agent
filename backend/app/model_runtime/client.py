@@ -282,7 +282,8 @@ class OpenAICompatibleChatProvider:
             raise LLMConfigurationError("请在问答输入区选择可用模型")
         if self.config.site_provider_id and not self.config.catalog_model_id:
             from app.model_catalog.shared_providers import assert_available
-            assert_available(self.config.site_provider_id, self.config.connection_id)
+            assert_available(self.config.site_provider_id, self.config.connection_id,
+                             platform=getattr(self, "internal_diagnostic", False))
 
     def _payload(self, messages, temperature=0.0, *, tools=None, tool_choice="auto", stream=False):
         if self.config.api_protocol in ("anthropic", "gemini"):

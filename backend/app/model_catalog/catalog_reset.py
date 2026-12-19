@@ -200,8 +200,8 @@ def _plan(db, secret, target, now, *, include_execution_credentials, apply):
     }, where=LLMProviderConfig.site_provider_id.is_not(None))
     _gather(db, plan, UsagePolicy, lambda _row: None, where=UsagePolicy.provider_id.in_(
         select(LLMProviderConfig.id).where(LLMProviderConfig.site_provider_id.is_not(None))))
-    # 没有策略行表示不限制；不能删除已有的限制性名单。
-    _gather(db, plan, UserModelPolicy, lambda _row: {"available_models": [], "default_model": None})
+    # 只清除默认偏好；保留账号倍率和不再参与准入的旧名单。
+    _gather(db, plan, UserModelPolicy, lambda _row: {"default_model": None})
     _gather(db, plan, ModelBillingSettings, lambda row: {
         "default_provider_id": None, "template": _non_model_template(row),
     })

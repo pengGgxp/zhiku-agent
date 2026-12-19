@@ -53,12 +53,14 @@ def settle_pending(db, account_id, hold=0):
 
 
 def start_request(db, account_id, actor_user_id, request_id, provider_id, hold, *, search_config=None, tool_only=False,
-                  model_id=None):
+                  model_id=None, internal_model_diagnostic=False):
     account = ensure_account(db, account_id)
     existing = db.get(ModelUsageRequest, request_id, populate_existing=True)
     if existing:
         raise HTTPException(409, "模型请求已存在，请勿重复提交")
     context = context_for_workspace(db, account_id)
+    if internal_model_diagnostic:
+        context["internal_model_diagnostic"] = True
     prices = {} if tool_only else (
         chat_admission_prices(db, account_id, provider_id, context, model_id=model_id)
         if model_id is not None or context["source_mode"] == "shared"

@@ -132,6 +132,24 @@ def test_backup_cannot_change_output_spec(configured, monkeypatch):
     assert db.get(ImageTask, identifier).status == "failed"
 
 
+def test_worker_never_sends_to_unpublished_saved_candidates(configured, monkeypatch):
+    client, db, uid, model = configured
+    before = db.get(UserCreditAccount, uid).balance
+    response = client.post("/image-tasks", json={"prompt": "synthetic sample", "model_id": str(model.id),
+        "idempotency_key": str(uuid4())})
+    assert response.status_code == 202, response.text
+    identifier = UUID(response.json()["task_id"])
+    for line in db.scalars(select(SiteModelProvider).where(SiteModelProvider.model_id == model.id)):
+        line.published = False
+    db.commit()
+    monkeypatch.setattr(adapters.httpx, "stream", lambda *_a, **_kw: pytest.fail("已取消发布的图片线路不得发送"))
+    tasks.run(identifier, sessionmaker(bind=db.get_bind(), expire_on_commit=False))
+    db.expire_all()
+    assert db.get(ImageTask, identifier).status == "failed"
+    assert db.get(ImageTask, identifier).charged_credits == 0
+    assert db.get(UserCreditAccount, uid).balance == before
+
+
 def test_defaults_and_independent_edit_spec(configured, monkeypatch):
     client, db, uid, model = configured
     default = client.put("/site/admin/image-models", json={"version": 0, "generate_model_id": str(model.id),
