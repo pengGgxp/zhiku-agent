@@ -302,6 +302,30 @@ def catalog_model_id(db, value):
     return mapping.model_id if mapping and mapping.catalog_model.retired_at is None else None
 
 
+def select_compatible_thinking(quote, option_id, selected):
+    """候选必须接受同一公开选项，并保持实际思考参数。"""
+    from app.model_runtime.responses import validate_thinking
+
+    try:
+        thinking = quote.thinking_policy.select(option_id)
+        validate_thinking(quote.api_protocol, thinking)
+    except (HTTPException, ValueError):
+        return None
+    return thinking if same_thinking_parameters(selected, thinking) else None
+
+
+def input_modality_profiles(candidates, option_id=None):
+    """从已报价候选计算输入组合，按选线顺序去重，不重新查询。"""
+    selected = candidates[0].thinking_policy.select(option_id)
+    profiles = {}
+    for quote in candidates:
+        thinking = select_compatible_thinking(quote, option_id, selected)
+        if thinking is not None:
+            profiles[(quote.input_modalities, quote.supports_attachments is not False, thinking.supports_tools)] = None
+    return [{"input_modalities": list(modalities), "supports_attachments": attachments, "supports_tools": tools}
+            for modalities, attachments, tools in profiles]
+
+
 def public_models(db, account_id):
     """公开标准模型、销售单价及通用对话能力；不暴露映射。"""
     from app.billing.catalog_prices import public_prices
@@ -326,14 +350,11 @@ def public_models(db, account_id):
                 item["prices"][capability] = prices[capability]
             if capability == "chat":
                 thinking = top.thinking_policy.public()
-                profiles = dict.fromkeys((quote.input_modalities, quote.supports_attachments is not False,
-                                          quote.thinking.supports_tools) for quote in candidates
-                                         if same_thinking_parameters(top.thinking, quote.thinking))
                 item.update(supports_images=top.supports_images, supports_tools=top.thinking.supports_tools,
                             input_modalities=list(top.input_modalities), output_modalities=["text"],
-                            input_modality_options=[{"input_modalities": list(modalities),
-                                                     "supports_attachments": attachments, "supports_tools": tools}
-                                                    for modalities, attachments, tools in profiles],
+                            input_modality_options=input_modality_profiles(candidates),
+                            input_modality_options_by_thinking_option={option["id"]: input_modality_profiles(candidates, option["id"])
+                                                                       for option in thinking["options"]},
                             supports_attachments=top.supports_attachments, max_input_tokens=top.max_input_tokens,
                             thinking=thinking, context_capacity=top.context_capacity,
                             max_output_tokens=top.max_output_tokens)

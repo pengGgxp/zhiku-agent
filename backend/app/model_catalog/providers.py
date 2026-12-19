@@ -94,9 +94,8 @@ def request_chat_config(db, account_id, model_id, thinking_option_id=None, think
     from dataclasses import replace
     from types import SimpleNamespace
 
-    from app.model_catalog.routing import accepts_input, resolve_candidates
-    from app.model_catalog.thinking import resolve_thinking, same_thinking_parameters
-    from app.model_runtime.responses import validate_thinking
+    from app.model_catalog.routing import accepts_input, resolve_candidates, select_compatible_thinking
+    from app.model_catalog.thinking import resolve_thinking
     from app.models import LLMProviderConfig, SiteModelProvider, User
 
     if bind:
@@ -117,15 +116,14 @@ def request_chat_config(db, account_id, model_id, thinking_option_id=None, think
             policy = resolve_thinking(mapping)
             if policy != quote.thinking_policy:
                 raise HTTPException(409, "模型思考配置已更新，请重新提交")
-            thinking = policy.select(thinking_option_id)
-            validate_thinking(mapping.chat_protocol, thinking)
         except (HTTPException, ValueError) as exc:
             if configs or quote is not advertised:
                 continue
             if isinstance(exc, HTTPException):
                 raise
             raise HTTPException(422, str(exc)) from None
-        if not same_thinking_parameters(thinking, selected) or (require_tools and not thinking.supports_tools):
+        thinking = select_compatible_thinking(quote, thinking_option_id, selected)
+        if thinking is None or (require_tools and not thinking.supports_tools):
             continue
         config = replace(quote, thinking=thinking)
         if configs:

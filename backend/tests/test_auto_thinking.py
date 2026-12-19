@@ -99,6 +99,74 @@ def test_tool_media_and_thinking_require_one_same_price_line(catalog):
     assert not chosen.fallback_configs
 
 
+@pytest.mark.parametrize("backup_high", [("high", "high"), ("strong", "high"), ("high", "xhigh")])
+def test_public_profiles_match_explicit_and_default_thinking_routes(catalog, monkeypatch, backup_high):
+    db, owner, model, primary, backup, spare = catalog
+    model.canonical_model_id = "openai/gpt-6.3-astra"
+    model.technical_parameters = {"input_modalities": ["text", "pdf"], "supports_tools": True}
+    primary.technical_parameters = {"supports_attachments": False}
+    backup.chat_protocol = "responses"
+    high_id, high_value = backup_high
+    compatible_on_high = (high_id, high_value) == ("high", "high")
+    backup.thinking_config = {"kind": "effort", "adapter": "openai",
+        "default_option_id": "low" if compatible_on_high else None,
+        "options": [{"id": "low", "label": "低", "value": "low"},
+                    {"id": high_id, "label": "高", "value": high_value}]}
+    spare.enabled = False
+    db.commit()
+    original = routing.resolve_candidates
+    calls = []
+
+    def track(*args, **kwargs):
+        calls.append(kwargs["capability"])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(routing, "resolve_candidates", track)
+    item, = routing.public_models(db, owner.id)["models"]
+    assert calls == ["chat"]
+    base = {"input_modalities": ["text"], "supports_attachments": False, "supports_tools": False}
+    media_tools = {"input_modalities": ["pdf", "text"], "supports_attachments": True, "supports_tools": True}
+    explicit = item["input_modality_options_by_thinking_option"]
+    assert set(explicit) == set(ASTRA_EFFORTS)
+    assert item["input_modality_options"] == ([base] if compatible_on_high else [base, media_tools])
+    assert explicit["low"] == [base, media_tools]
+    assert explicit["high"] == ([base, media_tools] if compatible_on_high else [base])
+    assert all(explicit[level] == [base] for level in ("medium", "xhigh", "max"))
+    args = {"bind": False, "thinking_config_version": item["thinking"]["version"],
+            "required_input_modalities": {"pdf"}, "require_attachments": True, "require_tools": True}
+    for option, profiles in [(None, item["input_modality_options"]), *explicit.items()]:
+        if media_tools in profiles:
+            config = providers.request_chat_config(db, owner.id, model.id, thinking_option_id=option, **args)
+            assert config.site_provider_id == str(backup.id)
+            assert config.thinking.value == option and config.thinking.supports_tools
+        else:
+            with pytest.raises(HTTPException) as unavailable:
+                providers.request_chat_config(db, owner.id, model.id, thinking_option_id=option, **args)
+            assert unavailable.value.status_code == 503
+
+
+def test_omitted_option_can_differ_from_explicit_selection_of_same_default(catalog):
+    db, owner, model, primary, backup, spare = catalog
+    model.canonical_model_id = "openai/gpt-6.3-astra"
+    primary.thinking_config = {"kind": "effort", "adapter": "openai", "default_option_id": "low",
+        "options": [{"id": "low", "label": "低", "value": "low"}]}
+    backup.thinking_config = {**primary.thinking_config, "default_option_id": "economy",
+        "options": [{"id": "economy", "label": "低", "value": "low"}]}
+    backup.chat_protocol = "responses"
+    spare.enabled = False
+    db.commit()
+    item, = routing.public_models(db, owner.id)["models"]
+    assert item["thinking"]["default_option_id"] == "low"
+    assert [profile["supports_tools"] for profile in item["input_modality_options"]] == [False, True]
+    explicit = item["input_modality_options_by_thinking_option"]["low"]
+    assert [profile["supports_tools"] for profile in explicit] == [False]
+    args = {"bind": False, "thinking_config_version": item["thinking"]["version"], "require_tools": True}
+    assert providers.request_chat_config(db, owner.id, model.id, **args).site_provider_id == str(backup.id)
+    with pytest.raises(HTTPException) as unavailable:
+        providers.request_chat_config(db, owner.id, model.id, thinking_option_id="low", **args)
+    assert unavailable.value.status_code == 503
+
+
 def test_management_preview_manual_reset_and_stable_diagnostic_version(accounts, monkeypatch):
     client, db, _ = setup_site(accounts, monkeypatch)
     item = provider(client)
