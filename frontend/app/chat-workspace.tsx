@@ -65,6 +65,7 @@ import { acceptContextState } from "./conversation-context-state";
 import { activityItem, appendActivity, appendText, processBlocks, updateThinking, type DisplayBlock, type ToolEvent } from "./conversation-display";
 import "./conversation-experience.css";
 import { AttachmentButton, DraftAttachments, MessageAttachments, useChatAttachments, type ChatAttachment } from "./chat-attachments";
+import { acceptsAttachments, planAttachments } from "../features/chat/agent-media";
 
 type Library = {
   id: string;
@@ -983,6 +984,7 @@ export function ChatWorkspace({
     const submit = () => request<{ id: string; status: string; error?: string }>(`/conversations/${id}/requests/${turn}/steer`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message_id: entry.id, text, attachment_ids: entry.attachments?.map(item => item.id),
+        ...(Object.keys(draftMedia.modes).length ? { attachment_modes: draftMedia.modes } : {}),
         document_ids: mentions.filter(item => item.kind === "document").map(item => item.id),
         knowledge_base_ids: mentions.filter(item => item.kind === "knowledge_base").map(item => item.id),
         resource_ids: mentions.filter(item => item.kind === "resource").map(item => item.id) }),
@@ -1031,6 +1033,7 @@ export function ChatWorkspace({
   async function send(queued?: HeldInput) {
     const input = queued?.text ?? question;
     const turnAttachments = queued ? queued.attachments ?? [] : attachments.ready;
+    const media = planAttachments(turnAttachments, selectedModel);
     const sourceDraftKey = draftKey.current;
     if (
       sending.current || stopping.current || extensionBusy || !!conversationError ||
@@ -1039,7 +1042,7 @@ export function ChatWorkspace({
       (!queued && !hasQuestion && !turnAttachments.length) ||
       (queued && !input.trim() && !turnAttachments.length) || (!queued && attachments.blocked) ||
       (!queued && tooManyMentions) ||
-      (turnAttachments.some(item => item.kind === "image") && !selectedModel?.supports_images) ||
+      !!media.error ||
       conversation?.active_request_id
     )
       return;
@@ -1117,6 +1120,7 @@ export function ChatWorkspace({
           knowledge_base_ids: turnKnowledgeBaseMentions.map(item => item.id),
           resource_ids: turnResourceMentions.map(item => item.id),
           ...(query ? { query } : {}), attachment_ids: turnAttachments.map(item => item.id),
+          ...(Object.keys(media.modes).length ? { attachment_modes: media.modes } : {}),
         },
         controller.signal,
         (name, data) => {
@@ -1372,13 +1376,19 @@ export function ChatWorkspace({
   const running = asking || !!conversation?.active_request_id;
   const activeTurn = conversation?.active_request_id ?? generation.current?.requestId;
   const draftReferencesDisabled = loading || (running && !conversation?.active_request_id);
+  const draftMedia = planAttachments(attachments.ready, selectedModel);
+  function addAttachmentFiles(files: File[]) {
+    if (draftReferencesDisabled || modelLoading) return;
+    const error = attachments.add(files, selectedModel);
+    if (error) report(new Error(error));
+  }
   const tooManyMentions = new Set(documentMentions.map(item => `${item.kind}:${item.id}`)).size > 8;
   const hasQuestion = libraryId
     ? mentionRanges(question, documentMentions).some(part => !part.mention && !!part.text.trim())
     : !!question.trim();
   const canFollowUp = !!conversation?.active_request_id && contextInfo.status !== "running"
     && (!!question.trim() || !!attachments.ready.length) && !attachments.blocked && !tooManyMentions
-    && (!attachments.hasImages || !!selectedModel?.supports_images);
+    && !draftMedia.error;
   const startedAt = conversation?.messages.find(item => item.request_id === activeTurn)?.created_at;
   const elapsed = startedAt ? Math.max(0, Math.floor((clock - Date.parse(startedAt)) / 1000)) : 0;
   const drainInputs = useRef<() => void>(() => {});
@@ -1402,12 +1412,12 @@ export function ChatWorkspace({
       return;
     }
     const next = heldInputs[0];
-    if (!next.turn && selectedModel?.available) void send(next);
+    if (!next.turn && selectedModel?.available && !planAttachments(next.attachments ?? [], selectedModel).error) void send(next);
   };
   useEffect(() => {
     const timer = setTimeout(() => drainInputs.current(), 100);
     return () => clearTimeout(timer);
-  }, [running, conversation, loading, held, heldScope, selectedModel?.available, drainAttempt]);
+  }, [running, conversation, loading, held, heldScope, selectedModel, drainAttempt]);
   useEffect(() => {
     if (!running) return;
     setClock(Date.now());
@@ -1745,8 +1755,10 @@ export function ChatWorkspace({
             message.request_id === item.turn && message.display_blocks?.some(block => block.type === "user" && block.id === item.id))),
             ...heldInputs.filter(item => !item.turn)].map(item => {
             const summary = [item.text, ...(item.attachments ?? []).map(attachment => attachment.filename)].filter(Boolean).join(" · ");
+            const mediaError = !item.turn && selectedModel?.available ? planAttachments(item.attachments ?? [], selectedModel).error : "";
             return <div className="turn-held-input" key={item.id}>
               <small>{item.error ? "未接纳" : item.turn ? "待补充" : "下一轮"}</small><span title={item.error ?? summary}>{summary}</span>
+              {mediaError && <small role="status">{mediaError}</small>}
               <button type="button" className="text-button" onClick={() => void editHeld(item)}>取回编辑</button>
               {item.turn && item.turn === activeTurn && running && !item.error && <button type="button" className="text-button" onClick={() => void stop(item)}>中断并发送</button>}
             </div>;
@@ -1768,9 +1780,7 @@ export function ChatWorkspace({
             onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false); }}
             onDrop={event => {
               event.preventDefault(); setDragging(false);
-              if (draftReferencesDisabled) return;
-              const error = attachments.add(Array.from(event.dataTransfer.files), !!selectedModel?.supports_images);
-              if (error) report(new Error(error));
+              addAttachmentFiles(Array.from(event.dataTransfer.files));
             }}
             onSubmit={(event) => {
               event.preventDefault();
@@ -1778,15 +1788,16 @@ export function ChatWorkspace({
               else void send();
             }}
           >
-            <DraftAttachments items={attachments.items} disabled={draftReferencesDisabled}
+            <DraftAttachments items={attachments.items} disabled={draftReferencesDisabled} modes={draftMedia.modes}
               onRemove={attachments.remove} onRetry={item => void attachments.retry(item)} />
             {attachments.limitError && <p className="chat-attachment-warning" role="alert">{attachments.limitError}</p>}
             {libraryEntryBlocked && <p className="chat-attachment-warning" role="status">
               {libraryLoading ? "正在确认知识库…" : libraryError ? "暂时无法确认知识库，请刷新后重试。" : "该知识库不可用于问答，可新建普通对话。"}
             </p>}
             {tooManyMentions && <p className="chat-attachment-warning" role="alert">每条消息最多可以提及 8 项资料。</p>}
-            {attachments.hasImages && !selectedModel?.supports_images &&
-              <p className="chat-attachment-warning" role="alert">当前模型不支持图片，请选择支持图片的模型。</p>}
+            {!modelLoading && draftMedia.error && <p className="chat-attachment-warning" role="alert">{draftMedia.error}</p>}
+            {selectedModel?.available && !acceptsAttachments(selectedModel) && !draftMedia.error &&
+              <p className="chat-attachment-warning" role="status">当前模型不支持附件，可切换模型后添加。</p>}
             <DocumentMentionMenu key={`mentions:${session.user.id}:${conversation?.id ?? "draft"}`} ref={mentionMenu}
               draft={question} caret={caret} disabled={draftReferencesDisabled || extensionBusy}
               supportsTools={selectedModel?.supports_tools !== false}
@@ -1837,9 +1848,7 @@ export function ChatWorkspace({
                 const files = Array.from(event.clipboardData?.files ?? []);
                 if (!files.length) return;
                 event.preventDefault();
-                if (draftReferencesDisabled) return;
-                const error = attachments.add(files, !!selectedModel?.supports_images);
-                if (error) report(new Error(error));
+                addAttachmentFiles(files);
               }}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -1860,9 +1869,9 @@ export function ChatWorkspace({
             />
             </div>
             <div className="composer-footer">
-              <AttachmentButton disabled={draftReferencesDisabled || modelLoading || !selectedModel?.available}
-                select={item => attachments.selectResource(item, !!selectedModel?.supports_images)}
-                add={files => { const error = attachments.add(files, !!selectedModel?.supports_images); if (error) report(new Error(error)); }} />
+              <AttachmentButton disabled={draftReferencesDisabled || modelLoading || !acceptsAttachments(selectedModel)} model={selectedModel}
+                disabledReason={selectedModel?.available && !acceptsAttachments(selectedModel) ? "当前模型不支持附件" : undefined}
+                select={item => attachments.selectResource(item, selectedModel)} add={addAttachmentFiles} />
               <RequestModelPicker models={modelOptions?.models ?? []} modelId={modelId} thinkingId={thinkingId}
                 loading={modelLoading} disabled={running || loading || modelLoading || !!modelError}
                 onModelChange={id => { setModelId(id); setThinkingStale(false); }} onThinkingChange={setThinkingId} />
@@ -1900,7 +1909,7 @@ export function ChatWorkspace({
                   aria-label="发送问题"
                   disabled={
                     (!hasQuestion && !attachments.ready.length) || libraryEntryBlocked || attachments.blocked || tooManyMentions ||
-                    (attachments.hasImages && !selectedModel?.supports_images) ||
+                     !!draftMedia.error ||
                     loading || extensionBusy || !!conversationError || modelLoading || !!modelError || thinkingStale ||
                     !modelOptions?.models.some(item => item.id === modelId && item.available)
                   }
