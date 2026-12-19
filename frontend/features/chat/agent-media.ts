@@ -1,6 +1,6 @@
-import type { ChatInputModality, PublicModel } from "../../lib/unified-models/types";
+import type { ChatInputModality, ChatInputProfile, PublicModel } from "../../lib/unified-models/types";
 
-export type MediaModel = Pick<PublicModel, "available" | "input_modalities" | "supports_attachments" | "input_modality_options">;
+export type MediaModel = Pick<PublicModel, "available" | "input_modalities" | "supports_attachments" | "input_modality_options" | "supports_tools">;
 export type PdfInputMode = "native_pdf" | "parsed_text";
 export type ChatAttachment = {
   id: string; filename: string; size_bytes: number; content_type: string; kind: "image" | "document" | "audio";
@@ -19,16 +19,23 @@ export function mediaKind(name: string, type = ""): MediaKind | null {
   return null;
 }
 
-function profiles(model?: MediaModel): ChatInputModality[][] {
+function profiles(model?: MediaModel): ChatInputProfile[] {
   if (!model?.available) return [];
-  const options = model.input_modality_options ?? [{ input_modalities: model.input_modalities ?? [], supports_attachments: model.supports_attachments }];
-  return options.filter(option => option.supports_attachments !== false).map(option => option.input_modalities);
+  return model.input_modality_options ?? [{ input_modalities: model.input_modalities ?? [],
+    supports_attachments: model.supports_attachments, supports_tools: model.supports_tools }];
 }
 
-export function acceptsAttachments(model?: MediaModel) { return profiles(model).length > 0; }
+export function acceptsAttachments(model?: MediaModel) { return profiles(model).some(option => option.supports_attachments !== false); }
 
 export function supportsMedia(model: MediaModel | undefined, kind: ChatInputModality) {
-  return profiles(model).some(option => option.includes(kind));
+  return profiles(model).some(option => option.supports_attachments !== false && option.input_modalities.includes(kind));
+}
+
+export type WebSearchMode = "auto" | "on" | "off";
+
+export function resolveWebSearch(mode: WebSearchMode, available: boolean, toolsFit: boolean) {
+  if (mode === "on") return true;
+  return mode === "off" || !available || !toolsFit ? false : undefined;
 }
 
 const modalityNames = { image: "图片", pdf: "原生 PDF", audio: "音频" } as const;
@@ -69,7 +76,7 @@ export function attachmentDecision(item: ChatAttachment, model?: MediaModel): { 
   return kind === "pdf" ? { mode: supportsMedia(model, "pdf") ? "native_pdf" : "parsed_text" } : {};
 }
 
-export function planAttachments(items: ChatAttachment[], model?: MediaModel) {
+export function planAttachments(items: ChatAttachment[], model?: MediaModel, requireTools = false) {
   const pdfs: ChatAttachment[] = [];
   const required = new Set<ChatInputModality>();
   for (const item of items) {
@@ -81,9 +88,14 @@ export function planAttachments(items: ChatAttachment[], model?: MediaModel) {
       if (item.text_fallback_available !== true) required.add("pdf");
     }
   }
-  const fitting = profiles(model).filter(option => [...required].every(kind => option.includes(kind)));
+  const fitting = profiles(model).filter(option => (!items.length || option.supports_attachments !== false)
+    && [...required].every(kind => option.input_modalities.includes(kind)));
   if (items.length && !fitting.length) return { error: "当前模型没有可同时处理这些附件的线路，请移除部分附件或切换模型。", modes: {} };
-  const mode: PdfInputMode = fitting.some(option => option.includes("pdf")) ? "native_pdf" : "parsed_text";
+  const candidates = requireTools ? fitting.filter(option => (option.supports_tools ?? model?.supports_tools) !== false) : fitting;
+  if (requireTools && !candidates.length) return { error: items.length
+    ? "当前模型无法同时使用这些附件和工具，请关闭联网、移除扩展或引用，或更换模型。"
+    : "当前模型不支持所选工具，请关闭联网、移除扩展或引用，或更换模型。", modes: {} };
+  const mode: PdfInputMode = candidates.some(option => option.input_modalities.includes("pdf")) ? "native_pdf" : "parsed_text";
   const modes = Object.fromEntries(pdfs.map(item => [item.id, mode]));
   return { error: "", modes };
 }

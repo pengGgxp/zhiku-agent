@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { runInNewContext } from "node:vm";
 import test from "node:test";
 import { resolveAgentThinking, scopedThinkingOverride } from "../features/chat/agent-thinking.ts";
+import { planAttachments, resolveWebSearch } from "../features/chat/agent-media.ts";
 
 const options = ["low", "medium", "high", "xhigh", "max"].map(id => ({ id, label: id, detail: "" }));
 const astra = { kind: "effort", source: "inherited", version: 41, default_option_id: null, options };
@@ -67,4 +68,33 @@ test("请求配置冲突刷新后才可确认，历史只显示消息快照", ()
   assert.match(workspace, /setThinkingStale\(true\);\s*setModelAttempt\(value => value \+ 1\)/);
   assert.match(workspace, /disabled=\{modelLoading \|\| !!modelError\} onClick=\{\(\) => setThinkingStale\(false\)\}/);
   assert.match(workspace, /message\.thinking && <div><dt>思考模式<\/dt><dd>\{message\.thinking\.label\}/);
+});
+
+const cc = { input_modalities: ["text", "image"], supports_tools: false };
+const responses = { input_modalities: ["text", "image", "audio"], supports_tools: true };
+const available = (...input_modality_options) => ({ available: true, supports_tools: false, input_modality_options });
+const image = { id: "image", filename: "test.png", size_bytes: 10, content_type: "image/png", kind: "image" };
+
+test("普通 CC 对话不被默认联网阻断，显式联网不被悄悄省略", () => {
+  assert.equal(planAttachments([], available(cc)).error, "");
+  assert.match(planAttachments([], available(cc), true).error, /所选工具/);
+  assert.equal(resolveWebSearch("auto", true, false), false);
+  assert.equal(resolveWebSearch("auto", true, true), undefined);
+  assert.equal(resolveWebSearch("on", true, false), true);
+  assert.equal(resolveWebSearch("off", true, true), false);
+  assert.match(workspace, /if \(draftWebSearch !== undefined\) params\.set\("web_search"/);
+  assert.match(workspace, /webSearch !== undefined \? \{ web_search: webSearch \}/);
+});
+
+test("同价工具线路必须同时支持附件；扩展在不兼容时仍可移除", () => {
+  assert.equal(planAttachments([image], available(cc, responses), true).error, "");
+  const toolWithoutImages = { input_modalities: ["text"], supports_tools: true };
+  assert.match(planAttachments([image], available(cc, toolWithoutImages), true).error, /同时使用这些附件和工具/);
+  assert.equal(planAttachments([image], available(cc, toolWithoutImages), false).error, "");
+  assert.match(workspace, /draftExtensions \?\? \(toolMedia\.error \? noExtensions : \{\}\)/);
+  const slash = readFileSync(new URL("../app/extensions/extension-slash-menu.tsx", import.meta.url), "utf8");
+  const extensions = readFileSync(new URL("../app/extensions/extension-picker.tsx", import.meta.url), "utf8");
+  assert.match(slash, /onChange\(\{ \.\.\.effective, skill_ids: \[\.\.\.effective\.skill_ids, item\.id\]/);
+  assert.match(extensions, /!supportsTools && !effective\.mcp_server_ids\.includes\(item\.id\)/);
+  assert.match(extensions, /skill_ids: effective\.skill_ids\.filter\(id => id !== item\.id\)/);
 });

@@ -380,7 +380,7 @@ export type SupplierSyncApplyResult = {
 export type SupplierSyncMapping = { upstream_model: string; mapping_id: string; model_id: string };
 
 export type ChatInputModality = "text" | "image" | "pdf" | "audio";
-export type ChatInputProfile = { input_modalities: ChatInputModality[]; supports_attachments?: boolean | null };
+export type ChatInputProfile = { input_modalities: ChatInputModality[]; supports_attachments?: boolean | null; supports_tools?: boolean };
 export type ChatThinkingCapability = import("../../app/model-types").ThinkingCapability & {
   source?: "manual" | "inherited" | "provider_default" | "unconfigured" | "restricted";
 };

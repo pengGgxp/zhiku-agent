@@ -65,7 +65,7 @@ import { acceptContextState } from "./conversation-context-state";
 import { activityItem, appendActivity, appendText, processBlocks, updateThinking, type DisplayBlock, type ToolEvent } from "./conversation-display";
 import "./conversation-experience.css";
 import { AttachmentButton, DraftAttachments, MessageAttachments, useChatAttachments, type ChatAttachment } from "./chat-attachments";
-import { acceptsAttachments, planAttachments } from "../features/chat/agent-media";
+import { acceptsAttachments, planAttachments, resolveWebSearch, type WebSearchMode } from "../features/chat/agent-media";
 import { resolveAgentThinking, scopedThinkingOverride, type ThinkingOverride } from "../features/chat/agent-thinking";
 
 type Library = {
@@ -119,6 +119,11 @@ type Message = {
   thinking?: { label: string; option_id: string | null; config_version: number; kind: string } | null;
 };
 type ModelOptions = PublicModelList;
+const noExtensions: ExtensionSelection = { skill_ids: [], mcp_server_ids: [] };
+
+function hasSelectedExtensions(selection?: ExtensionSelection | null) {
+  return !!(selection?.skill_ids.length || selection?.mcp_server_ids.length);
+}
 
 /** 用户目录可能同时包含图片、向量与重排能力，对话只使用已声明 Chat 的标准模型。 */
 function chatModelOptions(directory: PublicModelList): ModelOptions {
@@ -372,7 +377,7 @@ export function ChatWorkspace({
   const [modelError, setModelError] = useState("");
   const [modelLoading, setModelLoading] = useState(true);
   const [modelAttempt, setModelAttempt] = useState(0);
-  const [webEnabled, setWebEnabled] = useState(true);
+  const [webMode, setWebMode] = useState<WebSearchMode>("auto");
   const [webAvailable, setWebAvailable] = useState(false);
   const [webFailed, setWebFailed] = useState(false);
   const [webAttempt, setWebAttempt] = useState(0);
@@ -384,7 +389,7 @@ export function ChatWorkspace({
       .catch(() => { if (!controller.signal.aborted) { setWebAvailable(false); setWebFailed(true); } });
     return () => controller.abort();
   }, [webAttempt, session.user.id]);
-  useEffect(() => { setWebEnabled(true); }, [session.user.id]);
+  useEffect(() => { setWebMode("auto"); }, [session.user.id]);
   const [historyCursor, setHistoryCursor] = useState<string | null>(null);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState("");
@@ -596,6 +601,19 @@ export function ChatWorkspace({
   }, []);
   viewRef.current = conversation;
   const selectedModel = modelOptions?.models.find(item => item.id === modelId);
+  const toolPlan = planAttachments(attachments.ready, selectedModel, true);
+  const toolsFit = !!selectedModel?.available && !toolPlan.error;
+  const draftWebSearch = resolveWebSearch(webMode, webAvailable, toolsFit);
+  const selectedExtensions = conversation ? { skill_ids: conversation.skill_ids ?? [], mcp_server_ids: conversation.mcp_server_ids ?? [] }
+    : draftExtensions ?? (!toolsFit ? noExtensions : null);
+  const extensionScope = selectedExtensions ? `${selectedExtensions.skill_ids.join(",")}:${selectedExtensions.mcp_server_ids.join(",")}` : "";
+  const draftRequiresTools = draftWebSearch === true || hasSelectedExtensions(selectedExtensions) || documentMentions.length > 0;
+  const webUnavailableError = webMode === "on" && !webAvailable ? "联网搜索暂不可用，请关闭联网后重试。" : "";
+  const autoWebActive = webMode === "auto" && webAvailable && toolsFit && selectedModel?.supports_tools !== false;
+  const webStatus = webFailed ? "联网状态加载失败，点击重试" : !webAvailable ? "联网搜索暂不可用"
+    : webMode === "on" ? "联网已开启 · 按有效调用计费"
+    : webMode === "off" ? "联网已关闭" : autoWebActive ? "自动联网 · 按有效调用计费"
+    : toolsFit ? "默认不联网，点击开启" : "此请求无法联网";
   const capability = selectedModel?.thinking;
   const thinking = resolveAgentThinking(capability, scopedThinkingOverride(thinkingOverride, draftRouteKey, modelId, capability));
   const { version: thinkingVersion, optionId: thinkingId } = thinking;
@@ -634,7 +652,7 @@ export function ChatWorkspace({
     setContextLoading(true);
     const params = new URLSearchParams(Object.entries(chatModelSelection(modelId, thinkingVersion, thinkingId))
       .map(([key, value]) => [key, String(value)]));
-    params.set("web_search", String(webEnabled && webAvailable));
+    if (draftWebSearch !== undefined) params.set("web_search", String(draftWebSearch));
     request<ContextResponse>(`/conversations/${conversation.id}/context?${params}`,
       { signal: controller.signal }).then(value => {
         if (!controller.signal.aborted) setContextInfo(current => acceptContextState(current, contextState(value)));
@@ -644,7 +662,7 @@ export function ChatWorkspace({
       }).finally(() => { if (!controller.signal.aborted) setContextLoading(false); });
     return () => controller.abort();
   }, [conversation?.id, modelId, selectedModel, thinkingId, thinkingVersion, thinkingStale, modelLoading, modelError,
-    refreshThinkingConflict, contextAttempt, webEnabled, webAvailable]);
+    refreshThinkingConflict, contextAttempt, draftWebSearch, extensionScope]);
 
   const report = useCallback((error: unknown) => {
     setNotice({
@@ -1042,7 +1060,11 @@ export function ChatWorkspace({
   async function send(queued?: HeldInput) {
     const input = queued?.text ?? question;
     const turnAttachments = queued ? queued.attachments ?? [] : attachments.ready;
-    const media = planAttachments(turnAttachments, selectedModel);
+    const turnMentionsDraft = queued ? queued.mentions ?? [] : documentMentions;
+    const toolMedia = planAttachments(turnAttachments, selectedModel, true);
+    const webSearch = resolveWebSearch(webMode, webAvailable, !toolMedia.error);
+    const requiresTools = webSearch === true || hasSelectedExtensions(selectedExtensions) || turnMentionsDraft.length > 0;
+    let media = requiresTools ? toolMedia : planAttachments(turnAttachments, selectedModel);
     const sourceDraftKey = draftKey.current;
     if (
       sending.current || stopping.current || extensionBusy || !!conversationError ||
@@ -1051,7 +1073,7 @@ export function ChatWorkspace({
       (!queued && !hasQuestion && !turnAttachments.length) ||
       (queued && !input.trim() && !turnAttachments.length) || (!queued && attachments.blocked) ||
       (!queued && tooManyMentions) ||
-      !!media.error ||
+      !!media.error || !!webUnavailableError ||
       conversation?.active_request_id
     )
       return;
@@ -1062,7 +1084,7 @@ export function ChatWorkspace({
     const currentEpoch = epoch.current;
     const query = input.trim();
     const leading = input.length - input.trimStart().length;
-    const turnDraftMentions = (queued ? queued.mentions ?? [] : documentMentions).map(item => ({ ...item,
+    const turnDraftMentions = turnMentionsDraft.map(item => ({ ...item,
       start: item.start - leading, end: item.end - leading }));
     const turnMentions = [...turnDraftMentions].sort((a, b) => a.start - b.start)
       .map(({ start: _start, end: _end, ...item }) => item);
@@ -1078,7 +1100,7 @@ export function ChatWorkspace({
         current = await request<Conversation>("/conversations", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...(draftExtensions ?? {}) }),
+          body: JSON.stringify(draftExtensions ?? (toolMedia.error ? noExtensions : {})),
           signal: controller.signal,
         });
         if (epoch.current !== currentEpoch) return;
@@ -1092,6 +1114,10 @@ export function ChatWorkspace({
         router.replace(`/?conversation=${encodeURIComponent(current.id)}`, {
           scroll: false,
         });
+        if (hasSelectedExtensions(current)) {
+          if (toolMedia.error) throw new Error(toolMedia.error);
+          media = toolMedia;
+        }
       }
       active = {
         controller,
@@ -1126,7 +1152,7 @@ export function ChatWorkspace({
         {
           request_id: active.requestId,
           ...chatModelSelection(modelId, thinkingVersion, thinkingId),
-          web_search: webEnabled && webAvailable,
+          ...(webSearch !== undefined ? { web_search: webSearch } : {}),
           document_ids: turnDocumentMentions.map(item => item.id),
           knowledge_base_ids: turnKnowledgeBaseMentions.map(item => item.id),
           resource_ids: turnResourceMentions.map(item => item.id),
@@ -1385,7 +1411,7 @@ export function ChatWorkspace({
   const running = asking || !!conversation?.active_request_id;
   const activeTurn = conversation?.active_request_id ?? generation.current?.requestId;
   const draftReferencesDisabled = loading || (running && !conversation?.active_request_id);
-  const draftMedia = planAttachments(attachments.ready, selectedModel);
+  const draftMedia = draftRequiresTools ? toolPlan : planAttachments(attachments.ready, selectedModel);
   function addAttachmentFiles(files: File[]) {
     if (draftReferencesDisabled || modelLoading) return;
     const error = attachments.add(files, selectedModel);
@@ -1397,7 +1423,7 @@ export function ChatWorkspace({
     : !!question.trim();
   const canFollowUp = !!conversation?.active_request_id && contextInfo.status !== "running"
     && (!!question.trim() || !!attachments.ready.length) && !attachments.blocked && !tooManyMentions
-    && !draftMedia.error;
+    && !draftMedia.error && !webUnavailableError;
   const startedAt = conversation?.messages.find(item => item.request_id === activeTurn)?.created_at;
   const elapsed = startedAt ? Math.max(0, Math.floor((clock - Date.parse(startedAt)) / 1000)) : 0;
   const drainInputs = useRef<() => void>(() => {});
@@ -1426,7 +1452,7 @@ export function ChatWorkspace({
   useEffect(() => {
     const timer = setTimeout(() => drainInputs.current(), 100);
     return () => clearTimeout(timer);
-  }, [running, conversation, loading, held, heldScope, selectedModel, thinkingStale, drainAttempt]);
+  }, [running, conversation, loading, held, heldScope, selectedModel, thinkingStale, webMode, webAvailable, drainAttempt]);
   useEffect(() => {
     if (!running) return;
     setClock(Date.now());
@@ -1764,7 +1790,9 @@ export function ChatWorkspace({
             message.request_id === item.turn && message.display_blocks?.some(block => block.type === "user" && block.id === item.id))),
             ...heldInputs.filter(item => !item.turn)].map(item => {
             const summary = [item.text, ...(item.attachments ?? []).map(attachment => attachment.filename)].filter(Boolean).join(" · ");
-            const mediaError = !item.turn && selectedModel?.available ? planAttachments(item.attachments ?? [], selectedModel).error : "";
+            const requireTools = webMode === "on" || hasSelectedExtensions(selectedExtensions) || !!item.mentions?.length;
+            const mediaError = !item.turn && selectedModel?.available
+              ? webUnavailableError || planAttachments(item.attachments ?? [], selectedModel, requireTools).error : "";
             return <div className="turn-held-input" key={item.id}>
               <small>{item.error ? "未接纳" : item.turn ? "待补充" : "下一轮"}</small><span title={item.error ?? summary}>{summary}</span>
               {mediaError && <small role="status">{mediaError}</small>}
@@ -1804,12 +1832,13 @@ export function ChatWorkspace({
               {libraryLoading ? "正在确认知识库…" : libraryError ? "暂时无法确认知识库，请刷新后重试。" : "该知识库不可用于问答，可新建普通对话。"}
             </p>}
             {tooManyMentions && <p className="chat-attachment-warning" role="alert">每条消息最多可以提及 8 项资料。</p>}
-            {!modelLoading && draftMedia.error && <p className="chat-attachment-warning" role="alert">{draftMedia.error}</p>}
+            {!modelLoading && (draftMedia.error || webUnavailableError) &&
+              <p className="chat-attachment-warning" role="alert">{draftMedia.error || webUnavailableError}</p>}
             {selectedModel?.available && !acceptsAttachments(selectedModel) && !draftMedia.error &&
               <p className="chat-attachment-warning" role="status">当前模型不支持附件，可切换模型后添加。</p>}
             <DocumentMentionMenu key={`mentions:${session.user.id}:${conversation?.id ?? "draft"}`} ref={mentionMenu}
               draft={question} caret={caret} disabled={draftReferencesDisabled || extensionBusy}
-              supportsTools={selectedModel?.supports_tools !== false}
+              supportsTools={toolsFit}
               selected={documentMentions} input={composerInput} onActive={updateMentionState}
               onChoose={(item, start, end) => {
                 const token = mentionToken(item);
@@ -1826,8 +1855,7 @@ export function ChatWorkspace({
               compactDisabled={contextLoading || modelLoading || !!contextError || !!modelError || !!conversationError || thinkingStale || !conversation || !selectedModel?.available || !contextInfo.eligible || contextInfo.status === "running"}
               onCompact={() => setCompactRequest(value => value + 1)}
               draft={question} caret={caret} input={composerInput} disabled={running || loading || extensionBusy || mentionState.open}
-              supportsTools={selectedModel?.supports_tools !== false} selection={conversation
-                ? { skill_ids: conversation.skill_ids, mcp_server_ids: conversation.mcp_server_ids } : draftExtensions}
+              supportsTools={toolsFit} selection={selectedExtensions}
               onActive={updateSlashState} onChange={changeExtensions} onInsert={(value, position) => {
                 setDocumentMentions(items => pruneMentions(question, value, position, items));
                 setQuestion(value); setCaret(position);
@@ -1888,12 +1916,15 @@ export function ChatWorkspace({
                   setModelId(id); setThinkingOverride(null); setThinkingStale(false);
                 }} onThinkingChange={id => setThinkingOverride(id && id !== thinking.defaultOption?.id
                   ? { scope: draftRouteKey, modelId, version: thinkingVersion, optionId: id } : null)} />
-              <ExtensionPicker disabled={running || loading || extensionBusy} supportsTools={selectedModel?.supports_tools !== false}
-                selection={conversation ? { skill_ids: conversation.skill_ids, mcp_server_ids: conversation.mcp_server_ids } : draftExtensions}
+              <ExtensionPicker disabled={running || loading || extensionBusy} supportsTools={toolsFit}
+                selection={selectedExtensions}
                 onChange={changeExtensions} />
-              <Tooltip content={webFailed ? "联网状态加载失败，点击重试" : webAvailable ? `${webEnabled ? "自动联网" : "联网已关闭"} · 按有效调用计费` : "联网搜索暂不可用"}>
-                <button type="button" className="icon-button web-search-toggle" aria-label={webFailed ? "重试联网状态" : "自动联网"} aria-pressed={webEnabled && webAvailable}
-                  disabled={running || loading || selectedModel?.supports_tools === false || (!webAvailable && !webFailed)} onClick={() => webFailed ? setWebAttempt(value => value + 1) : setWebEnabled(value => !value)}><Globe size={17} /></button>
+              <Tooltip content={webStatus}>
+                <button type="button" className="icon-button web-search-toggle" aria-label={webFailed && webMode !== "on" ? "重试联网状态" : "自动联网"}
+                  aria-description={webStatus} aria-pressed={webMode === "on" || autoWebActive}
+                  disabled={running || loading || (webMode !== "on" && !webFailed && (!webAvailable || !toolsFit))}
+                  onClick={() => webFailed && webMode !== "on" ? setWebAttempt(value => value + 1)
+                    : setWebMode(webMode === "on" || autoWebActive ? "off" : "on")}><Globe size={17} /></button>
               </Tooltip>
               <ConversationContextControl state={contextInfo} loading={contextLoading || modelLoading || loading}
                 compactRequest={compactRequest}
@@ -1922,7 +1953,7 @@ export function ChatWorkspace({
                   aria-label="发送问题"
                   disabled={
                     (!hasQuestion && !attachments.ready.length) || libraryEntryBlocked || attachments.blocked || tooManyMentions ||
-                     !!draftMedia.error ||
+                    !!draftMedia.error || !!webUnavailableError ||
                     loading || extensionBusy || !!conversationError || modelLoading || !!modelError || thinkingStale ||
                     !modelOptions?.models.some(item => item.id === modelId && item.available)
                   }
