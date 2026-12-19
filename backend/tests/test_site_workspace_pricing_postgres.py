@@ -27,7 +27,7 @@ def test_parallel_multiplier_management_keeps_versions_unique_without_price_copi
             expires_at=auth.now()+timedelta(hours=1)))
         db.commit(); target_id = target.id
     path = f"/site/admin/users/{target_id}"
-    policy = {"billing_multiplier_percent": 125, "version": 0, "available_models": [], "default_model": None}
+    policy = {"billing_multiplier_percent": 125, "version": 0}
     def parallel(method):
         barrier = Barrier(3)
         def run(_):

@@ -17,7 +17,6 @@ export type RemovalImpactCode =
   | "image_generate_default"
   | "image_edit_default"
   | "account_default"
-  | "account_allowlist"
   | "workspace_binding"
   | "legacy_prices";
 
@@ -58,7 +57,6 @@ export function impactLabel(code: string): string {
     image_generate_default: "默认图片生成模型",
     image_edit_default: "默认图片编辑模型",
     account_default: "账户默认模型",
-    account_allowlist: "账户可用授权",
     workspace_binding: "工作区显式绑定",
     legacy_prices: "待确认的历史售价",
   }[code] ?? "其它配置";
@@ -70,8 +68,6 @@ export function impactLabel(code: string): string {
  * 逐条对齐 backend/app/model_catalog/removal.py 的 clear() 与
  * routing.py 的默认线路解析，不做超出实现的承诺：
  * - 默认指向只被清空，后端不会自动挑选替代线路；
- * - 账户有独立策略时默认值不会回落到站点默认，因此不能说“由站点默认接管”；
- * - 账户授权只摘掉这一条线路，同标准模型的其它线路仍然可用。
  *
  * Args:
  *   code: 后端影响代码。
@@ -82,7 +78,6 @@ export function impactEffect(code: string): string {
     image_generate_default: "默认图片生成模型会被清空，需要你重新指定",
     image_edit_default: "默认图片编辑模型会被清空，需要你重新指定",
     account_default: "这些账户的默认模型会被清空，不会自动改用其它线路",
-    account_allowlist: "只摘掉这条线路的授权；同标准模型的其它线路仍可选用",
     workspace_binding: "这些工作区的固定绑定会被停用",
     legacy_prices: "历史售价原样保留，价格不会被改动",
   }[code] ?? "相关配置会被一并处理";

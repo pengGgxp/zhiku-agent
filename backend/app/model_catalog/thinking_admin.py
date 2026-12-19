@@ -107,7 +107,7 @@ def test_configuration(identifier: UUID, payload: TestInput, request: Request,
             or db.scalar(select(BillingSnapshot.id).where(BillingSnapshot.request_id == payload.request_id))):
         raise HTTPException(409, "测试请求已被使用，请重新发起")
     config = request_provider_config(db, access.user_id, identifier, payload.option_id,
-        payload.thinking_config_version)
+        payload.thinking_config_version, platform=True)
     if config.config_version != payload.version or config.connection_version != payload.connection_version:
         raise HTTPException(409, "供应商已更新，请重新加载后测试")
     config = replace(config, max_output_tokens=min(config.max_output_tokens or 1024, 1024),
@@ -125,11 +125,14 @@ def test_configuration(identifier: UUID, payload: TestInput, request: Request,
     hold = authorization_hold_amount()
     if metered:
         model_billing.start_request(db, access.user_id, actor.id, payload.request_id,
-            UUID(config.provider_id), hold)
+            UUID(config.provider_id), hold, internal_model_diagnostic=True)
     else:
         model_billing.settle_pending(db, access.user_id, hold)
+        from app.billing.workspace import context_for_workspace
+
+        context = {**context_for_workspace(db, access.user_id), "internal_model_diagnostic": True}
         operation_snapshot(db, access.user_id, payload.request_id, "model",
-            capabilities=model_billing.CAPABILITIES, provider_id=UUID(config.provider_id))
+            capabilities=model_billing.CAPABILITIES, provider_id=UUID(config.provider_id), context=context)
         authorization_hold(db, access.user_id, actor.id, payload.request_id, hold)
     row = ThinkingTest(request_id=payload.request_id, actor_user_id=actor.id, account_id=access.user_id,
         provider_id=identifier, version=payload.version, connection_version=config.connection_version,
@@ -141,6 +144,7 @@ def test_configuration(identifier: UUID, payload: TestInput, request: Request,
     meter = (model_billing.ModelMeter(factory, payload.request_id) if metered else
         LegacyPriceMeter(factory, access.user_id, payload.request_id))
     provider = OpenAICompatibleChatProvider(config=config)
+    provider.internal_diagnostic = True
     result = {"request_id": str(payload.request_id), "version": payload.version,
         "connection_version": config.connection_version,
         "thinking_version": payload.thinking_config_version, "option_id": payload.option_id,

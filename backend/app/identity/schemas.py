@@ -2,7 +2,7 @@
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, field_validator, model_validator
 
 from app.billing.amounts import CreditRate
 
@@ -127,7 +127,12 @@ class UserStatus(BaseModel):
 
 class UserModelPolicyUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    available_models: list[UUID] = Field(max_length=100)
     default_model: UUID | None = None
-    billing_multiplier_percent: int = Field(ge=1, le=10000, strict=True)
+    billing_multiplier_percent: int = Field(default=100, ge=1, le=10000, strict=True)
     version: int = Field(ge=0, strict=True)
+
+    @model_validator(mode="after")
+    def contains_preference(self):
+        if not self.model_fields_set & {"default_model", "billing_multiplier_percent"}:
+            raise ValueError("请提供默认模型或计费倍率")
+        return self

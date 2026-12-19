@@ -414,13 +414,9 @@ test("删除文案不把历史引用说成永久无法删除，也不解释内�
 });
 
 test("移除影响说明不夸大后果，也不承诺自动接管", () => {
-  // 账户有独立策略时默认值不会回落到站点默认（routing.py 只在无策略时用站点默认），
-  // 因此不能承诺“由站点默认接管”。
+  // 清空默认偏好不等于替账号保存新的默认模型。
   assert.doesNotMatch(impactEffect("account_default"), /站点默认|接管/);
   assert.match(impactEffect("account_default"), /清空/);
-  // 账户授权只摘掉这一条线路，不承诺整个模型失效。
-  assert.doesNotMatch(impactEffect("account_allowlist"), /不再能选用该模型|无法使用该标准模型/);
-  assert.match(impactEffect("account_allowlist"), /其它线路仍可选用/);
   // 默认指向只清空，不自动挑选替代。
   for (const code of ["site_default", "image_generate_default", "image_edit_default"]) {
     assert.match(impactEffect(code), /清空/);
@@ -480,7 +476,7 @@ test("阻断与影响文案给出可执行下一步而不是绕过入口", () =>
   }
   // 未知代码也不能出现「仍要删除」这类绕过话术。
   assert.doesNotMatch(blockerAction("mystery"), /仍要|强制/);
-  assert.ok(impactLabel("account_allowlist").length > 1);
+  assert.equal(impactLabel("account_allowlist"), "其它配置");
 });
 
 test("移除请求按代号归属，旧响应不得落地到新线路", () => {

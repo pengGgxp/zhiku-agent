@@ -272,18 +272,13 @@ def test_multiplier_api_site_only_cross_workspace_conflicts_and_audit(shared_bil
     other_session = register(other, "multiplier-other@example.com")
     target = UUID(other_session["user"]["id"])
     path = f"/site/admin/users/{target}/model-policy"
-    payload = {"available_models": [], "default_model": None,
-        "billing_multiplier_percent": 125, "version": 0}
+    payload = {"billing_multiplier_percent": 125, "version": 0}
     assert other.put(path, json=payload).status_code == 403
     assert anonymous.put(path, json=payload).status_code == 401
-    response = client.put(path, json={
-        "available_models": [], "default_model": None,
-        "billing_multiplier_percent": 125, "version": 0,
-    })
+    response = client.put(path, json=payload)
     assert response.status_code == 200
     assert response.json()["model_policy"]["billing_multiplier_percent"] == 125
     assert client.put(path, json={
-        "available_models": [], "default_model": None,
         "billing_multiplier_percent": 150, "version": 0,
     }).status_code == 409
     from app.models import SiteAuditEvent

@@ -23,6 +23,8 @@ const {
   normalizeFeedbackFilter,
   readFeedbackFilter,
 } = await import("../features/admin-people/feedback-filters.ts");
+const { defaultModelOptionsPath, getUser, saveUserModelPolicy } = await import("../features/admin-people/api.ts");
+const { preferenceDraft, preferenceUpdate, validMultiplier } = await import("../features/admin-people/user-model-preferences.ts");
 
 const feature = (name) => readFileSync(new URL(`../features/admin-people/${name}`, import.meta.url), "utf8");
 const page = (name) => readFileSync(new URL(`../app/admin/${name}`, import.meta.url), "utf8");
@@ -101,72 +103,95 @@ test("用户、反馈、公告、站点设置页面只做装配，业务实现�
   }
 });
 
-test("用户详情按任务分区，保留存储、额度与模型授权", () => {
+test("用户详情保留存储、额度和模型偏好，不再有逐用户模型授权", () => {
   const detail = feature("user-detail.tsx");
-  for (const section of ["账号", "账号操作", "存储与下载", "额度与倍率", "模型授权"]) {
+  for (const section of ["账号", "账号操作", "存储与下载", "额度与倍率", "模型与计费设置"]) {
     assert.ok(detail.includes(section), `用户详情应有${section}分区`);
   }
   // 复用既有能力，不重复实现。
   assert.ok(detail.includes("StoragePanel"));
   assert.ok(detail.includes("UserCredits"));
+  for (const source of [detail, feature("api.ts"), feature("user-model-preferences.ts"), feature("admin-people.css")]) {
+    assert.doesNotMatch(source, /模型授权|已授权模型|授权线路|白名单|available_models|allowed_models|allowed_model_ids|grantedLines|admin-whitelist|admin-model-candidate/);
+  }
+  assert.doesNotMatch(detail, /type="checkbox"|\/site\/admin\/llm-providers/);
 });
 
-test("用户详情区分授权线路与标准模型，线路 ID 与标准模型 ID 不混用", () => {
+test("默认模型候选来自专用入口，倍率不受候选加载或空列表影响", () => {
   const detail = feature("user-detail.tsx");
-  assert.ok(detail.includes("授权线路"));
-  assert.ok(detail.includes("标准模型"));
-  assert.ok(detail.includes("空白名单"));
-  // 提交的 available_models 只包含线路 ID，绝不混入标准模型 ID。
-  assert.match(detail, /可用模型为一条已授权线路|线路 ID 与标准模型 ID 不混用/);
-  assert.ok(detail.includes("available_models: [...grantedLines]"));
-  // 标准模型勾选只更新显示集合，不进入提交载荷。
-  assert.equal(detail.includes("setGrantedLines(nextModels)"), false);
-  // 默认线路选项只来自已授权线路，避免把标准模型 ID 设为默认。
-  assert.ok(detail.includes(".filter((line) => grantedLines.has(line.id))"));
-  assert.ok(detail.includes("value={line.id}"));
-  // 勾选标准模型时只增删其下线路，不直接把模型 ID 加入提交集合。
-  assert.ok(detail.includes("for (const line of relatedLines) {"));
-  assert.ok(detail.includes("if (checked) nextLines.add(line.id)"));
-  assert.ok(detail.includes("else nextLines.delete(line.id)"));
-  assert.ok(detail.includes("setStandardModels(checked"));
+  assert.equal(defaultModelOptionsPath("account/1"), "/site/admin/users/account%2F1/model-policy/default-models");
+  assert.match(detail, /defaultModelOptionsPath\(user\.data\.id\)/);
+  assert.match(detail, /options\.map\(\(model\).*value=\{model\.id\}/);
+  assert.match(detail, /<option value=\{policy\.default_model\}>/);
+  assert.match(detail, /disabled=\{policyBusy \|\| !payload\}/);
+  assert.match(detail, /站点当前没有可设为默认的对话模型/);
 });
 
 test("用户详情统一倍率表达，百分比与小数倍率并存", () => {
   const detail = feature("user-detail.tsx");
   // 同时显示 x 与百分比，数字等宽避免跳动。
   assert.match(detail, /\.toFixed\(2\)\}x/);
-  assert.ok(detail.includes("即 {userData.model_policy.billing_multiplier_percent}%"));
-  // 倍率可编辑：1–10000 整数输入 + 实时 x 提示，保存时转为数字。
-  assert.match(detail, /billing_multiplier_percent: Number\(multiplierPercent\)/);
+  assert.ok(detail.includes("即 {savedPolicy?.billing_multiplier_percent ?? 100}%"));
   assert.ok(detail.includes("消费倍率（百分比）"));
   assert.match(detail, /min=\{1\}/);
   assert.match(detail, /max=\{10000\}/);
   assert.match(detail, /约 \{multiplierX\.toFixed\(2\)\}x/);
-  // 空白名单与已授权模型有区分文案。
-  assert.ok(detail.includes("空白名单（未授权任何模型）"));
 });
 
-test("无策略（version=0）不误报为显式空白名单", () => {
-  const detail = feature("user-detail.tsx");
-  // 区分「尚未设置策略」与「显式空白名单」两种文案。
-  assert.ok(detail.includes("尚未设置模型策略（当前可使用全部模型）"));
-  assert.ok(detail.includes("空白名单（未授权任何模型）"));
-  // 判定逻辑基于 version>0，而非仅看列表长度。
-  assert.ok(detail.includes("const hasPolicy = (policy?.version ?? 0) > 0;"));
-  assert.ok(detail.includes("const isNoPolicy = !hasPolicy;"));
+test("只改倍率时首次可保存；已有但不再可选的默认模型不会被重提或清空", () => {
+  const empty = { default_model: null, billing_multiplier_percent: 100, version: 0 };
+  const unavailable = { ...empty, default_model: "unavailable-model", version: 12 };
+  for (const policy of [empty, unavailable]) {
+    const draft = preferenceDraft(policy);
+    assert.equal(preferenceUpdate(policy, draft), null);
+    assert.deepEqual(preferenceUpdate(policy, { ...draft, multiplierPercent: "125" }),
+      { version: policy.version, billing_multiplier_percent: 125 });
+  }
+  for (const value of ["", "0", "10001", "1e2", "100.5", "-2"]) assert.equal(validMultiplier(value), false);
+  for (const value of ["1", "100", "10000"]) assert.equal(validMultiplier(value), true);
 });
 
-test("首次保存空白名单需显式确认，不能因改倍率静默封禁", () => {
-  const detail = feature("user-detail.tsx");
-  // 未勾选任何线路且未确认时，保存按钮禁用。
-  assert.ok(detail.includes("const emptyAcknowledged = !willSaveEmpty || acknowledgeEmpty;"));
-  assert.match(detail, /disabled=\{policyBusy \|\| !dirty \|\| !policyValid \|\| !emptyAcknowledged/);
-  // 确认复选框文案明确封禁后果。
-  assert.ok(detail.includes("保存后该账号将无法使用任何模型"));
-  // 保存成功后提示影响，而非伪装成普通更新。
-  assert.ok(detail.includes("该账号当前未授权任何模型，无法选择标准模型"));
-  // 保存前拦截未确认的空白名单写入。
-  assert.ok(detail.includes("if (willSaveEmpty && !acknowledgeEmpty) return;"));
+test("账号偏好 PUT 只发送修改过的字段；响应与详情回读一致，清空是显式 null", async (t) => {
+  let stored = { default_model: null, billing_multiplier_percent: 100, version: 0 };
+  const fetchMock = t.mock.method(globalThis, "fetch", async (_url, init) => {
+    if (init.method === "PUT") {
+      stored = { ...stored, ...JSON.parse(init.body), version: stored.version + 1 };
+    }
+    return Response.json({ id: "user-1", model_policy: stored });
+  });
+  globalThis.window = { setTimeout, clearTimeout };
+  try {
+    const account = await getUser("user-1");
+    const saved = await saveUserModelPolicy("user-1", preferenceUpdate(account.model_policy,
+      { defaultModel: "standard-model", multiplierPercent: "125" }));
+    assert.deepEqual(preferenceDraft(saved.model_policy), { defaultModel: "standard-model", multiplierPercent: "125" });
+    assert.deepEqual((await getUser("user-1")).model_policy, saved.model_policy);
+    const removed = await saveUserModelPolicy("user-1", preferenceUpdate(saved.model_policy,
+      { ...preferenceDraft(saved.model_policy), defaultModel: "" }));
+    assert.deepEqual(removed.model_policy, { default_model: null, billing_multiplier_percent: 125, version: 2 });
+    assert.deepEqual((await getUser("user-1")).model_policy, removed.model_policy);
+    const multiplierOnly = await saveUserModelPolicy("user-1", preferenceUpdate(removed.model_policy,
+      { ...preferenceDraft(removed.model_policy), multiplierPercent: "140" }));
+    assert.deepEqual(multiplierOnly.model_policy, { default_model: null, billing_multiplier_percent: 140, version: 3 });
+    assert.deepEqual((await getUser("user-1")).model_policy, multiplierOnly.model_policy);
+
+    // 在请求层外断言，避免把测试断言包装成网络错误；完整 URL 保留配置中的 API 路径前缀。
+    const detailUrl = `${process.env.NEXT_PUBLIC_API_URL}/site/admin/users/user-1`;
+    const updateUrl = `${detailUrl}/model-policy`;
+    assert.deepEqual(fetchMock.mock.calls.map(({ arguments: [url, init] }) => ({
+      url, method: init.method ?? "GET", body: init.body === undefined ? undefined : JSON.parse(init.body),
+    })), [
+      { url: detailUrl, method: "GET", body: undefined },
+      { url: updateUrl, method: "PUT", body: { version: 0, default_model: "standard-model", billing_multiplier_percent: 125 } },
+      { url: detailUrl, method: "GET", body: undefined },
+      { url: updateUrl, method: "PUT", body: { version: 1, default_model: null } },
+      { url: detailUrl, method: "GET", body: undefined },
+      { url: updateUrl, method: "PUT", body: { version: 2, billing_multiplier_percent: 140 } },
+      { url: detailUrl, method: "GET", body: undefined },
+    ]);
+  } finally {
+    delete globalThis.window;
+  }
 });
 
 test("用户详情的破坏性操作都有确认弹窗，且提交携带真实载荷", () => {
@@ -187,7 +212,8 @@ test("用户详情的破坏性操作都有确认弹窗，且提交携带真实�
 
 test("用户策略保存携带读到的版本，未保存状态明确", () => {
   const detail = feature("user-detail.tsx");
-  assert.match(detail, /version: user\.data\.model_policy\.version/);
+  assert.match(detail, /setDraft\(preferenceDraft\(saved\.model_policy\)\)/);
+  assert.match(detail, /setDraft\(preferenceDraft\(initialPolicy\)\)/);
   assert.ok(detail.includes("有未保存的修改"));
   assert.ok(detail.includes("放弃修改"));
   // 未保存拦截交给后台壳体，页面不另加确认弹窗。

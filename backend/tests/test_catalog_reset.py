@@ -201,7 +201,7 @@ def test_preview_reset_preserves_history_and_never_reuses_vector_space(memory, e
         assert db.get(LLMProviderConfig, ids["personal"]).encrypted_api_key == "synthetic-user-credential"
         assert db.get(LLMProviderConfig, ids["llm_provider_configs"]).encrypted_api_key == ""
         assert db.scalar(select(UsagePolicy.provider_id)) == ids["personal"]
-        assert db.get(UserModelPolicy, user).available_models == []
+        assert db.get(UserModelPolicy, user).available_models == [str(model_id), str(mapping_id)]
         assert db.get(UserModelPolicy, user).default_model is None
         assert db.get(UserModelPolicy, user).billing_multiplier_percent == 75
         assert db.get(UserModelPolicy, ids["unrestricted"]) is None
@@ -233,7 +233,7 @@ def test_preview_reset_preserves_history_and_never_reuses_vector_space(memory, e
         assert SUPPLIER_KEY not in json.dumps(audit.details)
         assert public_models(db, user)["models"] == []
 
-        # 同 key、规范 ID、来源、线路标识及同向量维度可以重建，但不能继承旧授权或空间。
+        # 可按相同标识重建公开模型，但新线路不继承旧向量空间。
         replacement, replacement_conn, replacement_mapping, replacement_source = new_catalog(db)
         assert (replacement.id, replacement_conn.id, replacement_mapping.id, replacement_source.id) != (
             model_id, ids["model_connections"], mapping_id, ids["catalog_model_sources"])
@@ -249,9 +249,9 @@ def test_preview_reset_preserves_history_and_never_reuses_vector_space(memory, e
         with pytest.raises(HTTPException) as old_space:
             managed_route(db, user, ids["space"])
         assert old_space.value.status_code == 409
-        with pytest.raises(HTTPException) as forbidden:
-            resolve_candidates(db, account_id=user, model_id=replacement.id, capability="embedding")
-        assert forbidden.value.status_code == 403
+        assert resolve_candidates(db, account_id=user, model_id=replacement.id,
+                                  capability="embedding")[0].mapping_id == replacement_mapping.id
+        assert len(public_models(db, user)["models"]) == 1
         assert len(public_models(db, ids["unrestricted"])["models"]) == 1
 
     with memory() as db:

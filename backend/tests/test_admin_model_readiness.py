@@ -169,7 +169,15 @@ def test_batched_readiness_filters_before_pagination_and_never_exposes_credentia
     for operation in ("price-preview", "price-apply"):
         get_json(normal.post(f"{URL}/{missing_id}/{operation}", json={}), 403)
         get_json(anonymous.post(f"{URL}/{missing_id}/{operation}", json={}), 401)
-    assert get_json(normal.get("/models"))["models"] == []
+    public_response = normal.get("/models")
+    public = get_json(public_response)
+    assert {row["id"]: row["capabilities"] for row in public["models"]} == {
+        good_id: ["rerank"], partial_id: ["chat"],
+    }
+    public_chat = next(row for row in public["models"] if row["id"] == partial_id)
+    assert public_chat["prices"]["chat"]["input_tokens"]["credits_per_unit"] == "8"
+    assert public["default_model_id"] is None
+    assert all(value not in public_response.text for value in ("secret-isolated-key", "not-a-real-supplier"))
 
     response = admin.get(f"{URL}/{missing_id}")
     detail = get_json(response)

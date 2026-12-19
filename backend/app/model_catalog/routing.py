@@ -172,21 +172,20 @@ def resolve_candidates(
         raise HTTPException(404, "未找到该标准模型")
     if capability not in (catalog.capabilities or []):
         raise HTTPException(422, "当前标准模型不支持所需能力")
-    policy = db.get(UserModelPolicy, account_id, populate_existing=True) if not platform else None
-    allowed = _allowed_models(db, policy)
-    if allowed is not None and str(model_id) not in allowed:
-        raise HTTPException(403, "当前账号未开通此模型")
-
     price_keys = CHAT_PRICES if capability == "chat" else (capability,)
 
     stmt = select(SiteModelProvider).where(SiteModelProvider.model_id == model_id,
                                             SiteModelProvider.enabled.is_(True))
+    if not platform:
+        stmt = stmt.where(SiteModelProvider.published.is_(True))
     if mapping_scope is not None:
         if not mapping_scope:
             raise HTTPException(503, "已绑定的模型映射不可用")
         stmt = stmt.where(SiteModelProvider.id.in_(mapping_scope))
     mappings = db.scalars(stmt).all()
     candidates = []
+    from app.model_catalog.shared_providers import configured_capabilities
+
     for mapping in mappings:
         supported = mapping.capabilities or catalog.capabilities
         if capability not in (supported or []):
@@ -206,7 +205,7 @@ def resolve_candidates(
         if (connection is None or not connection.enabled or not connection.encrypted_api_key
                 or not connection.base_url or not mapping.model):
             continue
-        if not platform and not mapping.published and not _has_binding(db, account_id, mapping.id):
+        if not platform and capability not in configured_capabilities(mapping, connection):
             continue
         try:
             api_key = providers._decrypt_api_key(connection.encrypted_api_key)
@@ -268,14 +267,7 @@ def resolve_candidates(
     return result
 
 
-def _has_binding(db, account_id, mapping_id):
-    from app.models import LLMProviderConfig
-
-    return db.scalar(select(LLMProviderConfig.id).where(LLMProviderConfig.account_id == account_id,
-                                                        LLMProviderConfig.site_provider_id == mapping_id)) is not None
-
-
-def _catalog_id(db, value):
+def catalog_model_id(db, value):
     if not value:
         return None
     try:
@@ -289,20 +281,13 @@ def _catalog_id(db, value):
     return mapping.model_id if mapping and mapping.catalog_model.retired_at is None else None
 
 
-def _allowed_models(db, policy):
-    return ({str(_catalog_id(db, item)) for item in policy.available_models or []} if policy is not None else None)
-
-
 def public_models(db, account_id):
     """公开标准模型、销售单价及通用对话能力；不暴露映射。"""
     from app.billing.catalog_prices import public_prices
 
     policy = db.get(UserModelPolicy, account_id)
-    allowed = _allowed_models(db, policy)
     models = []
     for catalog in db.scalars(select(CatalogModel).where(CatalogModel.retired_at.is_(None)).order_by(CatalogModel.name, CatalogModel.id)):
-        if allowed is not None and str(catalog.id) not in allowed:
-            continue
         item = {"id": str(catalog.id), "name": catalog.name, "model_key": catalog.model_key, "version": catalog.version,
                 "capabilities": [], "prices": {}, "available": True}
         for capability in catalog.capabilities or []:
@@ -328,7 +313,7 @@ def public_models(db, account_id):
         if item["capabilities"]:
             models.append(item)
     settings = db.get(ModelBillingSettings, 1)
-    default = _catalog_id(db, policy.default_model if policy is not None else settings.default_provider_id if settings else None)
+    default = catalog_model_id(db, policy.default_model if policy is not None else settings.default_provider_id if settings else None)
     default = next((item["id"] for item in models if item["id"] == str(default) and "chat" in item["capabilities"]), None)
     return {"default_model_id": default, "models": models}
 

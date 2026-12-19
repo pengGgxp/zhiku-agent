@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import HTTPException
 from pydantic import SecretStr
 from sqlalchemy import select
 
@@ -130,7 +131,9 @@ def test_permissions_universal_visibility_versions_and_secrets(accounts, monkeyp
         json={"version": private["version"]}).status_code == 200
     other_id = UUID(other.get("/auth/me").json()["user"]["id"])
     other_workspace = other_id
-    shared.request_binding(db, other_workspace, UUID(private["id"]))
+    with pytest.raises(HTTPException) as denial:
+        shared.request_binding(db, other_workspace, UUID(private["id"]))
+    assert denial.value.status_code == 403
     db.rollback()
     assert owner.put("/auth/members", json={"email": "viewer@example.com", "role": "viewer"}).status_code == 404
     assert other.post("/auth/workspace", json={"workspace_id": session["user"]["id"]}).status_code == 404

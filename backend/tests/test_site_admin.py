@@ -33,6 +33,8 @@ def test_all_management_routes_require_fresh_site_role(accounts):
         ("GET", "/overview", None), ("GET", "/users", None), ("GET", f"/users/{user}", None),
         ("GET", "/audit", None),
         ("PUT", f"/users/{user}/status", {"suspended": True}),
+        ("GET", f"/users/{user}/model-policy/default-models", None),
+        ("PUT", f"/users/{user}/model-policy", {"version": 0, "billing_multiplier_percent": 125}),
         ("POST", f"/users/{user}/revoke-sessions", None), ("POST", f"/users/{user}/resend-verification", None),
     ]:
         # Member is an administrator of their own workspace, not of the site.
@@ -71,8 +73,7 @@ def test_lists_filters_paging_and_read_only_redaction(accounts):
     assert detail.json()["login_methods"]["wechat"] is True
     assert detail.json()["credits"]["balance"] == 1000
     assert detail.json()["model_policy"] == {
-        "available_models": [str(provider.id)],
-        "default_model": str(provider.id),
+        "default_model": str(provider.model_id),
         "billing_multiplier_percent": 125,
         "version": 2,
     }

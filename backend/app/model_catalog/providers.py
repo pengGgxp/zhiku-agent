@@ -41,7 +41,7 @@ def refresh_chat_credentials(db, config):
         return None
     model = db.get(SiteModelProvider, UUID(config.site_provider_id))
     connection = db.get(ModelConnection, UUID(config.connection_id))
-    if (not model or not model.enabled or not connection or not connection.enabled
+    if (not model or not model.enabled or not model.published or not connection or not connection.enabled
             or model.connection_id != connection.id or model.version != config.config_version
             or connection.base_url != config.base_url or connection.version <= config.connection_version):
         return None
@@ -54,12 +54,13 @@ def refresh_chat_credentials(db, config):
     return replace(config, api_key=key, connection_version=connection.version)
 
 
-def request_provider_config(db, account_id, site_provider_id, thinking_option_id=None, thinking_config_version=None):
+def request_provider_config(db, account_id, site_provider_id, thinking_option_id=None, thinking_config_version=None,
+                            *, platform=False):
     from app.model_catalog.shared_providers import request_binding
     from app.model_catalog.connections import lock_connection
     from app.model_catalog.thinking import select_thinking
     from app.model_catalog.runtime_parameters import effective_parameters, effective_thinking, supports_images
-    row, shared = request_binding(db, account_id, site_provider_id)
+    row, shared = request_binding(db, account_id, site_provider_id, platform=platform)
     connection = lock_connection(db, shared.connection_id)
     thinking = select_thinking(shared.thinking_config, shared.thinking_version,
                               thinking_option_id, thinking_config_version)
@@ -171,7 +172,7 @@ def load_chat_key(db, config):
 
     mapping = db.get(SiteModelProvider, UUID(config.site_provider_id), populate_existing=True)
     connection = db.get(ModelConnection, UUID(config.connection_id), populate_existing=True)
-    if (not mapping or not mapping.enabled or mapping.version != config.config_version
+    if (not mapping or not mapping.enabled or not mapping.published or mapping.version != config.config_version
             or mapping.catalog_model.retired_at is not None
             or str(mapping.model_id) != config.catalog_model_id or mapping.connection_id != UUID(config.connection_id)
             or not connection or not connection.enabled or connection.base_url != config.base_url):
