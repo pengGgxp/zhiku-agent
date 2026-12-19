@@ -20,7 +20,7 @@ from app.model_catalog.providers import request_chat_config
 from ..models import ChatMessage, ContextOperation, Conversation, Document, DocumentStatus, KnowledgeBase, KnowledgeBaseStatus, ThinkingTest
 from app.model_catalog.thinking import decrypt_display_thinking
 from .attachments import select_attachments
-from .messages import conversation_read, live_conversation, message_read, resolve_input_mentions
+from .messages import conversation_read, conversation_selections, live_conversation, message_read, resolve_input_mentions
 from .schemas import ContextRequest, ConversationCreate, ConversationRename, ExtensionSelection, SteerRequest, StopRequest, TurnRequest
 from .stream import event, event_text, subscribe
 
@@ -59,8 +59,8 @@ def create(payload: ConversationCreate, request: Request,
            db: Session = Depends(get_db), access: Access = Depends(get_access)):
     if not ({"skill_ids", "mcp_server_ids"} & payload.model_fields_set):
         skill_ids, server_ids = extension_defaults(db, access)
-        payload.skill_ids, payload.mcp_server_ids = list(map(UUID, skill_ids)), list(map(UUID, server_ids))
-    validate_selection(db, access, payload.skill_ids, payload.mcp_server_ids)
+        payload.skill_ids, payload.mcp_server_ids = skill_ids, list(map(UUID, server_ids))
+    available = validate_selection(db, access, payload.skill_ids, payload.mcp_server_ids)
     conversation = Conversation(
         title=payload.title, title_source="temporary" if payload.title == "新对话" else "manual",
         owner_id=access.user_id, account_id=access.user_id, extensions_initialized=True,
@@ -76,12 +76,12 @@ def create(payload: ConversationCreate, request: Request,
     )
     db.commit()
     db.refresh(conversation)
-    return conversation_read(conversation, True)
+    return conversation_read(conversation, True, available=available)
 
 @router.get("")
 def listing(cursor: str | None = None, db: Session = Depends(get_db), access: Access = Depends(get_access)):
     from .management import page
-    return page(db, access, cursor, conversation_read)
+    return page(db, access, cursor)
 
 @router.get("/search")
 def search(q: str = "", cursor: str | None = None, since: datetime | None = None,
@@ -133,7 +133,8 @@ def knowledge_catalog(q: str = "", db: Session = Depends(get_db), access: Access
 
 @router.get("/{conversation_id}")
 def detail(conversation_id: UUID, db: Session = Depends(get_db), access: Access = Depends(get_access)):
-    return conversation_read(live_conversation(db, conversation_id, access), True)
+    conversation = live_conversation(db, conversation_id, access)
+    return conversation_read(conversation, True, available=conversation_selections(db, access, [conversation]))
 
 @router.get("/{conversation_id}/requests/{request_id}")
 def execution_status(conversation_id: UUID, request_id: UUID,
@@ -167,12 +168,12 @@ def extensions(conversation_id: UUID, payload: ExtensionSelection,
     access.conversation(db, conversation)
     if conversation.active_request_id:
         raise HTTPException(409, "请等待当前回答完成后再调整扩展")
-    validate_selection(db, access, payload.skill_ids, payload.mcp_server_ids)
+    available = validate_selection(db, access, payload.skill_ids, payload.mcp_server_ids)
     conversation.skill_ids = list(dict.fromkeys(map(str, payload.skill_ids)))
     conversation.mcp_server_ids = list(dict.fromkeys(map(str, payload.mcp_server_ids)))
     conversation.extensions_initialized = True
     db.commit()
-    return conversation_read(conversation)
+    return conversation_read(conversation, available=available)
 @router.patch("/{conversation_id}")
 def rename(conversation_id: UUID, payload: ConversationRename, request: Request,
            db: Session = Depends(get_db), access: Access = Depends(get_access)):
@@ -198,7 +199,7 @@ def rename(conversation_id: UUID, payload: ConversationRename, request: Request,
         resource_id=conversation.id, metadata={"pinned": payload.pinned}, request=request,
     )
     db.commit()
-    return conversation_read(conversation)
+    return conversation_read(conversation, available=conversation_selections(db, access, [conversation]))
 
 @router.delete("/{conversation_id}", status_code=204)
 def delete(conversation_id: UUID, request: Request,
@@ -347,8 +348,8 @@ def export(conversation_id: UUID, db: Session = Depends(get_db), access: Access 
         headers={"Content-Disposition": f'attachment; filename="conversation-{conversation.id}.md"'},
     )
 
-def uses_selected_extensions(conversation):
-    return bool(conversation.extensions_initialized and (conversation.skill_ids or conversation.mcp_server_ids))
+def uses_selected_extensions(db, access, conversation):
+    return any(conversation_selections(db, access, [conversation]))
 
 
 def select_turn_route(db, access, model_id, thinking_option_id, thinking_config_version,
@@ -388,7 +389,7 @@ def context(conversation_id: UUID, model_id: UUID, thinking_option_id: str | Non
     factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
     manager = ContextManager(factory, access, conversation_id, config, None, None, None)
     history = manager.history(db, conversation)
-    require_tools = web_search is True or uses_selected_extensions(conversation) or manager.requires_tools()
+    require_tools = web_search is True or uses_selected_extensions(db, access, conversation) or manager.requires_tools()
     try:
         config = select_turn_route(db, access, model_id, thinking_option_id, thinking_config_version,
                                    history, require_tools=require_tools, bind=False)
@@ -442,7 +443,7 @@ def compact(conversation_id: UUID, payload: ContextRequest,
     factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
     manager = ContextManager(factory, access, conversation_id, config, None, None, payload.request_id, manual=True)
     history = manager.history(db, conversation)
-    require_tools = uses_selected_extensions(conversation) or manager.requires_tools()
+    require_tools = uses_selected_extensions(db, access, conversation) or manager.requires_tools()
     try:
         config = select_turn_route(db, access, payload.model_id, payload.thinking_option_id,
                                    payload.thinking_config_version, history, require_tools=require_tools, bind=True)
@@ -559,7 +560,7 @@ def send(conversation_id: UUID, payload: TurnRequest, db: Session = Depends(get_
         manager = ContextManager(factory, checked_access, conversation.id, provider_config, None, None, None)
         history = manager.history(db, conversation)
         web_search = payload.web_search if "web_search" in payload.model_fields_set else None
-        require_tools = (web_search is True or uses_selected_extensions(conversation)
+        require_tools = (web_search is True or uses_selected_extensions(db, checked_access, conversation)
                          or any(saved_mentions.values()) or manager.requires_tools())
         prefer_native = attachment_manifest(attachments, None, modes, previous_manifest)
         preferred = [*history, {"content": user_content("", attachments, prefer_native)}]

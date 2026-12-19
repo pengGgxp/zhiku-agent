@@ -14,6 +14,7 @@ from test_chat_attachments import objects, upload
 from test_conversations import client
 from test_extensions import access_for
 from test_model_routing import rate
+from test_resources import resource_store
 
 
 @pytest.fixture
@@ -159,6 +160,7 @@ def test_selected_mcp_cannot_be_dropped_and_active_cc_rejects_tool_steering(astr
     http, db, primary = astra
     owner = access_for(http, db).user_id
     mcp = MCPServer(account_id=owner, owner_id=owner, name="已授权工具", url="https://synthetic.test/mcp",
+                    tools=[{"name": "lookup", "inputSchema": {"type": "object"}}],
                     allowed_tools=["lookup"], last_checked_at=datetime.now(timezone.utc))
     db.add(mcp)
     db.commit()
@@ -178,6 +180,112 @@ def test_selected_mcp_cannot_be_dropped_and_active_cc_rejects_tool_steering(astr
     assert steer.status_code == 422 and "支持工具" in steer.text
     result = send(http, conversation, primary, web_search=True)
     assert result.status_code == 422 and "同价线路" in result.text
+
+
+def test_workspace_slash_skill_selection_uses_live_manifest_and_is_scoped(astra, resource_store):
+    from app.models import Conversation
+    from test_skill_workspace_api import manifest, write
+
+    http, db, primary = astra
+    path = ".skills/report/SKILL.md"
+    asset = write(http, path, manifest("report"))
+    catalog = http.get("/agent/skills")
+    assert catalog.status_code == 200 and path in {item["manifest_path"] for item in catalog.json()}
+    choices = {"skill_ids": [path], "mcp_server_ids": []}
+    created = http.post("/conversations", json=choices)
+    assert created.status_code == 201 and created.json()["skill_ids"] == [path]
+    conversation = created.json()["id"]
+    unrelated = create(http)
+    assert http.get(f"/conversations/{unrelated}").json()["skill_ids"] == []
+    for bad_path in (".skills/unknown/SKILL.md", "../report/SKILL.md"):
+        invalid = http.put(f"/conversations/{conversation}/extensions", json={**choices, "skill_ids": [bad_path]})
+        assert invalid.status_code == 404
+    edited = create(http)
+    updated = http.put(f"/conversations/{edited}/extensions", json=choices)
+    assert updated.status_code == 200 and updated.json()["skill_ids"] == [path]
+    before = ledger(db)
+    assert http.get(f"/conversations/{conversation}").json()["skill_ids"] == [path]
+    assert context(http, conversation, primary).status_code == 422
+    assert send(http, conversation, primary).status_code == 422 and ledger(db) == before
+    assert context(http, unrelated, primary).status_code == 200
+    responses = add_responses(db, primary)
+    _, _, selected, _ = queued(db, send(http, edited, primary))
+    assert selected.site_provider_id == str(responses.id)
+    assert http.delete(f"/resources/{asset['id']}").status_code == 204
+    assert http.get(f"/conversations/{conversation}").json()["skill_ids"] == []
+    assert context(http, conversation, primary).status_code == 200
+    _, _, config, _ = queued(db, send(http, conversation, primary))
+    assert config.api_protocol == "chat_completions"
+    assert db.get(Conversation, UUID(conversation)).skill_ids == [path]
+
+
+def test_extension_listing_batches_current_permissions_and_keeps_effective_legacy_ids(astra):
+    from sqlalchemy import event
+
+    from app.models import AgentSkill, Conversation, User
+
+    http, db, primary = astra
+    owner = access_for(http, db).user_id
+    stranger = User(email="extension-stranger@example.test", name="Other")
+    db.add(stranger)
+    db.flush()
+
+    def skill(user, name):
+        return AgentSkill(account_id=user, owner_id=user, name=name, description="方法", markdown="纪要")
+
+    def server(user, name, allowed):
+        return MCPServer(account_id=user, owner_id=user, name=name, url="https://synthetic.test/mcp",
+            tools=[{"name": "lookup", "inputSchema": {"type": "object"}}], allowed_tools=allowed,
+            last_checked_at=datetime.now(timezone.utc))
+
+    own_skill = skill(owner, "有效旧技能")
+    foreign_skill = skill(stranger.id, "私有技能")
+    own_server = server(owner, "有效 MCP", ["lookup"])
+    revoked_server = server(owner, "授权已撤销", ["previous-tool"])
+    foreign_server = server(stranger.id, "私有 MCP", ["lookup"])
+    db.add_all([own_skill, foreign_skill, own_server, revoked_server, foreign_server])
+    db.flush()
+    legacy_skills = [str(uuid4()), str(own_skill.id), str(foreign_skill.id)]
+    legacy_servers = [str(revoked_server.id), str(own_server.id), str(foreign_server.id)]
+    conversations = [Conversation(owner_id=owner, account_id=owner, extensions_initialized=True,
+        skill_ids=legacy_skills, mcp_server_ids=legacy_servers) for _ in range(3)]
+    db.add_all(conversations)
+    db.commit()
+    candidates = {str(item.id) for item in conversations}
+    identifier = str(conversations[0].id)
+    statements = []
+
+    def capture(_conn, _cursor, statement, _params, _ctx, _multiple):
+        statements.append(statement.lower())
+
+    engine = db.get_bind()
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        listing = http.get("/conversations")
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert listing.status_code == 200 and sum("from mcp_servers" in sql for sql in statements) == 1
+    assert sum("from agent_skills" in sql for sql in statements) == 1
+    rows = [item for item in listing.json()["items"] if item["id"] in candidates]
+    assert len(rows) == 3
+    assert all(item["skill_ids"] == [str(own_skill.id)] and item["mcp_server_ids"] == [str(own_server.id)] for item in rows)
+    before = ledger(db)
+    assert context(http, identifier, primary).status_code == 422
+    assert send(http, identifier, primary).status_code == 422 and ledger(db) == before
+    own_server.allowed_tools = []
+    db.commit()
+    assert http.get(f"/conversations/{identifier}").json()["mcp_server_ids"] == []
+    assert send(http, identifier, primary).status_code == 422 and ledger(db) == before
+    own_skill.enabled = False
+    db.commit()
+    detail = http.get(f"/conversations/{identifier}").json()
+    assert detail["skill_ids"] == detail["mcp_server_ids"] == []
+    assert context(http, identifier, primary).status_code == 200
+    _, _, config, _ = queued(db, send(http, identifier, primary))
+    assert config.api_protocol == "chat_completions"
+    db.expire_all()
+    assert db.get(Conversation, UUID(identifier)).mcp_server_ids == legacy_servers
+    assert db.get(Conversation, UUID(identifier)).skill_ids == legacy_skills
 
 
 def test_explicit_reference_sends_real_responses_tools_and_continues(astra, objects, monkeypatch):
