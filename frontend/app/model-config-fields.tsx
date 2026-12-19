@@ -10,7 +10,7 @@ import "./image-tasks.css";
 
 export type ModelDraft = {
   name: string; model: string; thinking: ThinkingConfig; context_capacity: number | null;
-  max_output_tokens: number | null; enabled: boolean; supports_images: boolean;
+  max_output_tokens: number | null; enabled: boolean;
   supports_chat: boolean; chat_protocol: ChatProtocol; image_config: ImageConfig;
   /** 绑定的共享模型；空表示新建。 */
   model_id: string;
@@ -18,7 +18,7 @@ export type ModelDraft = {
 export function draftModel(model = "", modelId = ""): ModelDraft {
   return { name: model, model, thinking: structuredClone(emptyThinking), context_capacity: null,
     supports_chat: true, chat_protocol: "chat_completions", image_config: structuredClone(emptyImageConfig),
-    max_output_tokens: null, enabled: false, supports_images: false, model_id: modelId };
+    max_output_tokens: null, enabled: false, model_id: modelId };
 }
 export function modelError(value: ModelDraft, enabling = false) {
   if (!value.name.trim() || !value.model.trim()) return "请填写显示名称和模型名";
@@ -75,10 +75,6 @@ export function ModelConfigFields({ value, change, platform, apiProtocol, bindab
         ? "该上游别名共用所选模型的输入、输出基准价；倍率在「定价管理」按供应商维护。"
         : "将按本行名称新建一个模型并初始化基准价；同一模型接入其他供应商时，请选择已有模型以共用基准价。"}
     </p>
-    <div className="provider-form-grid">
-      <label className="provider-enabled"><input type="checkbox" checked={value.supports_images}
-        onChange={e => change({ ...value, supports_images: e.target.checked })} />支持图片输入</label>
-    </div>
     <div className="provider-form-grid">
       <label className="provider-enabled"><input type="checkbox" checked={value.supports_chat} onChange={e => change({ ...value, supports_chat: e.target.checked })} />对话能力</label>
       {value.supports_chat && <label>对话协议<select value={value.chat_protocol} onChange={e => change({ ...value, chat_protocol: e.target.value as ChatProtocol })}>

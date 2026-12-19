@@ -197,7 +197,8 @@ export function ModelSettingsBoard({ id }: { id: string }) {
               onChange={(event) => setDraft({ ...draft, parameters: { ...draft.parameters, [key]: event.target.value } })} />
           </label>)}
           {modalityParameterKeys.map((key) => <label className="unified-field" key={key}>{modalityParameters[key]}
-            <input value={draft.parameters[key]} placeholder="例如 text, image" aria-describedby="model-modalities-hint" disabled={busy}
+            <input value={draft.parameters[key]} placeholder={key === "input_modalities" ? "例如 text, image, pdf, audio" : "例如 text"}
+              aria-describedby={key === "input_modalities" ? "model-modalities-hint model-input-hint" : "model-modalities-hint"} disabled={busy}
               onChange={(event) => setDraft({ ...draft, parameters: { ...draft.parameters, [key]: event.target.value } })} />
           </label>)}
           {booleanParameterKeys.map((key) => <label className="unified-field" key={key}>{booleanParameters[key]}
@@ -208,6 +209,9 @@ export function ModelSettingsBoard({ id }: { id: string }) {
           </label>)}
         </div>
         <small id="model-modalities-hint" className="model-parameter-source">模态用逗号分隔；留空表示未知，填「无」表示没有。</small>
+        <p id="model-input-hint" className="model-parameter-source">
+          线路默认继承输入声明，但实际可用输入还受线路协议及限制影响。image 表示图片理解，不会启用图片生成或编辑；禁用对话附件会阻止发送附件。
+        </p>
       </section>
 
       <div className="unified-footer">

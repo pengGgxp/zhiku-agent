@@ -7,8 +7,8 @@ export const numericParameters = {
 } as const;
 
 export const modalityParameters = {
-  input_modalities: "输入模态",
-  output_modalities: "输出模态",
+  input_modalities: "输入模态声明",
+  output_modalities: "输出模态声明",
 } as const;
 
 export const booleanParameters = {
@@ -16,7 +16,7 @@ export const booleanParameters = {
   supports_reasoning: "推理",
   supports_structured_output: "结构化输出",
   supports_temperature: "温度设置",
-  supports_attachments: "附件",
+  supports_attachments: "对话附件",
 } as const;
 
 const keys = <T extends object>(labels: T) => Object.keys(labels) as (keyof T)[];

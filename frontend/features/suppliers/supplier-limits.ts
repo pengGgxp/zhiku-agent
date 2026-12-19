@@ -16,7 +16,7 @@ export const FLAG_FIELDS = [
   ["supports_reasoning", "思考"],
   ["supports_structured_output", "结构化输出"],
   ["supports_temperature", "温度参数"],
-  ["supports_attachments", "附件"],
+  ["supports_attachments", "对话附件"],
 ] as const;
 
 type FieldKey = (typeof TOKEN_FIELDS | typeof MODALITY_FIELDS | typeof FLAG_FIELDS)[number][0];
@@ -26,7 +26,7 @@ export function limitDraftOf(parameters: ModelTechnicalParameters = {}): LineLim
   const fields = [...TOKEN_FIELDS, ...MODALITY_FIELDS, ...FLAG_FIELDS];
   return Object.fromEntries(fields.map(([key]) => {
     const value = parameters[key];
-    return [key, Array.isArray(value) ? value.join(", ") : value == null ? "" : String(value)];
+    return [key, Array.isArray(value) ? value.length ? value.join(", ") : "无" : value == null ? "" : String(value)];
   })) as LineLimitDraft;
 }
 
@@ -49,7 +49,8 @@ export function parseLimits(draft: LineLimitDraft): { parameters: ModelTechnical
   }
   for (const [key, label] of MODALITY_FIELDS) {
     if (!draft[key].trim()) continue;
-    const list = draft[key].split(/[,，]/).map((value) => value.trim());
+    if (draft[key].trim() === "无") { parameters[key] = []; continue; }
+    const list = draft[key].split(/[,，、]/).map((value) => value.trim());
     if (list.length > 16 || list.some((value) => !/^[a-z][a-z0-9_-]{0,31}$/.test(value))) {
       return { parameters, error: `${label}须用逗号分隔（如 text, image），最多 16 项` };
     }
