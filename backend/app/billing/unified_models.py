@@ -27,6 +27,7 @@ router = APIRouter(prefix="/site/admin/unified-models", tags=["site-admin"])
 Capability = Literal["chat", "image_generation", "image_edit", "embedding", "rerank"]
 Rate = Annotated[Decimal, BeforeValidator(parse_decimal), Field(ge=0, le=2_147_483_647, decimal_places=4)]
 UnitSize = Annotated[int, Field(ge=1, le=2_147_483_647, strict=True)]
+TOKEN_UNIT_SIZE = 1_000_000
 ModelKey = Annotated[str, Field(min_length=1, max_length=200, pattern=r"^[a-z0-9][a-z0-9._:/-]*$")]
 CHAT_FIELDS = {**CHAT, **{f"llm_{name}": name for name in (
     "cache_creation_input_tokens", "cache_creation_5m_input_tokens", "cache_creation_1h_input_tokens")}}
@@ -56,6 +57,13 @@ class Price(Input):
     enabled: bool = True
     specs: list[Spec] = Field(default_factory=list, max_length=100)
 
+    @model_validator(mode="before")
+    @classmethod
+    def default_token_size(cls, data):
+        if isinstance(data, dict) and data.get("unit") == "tokens" and "unit_size" not in data:
+            return {**data, "unit_size": TOKEN_UNIT_SIZE}
+        return data
+
     @model_validator(mode="after")
     def check_shape(self):
         if self.unit == "spec":
@@ -80,6 +88,14 @@ class ChatPrices(Input):
     cache_creation_5m_input_tokens: Price | None = None
     cache_creation_1h_input_tokens: Price | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def default_chat_unit(cls, data):
+        if not isinstance(data, dict):
+            return data
+        return {key: {"unit": "tokens", **price} if key in CHAT_FIELDS.values() and isinstance(price, dict) else price
+                for key, price in data.items()}
+
     @model_validator(mode="after")
     def check_units(self):
         if any(price is not None and (price.unit != "tokens" or price.credits_per_unit is None)
@@ -103,7 +119,7 @@ class Prices(Input):
         return {key: ({"unit": unit, "unit_size": size, **price}
                       if unit and isinstance(price, dict) and "unit" not in price else price)
                 for key, price in data.items()
-                for unit, size in [({"embedding": ("tokens", 1000), "rerank": ("requests", 1),
+                 for unit, size in [({"embedding": ("tokens", TOKEN_UNIT_SIZE), "rerank": ("requests", 1),
                                      "image_generation": ("images", 1), "image_edit": ("images", 1)}.get(key, (None, 1)))]}
 
     @model_validator(mode="after")
@@ -391,7 +407,15 @@ def update_model(identifier: UUID, payload: ModelUpdate, db=Depends(get_db), act
 
 def preview_state(row, mappings, payload, connection_versions):
     proposed = payload.prices.stored()
-    check_capabilities(row.capabilities, proposed)
+    before_base, after_base = wire_prices(row.prices), wire_prices(proposed)
+    # 目录可预先保存尚未启用能力的售价；编辑其它能力时不能改写或丢弃待用价格。
+    staged = set(before_base) - set(row.capabilities)
+    if any(key in after_base and before_base[key] != after_base[key] for key in staged):
+        raise HTTPException(422, "尚未启用的能力不能修改售价，请先启用相应能力")
+    check_capabilities([*row.capabilities, *staged], proposed)
+    if "chat" in staged:
+        proposed = {**proposed, **{key: value for key in CHAT_FIELDS if (value := raw_chat_price(row.prices, key))}}
+    proposed.update({key: row.prices[key] for key in staged - {"chat"}})
     before = wire_prices(row.prices, row.sales_multiplier)
     after = wire_prices(proposed, payload.sales_multiplier)
     items = [{"capability": cap, "old_price": before.get(cap), "new_price": after.get(cap),
@@ -405,7 +429,7 @@ def preview_state(row, mappings, payload, connection_versions):
                           connection_versions.get(mapping.connection_id)] for mapping in mappings]}
     token = sha256(json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return {"items": items, "legacy_conflicts": conflicts, "requires_confirmation": bool(conflicts),
-            "preview_token": token}
+            "preview_token": token}, proposed
 
 
 @router.post("/{identifier}/price-preview")
@@ -417,10 +441,10 @@ def preview(identifier: UUID, payload: PriceDraft, db=Depends(get_db), actor=Dep
     connection_ids = {mapping.connection_id for mapping in mappings}
     connections = {conn.id: conn for conn in db.scalars(select(ModelConnection).where(
         ModelConnection.id.in_(connection_ids)))} if connection_ids else {}
-    result = preview_state(row, mappings, payload, {identifier: conn.version for identifier, conn in connections.items()})
+    result, proposed = preview_state(row, mappings, payload, {identifier: conn.version for identifier, conn in connections.items()})
     lines = describe_lines(row, [(mapping, connections.get(mapping.connection_id)) for mapping in mappings])
     return {**result, "pricing_comparison": pricing_comparison(
-        row, lines, proposed_prices=payload.prices.stored(), proposed_multiplier=payload.sales_multiplier)}
+        row, lines, proposed_prices=proposed, proposed_multiplier=payload.sales_multiplier)}
 
 
 @router.post("/{identifier}/price-apply")
@@ -431,12 +455,11 @@ def apply_prices(identifier: UUID, payload: PriceDraft, db=Depends(get_db), acto
     connection_ids = {mapping.connection_id for mapping in mappings}
     connection_versions = dict(db.execute(select(ModelConnection.id, ModelConnection.version).where(
         ModelConnection.id.in_(connection_ids))).tuples().all()) if connection_ids else {}
-    result = preview_state(row, mappings, payload, connection_versions)
+    result, proposed = preview_state(row, mappings, payload, connection_versions)
     if result["requires_confirmation"] and (not payload.confirm_price_conflicts or payload.preview_token != result["preview_token"]):
         raise HTTPException(409, "存在旧售价，请重新预览并明确确认后再应用")
     if payload.preview_token is not None and payload.preview_token != result["preview_token"]:
         raise HTTPException(409, "价格预览已失效，请重新预览后应用")
-    proposed = payload.prices.stored()
     after = wire_prices(proposed)
     for mapping in mappings:
         before = {**wire_prices(row.prices), **wire_prices(mapping.legacy_prices)}
