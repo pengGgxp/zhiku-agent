@@ -5,6 +5,8 @@ from copy import deepcopy
 
 from fastapi import HTTPException
 
+from .media import content_part, invalid
+
 SUFFIXES = ("/chat/completions", "/responses")
 OUTPUT_FIELD = "_responses_output"
 
@@ -50,15 +52,15 @@ def payload(config, messages, temperature=0.0, *, tools=None, tool_choice="auto"
             items.extend(deepcopy(message[OUTPUT_FIELD]))
             continue
         if message.get("role") == "tool":
+            if isinstance(message.get("content"), list):
+                invalid("工具结果格式无效，请重试")
             items.append({"type": "function_call_output", "call_id": message["tool_call_id"],
                           "output": message["content"]})
             continue
         content = message.get("content")
         if content:
             if isinstance(content, list):
-                content = [{"type": "input_text", "text": part["text"]} if part["type"] == "text"
-                    else {"type": "input_image", "image_url": part["image_url"]["url"], "detail": "auto"}
-                    for part in content]
+                content = [content_part(part, "responses", message["role"]) for part in content]
             items.append({"role": message["role"], "content": content})
         for call in message.get("tool_calls") or []:
             items.append({"type": "function_call", "call_id": call["id"],
@@ -89,6 +91,7 @@ def usage(raw):
     from .client import _parse_usage
     if not isinstance(raw, dict):
         return None
+    # 保留供应商返回的总量；明细不额外加入总输入，也不据时长推断供应商费用。
     return _parse_usage({"prompt_tokens": raw.get("input_tokens"),
         "completion_tokens": raw.get("output_tokens"), "total_tokens": raw.get("total_tokens"),
         "prompt_tokens_details": raw.get("input_tokens_details"),
@@ -273,7 +276,8 @@ def complete(provider, messages, tools=None, tool_choice="auto", temperature=0.0
     try:
         response = model_post(provider, endpoint(provider.base_url, "responses"),
             headers={"Authorization": f"Bearer {provider.api_key}"},
-            json=payload(provider.config, messages, temperature, tools=tools, tool_choice=tool_choice),
+            json=payload(provider.config, messages, temperature, tools=tools, tool_choice=tool_choice,
+                         resource_context=getattr(provider, "resource_context", None)),
             timeout=provider.timeout_seconds)
         if response.status_code >= 400:
             raise LLMProviderError(f"模型请求失败（HTTP {response.status_code}），请检查调用类型与模型配置")
@@ -294,7 +298,8 @@ async def stream_text(provider, messages):
         async with httpx.AsyncClient(timeout=provider.timeout_seconds) as client:
             async with model_astream(provider, client, "POST", endpoint(provider.base_url, "responses"),
                     headers={"Authorization": f"Bearer {provider.api_key}"},
-                    json=payload(provider.config, messages, stream=True)) as response:
+                    json=payload(provider.config, messages, stream=True,
+                                 resource_context=getattr(provider, "resource_context", None))) as response:
                 from httpx_sse import EventSource
                 source = EventSource(response)
                 if source.response.status_code >= 400:

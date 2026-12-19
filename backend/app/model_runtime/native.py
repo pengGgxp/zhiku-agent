@@ -10,6 +10,7 @@ import httpx
 from httpx_sse import EventSource
 
 from .client import LLMConfigurationError, LLMProviderError, LLMUsage, ToolCall, ToolResponse, _parse_usage, token_count
+from .media import GEMINI_INLINE_MAX_BYTES, content_part, invalid
 from app.infra.upstream_retries import model_post, model_astream
 
 
@@ -42,7 +43,10 @@ def request(provider, messages, tools=None, tool_choice="auto", temperature=0.0,
     for message in messages:
         role = message["role"]
         if role == "system":
-            system.append(message.get("content") or "")
+            raw = message.get("content") or ""
+            if isinstance(raw, list):
+                raw = "\n".join(content_part(part, native, role)["text"] for part in raw)
+            system.append(raw)
             continue
         saved = message.get("_native_content")
         if saved and role == "assistant":
@@ -60,6 +64,8 @@ def request(provider, messages, tools=None, tool_choice="auto", temperature=0.0,
         elif role == "tool":
             identifier = message["tool_call_id"]
             image_part = _tool_result_image(message.get("_image_input"), native)
+            if isinstance(message.get("content"), list):
+                invalid("工具结果格式无效，请重试")
             if native == "anthropic":
                 content = message.get("content") or ""
                 if image_part:
@@ -75,19 +81,9 @@ def request(provider, messages, tools=None, tool_choice="auto", temperature=0.0,
             parts = []
             raw = message.get("content")
             for part in raw if isinstance(raw, list) else [{"type": "text", "text": raw or ""}]:
-                if part["type"] == "text":
-                    if part.get("text"):
-                        parts.append({"type": "text", "text": part["text"]} if native == "anthropic" else {"text": part["text"]})
-                elif part["type"] == "image_url":
-                    url = part["image_url"]["url"]
-                    if not url.startswith("data:") or ";base64," not in url:
-                        raise LLMConfigurationError("原生协议仅接受已鉴权的图片资源")
-                    mime, data = url[5:].split(";base64,", 1)
-                    base64.b64decode(data, validate=True)
-                    parts.append({"type": "image", "source": {"type": "base64", "media_type": mime, "data": data}}
-                                 if native == "anthropic" else {"inlineData": {"mimeType": mime, "data": data}})
-                else:
-                    raise LLMConfigurationError("当前协议不支持此消息内容")
+                converted = content_part(part, native, role)
+                if converted.get("text") != "":
+                    parts.append(converted)
             for call in message.get("tool_calls", []):
                 function = call["function"]
                 names[call["id"]] = function["name"]
@@ -159,6 +155,10 @@ def request(provider, messages, tools=None, tool_choice="auto", temperature=0.0,
             body["tools"] = [{"functionDeclarations": [{"name": t["function"]["name"],
                 "description": t["function"].get("description", ""), "parametersJsonSchema": t["function"]["parameters"]} for t in tools]}]
             body["toolConfig"] = {"functionCallingConfig": {"mode": "AUTO" if tool_choice == "auto" else "NONE" if tool_choice == "none" else "ANY"}}
+        if any("inlineData" in part for content in contents for part in content["parts"]):
+            encoded = json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+            if len(encoded) > GEMINI_INLINE_MAX_BYTES:
+                invalid("Gemini 原生附件请求超过 20 MB，请缩小附件或减少对话中的附件")
         headers = {"x-goog-api-key": provider.api_key}
     return url, headers, body
 
@@ -215,7 +215,7 @@ def observe_usage(provider, body):
         usage = body.get("usageMetadata")
         if not isinstance(usage, dict):
             return
-        # Gemini 缓存读取是总提示词的子集；GenerateContent 不上报本次创建量。
+        # 总输入已包含各模态及缓存，不能再加 promptTokensDetails；此接口未上报本次创建量。
         completion = token_count(usage.get("candidatesTokenCount"))
         thoughts = token_count(usage.get("thoughtsTokenCount"))
         measured = _parse_usage({"prompt_tokens": usage.get("promptTokenCount"),
