@@ -383,7 +383,12 @@ export function unconfiguredCount(model: Pick<CatalogModel, "capabilities" | "pr
  */
 export function defaultPriceUnit(capability: ModelCapability): Pick<ModelPrice, "unit" | "unit_size" | "enabled"> {
   const unit = capabilityUnits[capability][0];
-  return { unit, unit_size: unit === "tokens" ? 1000 : 1, enabled: true };
+  return { unit, unit_size: defaultUnitSize(unit), enabled: true };
+}
+
+/** 新录价格统一按百万 Token；非 Token 继续按一个计价单位。 */
+export function defaultUnitSize(unit: PriceUnit) {
+  return unit === "tokens" ? 1_000_000 : 1;
 }
 
 /**

@@ -9,7 +9,7 @@
 import { PricingCalculator } from "../../app/pricing-calculator";
 import type { ModelPrice } from "../../lib/unified-models/types";
 import type { ChatSegmentKey } from "../models/unified-types";
-import { CHAT_CALCULATOR_CAPABILITY, decimalText, validCalculatedPrice } from "./cost-calculator-mapping";
+import { chatCalculatorPolicy, decimalText, validCalculatedPrice } from "./cost-calculator-mapping";
 
 export type CalculatedPrice = { unit_size: number; credits_per_unit: string };
 
@@ -34,16 +34,7 @@ export function ChatCostCalculator({ segment, price, version, busy, restoreFocus
   onApply: (value: CalculatedPrice) => void;
   onClose: () => void;
 }) {
-  const policy = {
-    capability: CHAT_CALCULATOR_CAPABILITY[segment],
-    // 对话各段固定按 Token 计价，与草稿中的单位一致。
-    unit: "tokens",
-    unit_size: price?.unit_size ?? 1000,
-    credits_per_unit: price?.credits_per_unit === null || price?.credits_per_unit === undefined
-      ? null : Number(price.credits_per_unit),
-    enabled: price?.enabled ?? true,
-    version,
-  };
+  const policy = chatCalculatorPolicy(segment, price, version);
   return <PricingCalculator key={segment} policy={policy} busy={busy} close={onClose}
     restoreFocusSelector={restoreFocusSelector}
     apply={(patch) => {
