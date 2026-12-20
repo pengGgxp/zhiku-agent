@@ -61,6 +61,8 @@ export const ExtensionSlashMenu = forwardRef<SlashMenuHandle, {
     if (!extensionsReady) return;
     setSaving(true); setError("");
     try {
+      if (item.kind === "skill" && !effective.skill_ids.includes(item.id))
+        await onChange({ ...effective, skill_ids: [...effective.skill_ids, item.id] });
       if (item.kind === "mcp" && !effective.mcp_server_ids.includes(item.id))
         await onChange({ ...effective, mcp_server_ids: [...effective.mcp_server_ids, item.id] });
       if (!alive.current) return;

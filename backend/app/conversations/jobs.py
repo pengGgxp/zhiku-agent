@@ -102,6 +102,9 @@ def update_steering(db, conversation, request_id, message_id, submission):
             **({"error": entry["error"]} if "error" in entry else {})}
     if not active or payload.get("steering_sealed"):
         raise HTTPException(409, "当前回答已结束，可以发送新消息")
+    if (any(submission.get(key) for key in ("document_ids", "knowledge_base_ids", "resource_ids"))
+            and not payload["config"].get("thinking", {}).get("supports_tools", True)):
+        raise HTTPException(422, "当前回答无法使用资料引用，请选择支持工具的模型后发送新消息")
     if sum(item["status"] == "pending" for item in entries.values()) >= 20:
         raise HTTPException(409, "还有补充消息等待接纳")
     entries[key] = {"input": submission, "status": "pending"}

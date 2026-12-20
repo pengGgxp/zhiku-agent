@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -6,8 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 class ExtensionSelection(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    skill_ids: list[UUID] = Field(default_factory=list)
-    mcp_server_ids: list[UUID] = Field(default_factory=list)
+    skill_ids: list[Annotated[str, Field(min_length=1, max_length=512)]] = Field(default_factory=list, max_length=100)
+    mcp_server_ids: list[UUID] = Field(default_factory=list, max_length=100)
 
 
 class ConversationCreate(ExtensionSelection):

@@ -15,7 +15,8 @@ from app.billing.catalog_prices import CHAT, context_band, cost_basis, inherited
 from app.model_catalog.capabilities import ImageConfig
 from app.model_catalog.providers import _decrypt_api_key, mcp_client, validate_base_url
 from app.model_catalog.shared_providers import configured_capabilities
-from app.model_catalog.thinking import select_thinking
+from app.model_catalog.thinking import resolve_thinking
+from app.model_runtime.responses import validate_thinking
 from app.models import ModelConnection, SiteModelProvider
 
 ReadinessFilter = Literal["ready", "partial", "blocked", "attention"]
@@ -87,10 +88,11 @@ def describe_lines(model, pairs, *, credentials=None):
         supported = set(mapping.capabilities or model.capabilities)
         caps = [cap for cap in model.capabilities if cap in supported]
         configured = configured_capabilities(mapping, connection)
-        try:
-            select_thinking(mapping.thinking_config, mapping.thinking_version)
-        except (HTTPException, ValueError, TypeError):
-            configured.clear()
+        if "chat" in configured:
+            try:
+                validate_thinking(mapping.chat_protocol, resolve_thinking(mapping).select())
+            except (HTTPException, ValueError, TypeError):
+                configured.discard("chat")
 
         image_defaults, image_specs = {}, {}
         if configured.intersection(IMAGE_OPERATIONS):

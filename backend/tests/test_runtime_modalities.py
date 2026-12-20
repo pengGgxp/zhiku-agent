@@ -82,9 +82,9 @@ def test_public_directory_and_admission_use_single_media_compatible_same_price_l
     assert item["capabilities"] == ["chat"] and item["output_modalities"] == ["text"]
     assert item["input_modalities"] == ["text"] and not item["supports_images"]
     assert item["input_modality_options"] == [
-        {"input_modalities": ["text"], "supports_attachments": False},
-        {"input_modalities": ["image", "pdf", "text"], "supports_attachments": True},
-        {"input_modalities": ["audio", "text"], "supports_attachments": True},
+        {"input_modalities": ["text"], "supports_attachments": False, "supports_tools": True},
+        {"input_modalities": ["image", "pdf", "text"], "supports_attachments": True, "supports_tools": True},
+        {"input_modalities": ["audio", "text"], "supports_attachments": True, "supports_tools": True},
     ]
     assert str(cheap.id) not in str(item) and "private-key" not in str(item)
     config = providers.request_chat_config(db, owner.id, model.id, thinking_config_version=item["thinking"]["version"],

@@ -112,16 +112,14 @@ def request(provider, messages, tools=None, tool_choice="auto", temperature=0.0,
             body["temperature"] = temperature
         if system:
             body["system"] = "\n\n".join(system)
-        thinking = config.thinking
-        if thinking.adapter == "anthropic":
-            if thinking.value == "disabled":
-                body["thinking"] = {"type": "disabled"}
-            else:
-                budget = thinking.value if thinking.kind == "budget" else 1024
-                if budget < 1024 or budget >= body["max_tokens"]:
+        if config.thinking.adapter == "anthropic":
+            parameters = config.thinking.parameters()
+            selected = parameters.get("thinking", {})
+            if selected.get("type") == "enabled":
+                if not 1024 <= selected["budget_tokens"] < body["max_tokens"]:
                     raise LLMConfigurationError("思考预算须至少 1024 Token 且小于最大输出")
-                body["thinking"] = {"type": "enabled", "budget_tokens": budget}
                 body.pop("temperature", None)
+            body.update(parameters)
         if tools:
             if body.get("thinking", {}).get("type") == "enabled" and tool_choice not in ("auto", "none"):
                 raise LLMConfigurationError("启用思考时不支持强制工具调用")
@@ -139,16 +137,8 @@ def request(provider, messages, tools=None, tool_choice="auto", temperature=0.0,
             body["generationConfig"]["temperature"] = temperature
         if config.max_output_tokens:
             body["generationConfig"]["maxOutputTokens"] = config.max_output_tokens
-        thinking = config.thinking
-        if thinking.adapter == "gemini":
-            options = {"includeThoughts": thinking.value != "disabled"}
-            if thinking.kind == "budget":
-                options["thinkingBudget"] = thinking.value
-            elif thinking.kind == "effort":
-                options["thinkingLevel"] = str(thinking.value).upper()
-            elif thinking.value == "disabled":
-                options["thinkingBudget"] = 0
-            body["generationConfig"]["thinkingConfig"] = options
+        if config.thinking.adapter == "gemini":
+            body["generationConfig"].update(config.thinking.parameters())
         if system:
             body["systemInstruction"] = {"parts": [{"text": "\n\n".join(system)}]}
         if tools:

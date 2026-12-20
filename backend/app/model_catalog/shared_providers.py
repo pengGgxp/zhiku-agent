@@ -32,7 +32,7 @@ from app.models import (
 )
 from app.identity.site_auth import site_admin
 from app.operations.site_audit import record
-from app.model_catalog.thinking import ThinkingConfig, public_capability
+from app.model_catalog.thinking import ThinkingConfig
 from app.model_catalog.capabilities import ChatProtocol, ImageConfig
 
 router = APIRouter(prefix="/site/admin/llm-providers", tags=["site-admin"])
@@ -72,7 +72,7 @@ class SiteProviderInput(BaseModel):
     chat_protocol: ChatProtocol | None = None
     image_config: ImageConfig = Field(default_factory=ImageConfig)
     version: int = Field(default=0, ge=0)
-    thinking: ThinkingConfig = Field(default_factory=ThinkingConfig)
+    thinking: ThinkingConfig | None = None
     context_capacity: int | None = Field(default=None, ge=1024, le=100_000_000, strict=True)
     max_output_tokens: int | None = Field(default=None, ge=1, le=10_000_000, strict=True)
     technical_parameters: TechnicalParameters | None = None
@@ -171,6 +171,7 @@ def mapping_availability(row, connection):
 
 def read_provider(db, row):
     from app.model_catalog.runtime_parameters import effective_chat_parameters, effective_parameters
+    from app.model_catalog.thinking import resolve_thinking
 
     settings = db.get(ModelBillingSettings, 1)
     connection = connection_for(db, row)
@@ -178,6 +179,8 @@ def read_provider(db, row):
     override = row.multiplier_override
     has_chat = "chat" in mapping_capabilities(row) and row.supports_chat
     params = effective_chat_parameters(row) if has_chat else effective_parameters(row)
+    thinking = resolve_thinking(row, parameters=params)
+    automatic = resolve_thinking(row, parameters=params, raw=None)
     return {"id": str(row.id), "key": row.key, "name": row.name, "model": row.model,
         "model_id": str(row.model_id), "model_name": row.catalog_model.name, "model_key": row.catalog_model.model_key,
         "connection_id": str(row.connection_id), "connection_name": connection.name if connection else "",
@@ -197,6 +200,9 @@ def read_provider(db, row):
         "legacy_supports_images": row.supports_images,
         "thinking": row.thinking_config or ThinkingConfig().model_dump(),
         "thinking_version": row.thinking_version,
+        "thinking_source": thinking.source,
+        "effective_thinking": thinking.config.model_dump(), "effective_thinking_version": thinking.version,
+        "automatic_thinking": automatic.config.model_dump(), "automatic_thinking_source": automatic.source,
         "context_capacity": row.context_capacity, "max_output_tokens": row.max_output_tokens,
         "technical_parameters": row.technical_parameters or {},
         "effective_technical_parameters": params,
@@ -245,12 +251,14 @@ def apply_provider(db, row, payload):
     if payload.published is not None:
         row.published = payload.published
     row.enabled = payload.enabled
-    if new or "thinking" in fields:
-        thinking = payload.thinking.model_dump()
+    thinking_changed = False
+    if "thinking" in fields:
+        thinking = (payload.thinking or ThinkingConfig()).model_dump()
         if ThinkingConfig.model_validate(row.thinking_config or {}).model_dump() != thinking:
-            row.thinking_config = thinking
+            row.thinking_config = {} if thinking == ThinkingConfig().model_dump() else thinking
             row.thinking_version = (row.thinking_version or 0) + 1
-    validate_mapping_limits(row)
+            thinking_changed = True
+    validate_mapping_limits(row, validate_override=thinking_changed)
     check_mapping_enable(row, connection)
 
 
@@ -267,14 +275,14 @@ def apply_mapping_limits(row, payload):
                 setattr(row, field, getattr(payload, field))
 
 
-def validate_mapping_limits(row):
-    from app.model_catalog.runtime_parameters import effective_parameters, effective_thinking
-    from app.model_catalog.thinking import select_thinking
+def validate_mapping_limits(row, *, validate_override=False):
+    from app.model_catalog.thinking import resolve_thinking
     from app.model_runtime.responses import validate_thinking
 
     if row.supports_chat:
         try:
-            validate_thinking(row.chat_protocol, effective_thinking(select_thinking(row.thinking_config, 0), effective_parameters(row)))
+            policy = resolve_thinking(row, validate_override=validate_override)
+            validate_thinking(row.chat_protocol, policy.select())
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
 
@@ -496,15 +504,16 @@ def visible_providers(db, account_id):
 
 def choices(db, account_id):
     from app.model_catalog.runtime_parameters import effective_chat_parameters
+    from app.model_catalog.thinking import resolve_thinking
 
     providers = []
     for row in visible_providers(db, account_id):
         reason = unavailable_reason(db, row, None, True)
         modalities = effective_chat_parameters(row)["input_modalities"]
+        policy = resolve_thinking(row)
         providers.append({"id": str(row.id), "name": row.name, "model": row.model,
             "supports_images": "image" in modalities, "input_modalities": modalities,
-            "supports_tools": ThinkingConfig.model_validate(row.thinking_config or {}).supports_tools,
-            "thinking": public_capability(row.thinking_config, row.thinking_version),
+            "supports_tools": policy.config.supports_tools, "thinking": policy.public(),
             "context_capacity": row.context_capacity, "max_output_tokens": row.max_output_tokens,
             "available": reason is None, "unavailable_reason": reason, "enabled": row.enabled})
     return providers

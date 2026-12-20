@@ -1,18 +1,18 @@
 // 映射草稿与提交载荷：纯函数，便于单测。
 //
-// 映射写接口是整体覆盖语义：未随请求提交的思考配置会被写成默认值，
-// 因此编辑必须先把读到的值原样带回，界面只改管理员实际编辑的字段。
+// 只有管理员改变思考设置时才写入该字段；解析后的配置不是线路覆盖值。
 //
 // 图片与向量能力的必填配置在这里显式建模：
 // - 图片：协议、启用的生成/编辑、规格矩阵与默认规格（后端要求默认规格已开放）；
 // - 向量：空间版本与维度，两者缺一后端都会把该能力判为未配置。
 
-import type { ChatProtocol, ImageConfig, ThinkingConfig } from "../../app/model-types";
+import type { ChatProtocol, ImageConfig } from "../../app/model-types";
 import { emptyImageConfig } from "../../app/model-types";
 import { validMultiplier } from "../models/unified-types";
 import type { SupplierMapping } from "./supplier-types";
 import type { ModelTechnicalParameters } from "../../lib/unified-models";
 import { limitDraftOf, lineLimitError, parseLimits, type LineLimitDraft } from "./supplier-limits";
+import { automaticThinking, thinkingDraftOf, thinkingWrite, type ThinkingDraft } from "./supplier-thinking";
 
 /** 映射编辑草稿：全部为界面可编辑字段的字符串/枚举表示。 */
 export type MappingDraft = {
@@ -26,6 +26,7 @@ export type MappingDraft = {
   /** 收窄后的能力；空数组表示继承标准模型能力。 */
   capabilities: string[];
   limits: LineLimitDraft;
+  thinking: ThinkingDraft;
   /** 图片能力的传输配置；价格不在这里维护。 */
   image_config: ImageConfig;
   /** 向量空间版本；空串表示未设置。 */
@@ -43,8 +44,8 @@ export type MappingReadback = {
   model?: string;
   chat_protocol?: ChatProtocol;
   supports_chat: boolean;
-  /** 思考能力没有编辑入口，必须原样回写。 */
-  thinking: ThinkingConfig;
+  /** 仅用于区分未修改、手动覆盖和恢复自动。 */
+  originalThinking: ThinkingDraft;
 };
 
 /** 由服务端映射构造编辑草稿。 */
@@ -62,6 +63,7 @@ export function draftOf(mapping: SupplierMapping): MappingDraft {
       context_window: mapping.technical_parameters?.context_window ?? mapping.context_capacity,
       max_output_tokens: mapping.technical_parameters?.max_output_tokens ?? mapping.max_output_tokens,
     }),
+    thinking: thinkingDraftOf(mapping),
     image_config: {
       ...emptyImageConfig,
       ...mapping.image_config,
@@ -199,7 +201,7 @@ export function mappingPayload(draft: MappingDraft, readback: MappingReadback, v
     ...(readback.chat_protocol ? { chat_protocol: readback.chat_protocol } : {}),
     supports_chat: readback.supports_chat,
     image_config: draft.image_config,
-    thinking: readback.thinking,
+    ...thinkingWrite(draft.thinking, readback.originalThinking),
     // 未涉及向量能力时不发送，避免改写其它映射配置。
     ...(embedding ? {
       embedding_revision: draft.embedding_revision.trim() || null,
@@ -213,9 +215,6 @@ export function mappingPayload(draft: MappingDraft, readback: MappingReadback, v
 /**
  * 从服务端映射取出需要原样回写的字段。
  *
- * 思考配置在写请求中是整体覆盖，传 undefined 会被重置，
- * 因此必须给出确定的默认结构而不是省略。
- *
  * Args:
  *   mapping: 服务端映射。
  */
@@ -228,15 +227,7 @@ export function readbackOf(mapping: SupplierMapping): MappingReadback {
     // 创建时不覆盖连接的对话协议；与发现绑定使用相同的服务端默认值。
     chat_protocol: mapping.id ? (mapping.chat_protocol ?? mapping.api_protocol) as ChatProtocol | undefined : undefined,
     supports_chat: mapping.supports_chat ?? true,
-    thinking: { ...emptyThinkingShape(), ...mapping.thinking },
-  };
-}
-
-/** 思考配置的默认结构；单独抽出来避免把默认值散落在调用处。 */
-function emptyThinkingShape(): ThinkingConfig {
-  return {
-    kind: "unconfigured", adapter: "none", options: [], default_option_id: null,
-    budget_min: 1, budget_max: 32768, supports_tools: true, stream_only: false, always_thinking: false,
+    originalThinking: mapping.id ? thinkingDraftOf(mapping) : automaticThinking,
   };
 }
 

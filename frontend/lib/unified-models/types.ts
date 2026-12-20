@@ -380,7 +380,10 @@ export type SupplierSyncApplyResult = {
 export type SupplierSyncMapping = { upstream_model: string; mapping_id: string; model_id: string };
 
 export type ChatInputModality = "text" | "image" | "pdf" | "audio";
-export type ChatInputProfile = { input_modalities: ChatInputModality[]; supports_attachments?: boolean | null };
+export type ChatInputProfile = { input_modalities: ChatInputModality[]; supports_attachments?: boolean | null; supports_tools?: boolean };
+export type ChatThinkingCapability = import("../../app/model-types").ThinkingCapability & {
+  source?: "manual" | "inherited" | "provider_default" | "unconfigured" | "restricted";
+};
 
 export type PublicModel = {
   id: string;
@@ -393,10 +396,11 @@ export type PublicModel = {
   supports_images?: boolean;
   input_modalities?: ChatInputModality[];
   input_modality_options?: ChatInputProfile[];
+  input_modality_options_by_thinking_option?: Record<string, ChatInputProfile[]>;
   output_modalities?: "text"[];
   supports_attachments?: boolean;
   supports_tools?: boolean;
-  thinking?: import("../../app/model-types").ThinkingCapability;
+  thinking?: ChatThinkingCapability;
   context_capacity?: number | null;
   max_output_tokens?: number | null;
 };

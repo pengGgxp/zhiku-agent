@@ -11,26 +11,80 @@ from referencing.exceptions import Unresolvable
 from sqlalchemy import select
 
 from app.integrations import mcp_client
-from app.models import MCPServer
+from app.models import AgentSkill, MCPServer, SiteSkill, WorkspaceSkillInstall
 from app.skills.personal import owned
 from app.files.workspace import FILE_TOOL_ERRORS, tool_definitions, execute_tool
 from app.files.image_reading import read_image
 from app.infra.config import get_settings
 
+def _uuid_ids(values):
+    ids = {}
+    for value in values:
+        try:
+            ids[str(value)] = UUID(str(value))
+        except ValueError:
+            continue
+    return ids
+
+
+def _callable_tools(row):
+    return [tool for tool in row.tools or [] if tool.get("name") in (row.allowed_tools or [])]
+
+
+def selected_mcp_servers(db, access, identifiers=None):
+    """批量读取当前账户中已经授权且可调用的 MCP。"""
+    ids = _uuid_ids(identifiers) if identifiers is not None else None
+    if ids == {}:
+        return []
+    statement = select(MCPServer).where(MCPServer.owner_id == access.user_id,
+        MCPServer.account_id == access.user_id, MCPServer.enabled.is_(True),
+        MCPServer.last_checked_at.is_not(None))
+    if ids is not None:
+        statement = statement.where(MCPServer.id.in_(set(ids.values())))
+    return [row for row in db.scalars(statement.execution_options(populate_existing=True)) if _callable_tools(row)]
+
+
+def available_selection(db, access, skill_ids, server_ids):
+    """只保留会话所选的现行授权标识，不用输入路径直接访问存储。"""
+    legacy = _uuid_ids(skill_ids)
+    paths = {str(value) for value in skill_ids if str(value).startswith(".skills/")
+             and str(value).endswith("/SKILL.md")}
+    skills = set()
+    if legacy:
+        ids = set(legacy.values())
+        personal = db.scalars(select(AgentSkill.id).where(AgentSkill.id.in_(ids),
+            AgentSkill.owner_id == access.user_id, AgentSkill.account_id == access.user_id,
+            AgentSkill.enabled.is_(True)))
+        installed = db.scalars(select(SiteSkill.id).join(WorkspaceSkillInstall,
+            WorkspaceSkillInstall.site_skill_id == SiteSkill.id).where(SiteSkill.id.in_(ids),
+            WorkspaceSkillInstall.account_id == access.user_id, SiteSkill.enabled.is_(True)))
+        valid = set(personal) | set(installed)
+        skills = {raw for raw, identifier in legacy.items() if identifier in valid}
+    if paths:
+        from app.skills.discovery import list_workspace_skills
+        skills.update(row["manifest_path"] for row in list_workspace_skills(db, access)
+                      if row.get("name") and not row.get("manifest_error") and row.get("manifest_path") in paths)
+    mcp = {row.id for row in selected_mcp_servers(db, access, server_ids)}
+    return skills, {raw for raw, identifier in _uuid_ids(server_ids).items() if identifier in mcp}
+
+
 def defaults(db, access):
-    servers = db.scalars(select(MCPServer).where(MCPServer.owner_id == access.user_id,
-        MCPServer.account_id == access.user_id, MCPServer.enabled.is_(True))).all()
-    return [], [str(row.id) for row in servers if row.allowed_tools and row.last_checked_at]
+    return [], [str(row.id) for row in selected_mcp_servers(db, access)]
 
 
 def validate_selection(db, access, skill_ids, server_ids):
-    for model, identifiers in ((MCPServer, server_ids),):
-        if len(identifiers) > 100:
-            raise HTTPException(422, "选择的扩展过多")
-        for identifier in identifiers:
-            row = owned(db, model, UUID(str(identifier)), access)
-            if model is MCPServer and (not row.enabled or not row.allowed_tools or not row.last_checked_at):
-                raise HTTPException(409, "选中的扩展已停用或尚未授权")
+    ids = set(_uuid_ids(server_ids).values())
+    if ids:
+        owned_ids = set(db.scalars(select(MCPServer.id).where(MCPServer.id.in_(ids),
+            MCPServer.owner_id == access.user_id, MCPServer.account_id == access.user_id)))
+        if ids != owned_ids:
+            raise HTTPException(404, "扩展不存在或无权访问")
+    skills, servers = available_selection(db, access, skill_ids, server_ids)
+    if not set(map(str, skill_ids)) <= skills:
+        raise HTTPException(404, "选中的技能不存在或不可用")
+    if not set(map(str, server_ids)) <= servers:
+        raise HTTPException(409, "选中的扩展已停用或尚未授权")
+    return skills, servers
 
 
 @dataclass(frozen=True)
@@ -63,14 +117,8 @@ class ExtensionRuntime:
             except HTTPException as error:
                 if error.status_code in (401, 403):
                     raise
-            for row in db.scalars(select(MCPServer).where(MCPServer.owner_id == access.user_id,
-                    MCPServer.account_id == access.user_id,
-                    MCPServer.id.in_([UUID(str(item)) for item in server_ids]), MCPServer.enabled.is_(True))):
-                if not row.last_checked_at:
-                    continue
-                for tool in row.tools:
-                    if tool["name"] not in row.allowed_tools:
-                        continue
+            for row in selected_mcp_servers(db, access, server_ids):
+                for tool in _callable_tools(row):
                     alias = f"mcp_{row.id.hex}_{mcp_client.tool_digest({'name': tool['name']})[:20]}"
                     self.bindings[alias] = {"id": row.id, "tool": tool, "name": row.name,
                         "url": row.url, "transport": row.transport, "credentials": row.encrypted_headers,
