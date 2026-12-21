@@ -104,7 +104,7 @@ export function Authentication({ options, session, onSession }: { options: AuthO
       }
     });
   }
-  const title = profile ? "完成账号设置" : verifying ? "验证你的邮箱" : step === "register" ? "创建知库账号" : step === "forgot" ? "找回密码" : "登录知库";
+  const title = profile ? "完成账号设置" : verifying ? "验证你的邮箱" : step === "register" ? "创建有谱账号" : step === "forgot" ? "找回密码" : "登录有谱";
   const passwordInput = !verifying && step !== "forgot" && (method === "password" || (step === "register" && !options.email_code));
   if (step === "confirm-email") return <AuthFrame>
     <div className="auth-heading"><h2>确认邮箱所有权</h2><p>确认后可通过邮箱验证码登录，并重新设置密码。原有设备将退出登录。</p></div>

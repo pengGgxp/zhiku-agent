@@ -331,7 +331,7 @@ function LoginForm({
   const [notice, setNotice] = useState("");
   const isSignup = mode === "register" || mode === "setup";
   const titles = {
-    login: "登录知库",
+    login: "登录有谱",
     register: "创建账号",
     setup: "创建管理员账号",
     forgot: "找回密码",
@@ -424,11 +424,11 @@ function LoginForm({
         <div className="auth-heading">
           <h2>{titles[mode]}</h2>
           <p>
-            {mode === "login" && "登录后继续使用知库"}
+            {mode === "login" && "登录后继续使用有谱"}
             {mode === "register" &&
               (options.first_run
                 ? "创建第一个管理员账号"
-                : "创建账号并开始使用知库")}
+                : "创建账号并开始使用有谱")}
             {mode === "setup" && "完成首次设置，创建管理员账号"}
             {mode === "forgot" && "我们会向你的邮箱发送重置链接"}
             {mode === "reset" && "设置一个新的登录密码"}
@@ -436,7 +436,7 @@ function LoginForm({
         </div>
         {mode === "login" && options.first_run && (
           <div className="auth-first-run-note" role="status">
-            这是知库的首次使用。创建账号即可完成初始设置。
+            这是有谱的首次使用。创建账号即可完成初始设置。
           </div>
         )}
         <form className="auth-form" onSubmit={submit} key={mode}>

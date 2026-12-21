@@ -114,7 +114,11 @@ class ProxyContractTests(unittest.TestCase):
 
     def test_repository_production_nginx_and_unrelated_sites(self):
         production = Path(__file__).resolve().parents[1] / "nginx" / "syfc.moonlitstarway.top"
-        proxy.validate_nginx(production.read_text(encoding="utf-8"), "syfc.moonlitstarway.top", 8000)
+        text = production.read_text(encoding="utf-8")
+        proxy.validate_nginx(text, "fastyoupu.com", 8000)
+        self.assertIn("server_name www.fastyoupu.com;", text)
+        self.assertIn("return 308 https://fastyoupu.com$request_uri;", text)
+        self.assertEqual(text, production.with_name("zk.str1ct.top.conf").read_text(encoding="utf-8"))
         other_site = "server { listen 443 ssl; server_name other.test; set_real_ip_from 0.0.0.0/0; }"
         proxy.validate_nginx(NGINX + other_site, "example.test", 8000)
 

@@ -12,7 +12,7 @@ async page => {
   await page.goto(`${base}/?chat=1`);
   await page.getByRole("textbox", { name: "发送消息", exact: true }).fill("生成报告、图片及过程文件并提供文件链接");
   await page.getByRole("button", { name: "发送问题", exact: true }).click();
-  const answer = page.getByRole("article", { name: "知库回答", exact: true });
+  const answer = page.getByRole("article", { name: "有谱回答", exact: true });
   const inline = answer.getByRole("link", { name: "用户需要的报告.pptx", exact: true });
   await inline.waitFor({ timeout: 60000 });
   const chatUrl = page.url();

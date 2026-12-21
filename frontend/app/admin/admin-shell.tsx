@@ -161,7 +161,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
           <span className="brand-mark">
             <img src="/icon.svg" alt="" />
           </span>
-          <strong>知库</strong>
+          <strong>有谱</strong>
           <span>站点管理</span>
         </Link>
         <button
