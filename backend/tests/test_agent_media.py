@@ -5,6 +5,7 @@ import wave
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import HTTPException
 from pypdf import PdfWriter
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
@@ -98,10 +99,10 @@ def test_textless_pdf_audio_and_image_reach_responses_and_rehydrate(client, obje
         provider.catalog_model.technical_parameters = {"input_modalities": ["text", "image", "pdf", "audio"]}
         db.commit()
         assert http.delete(f"/chat/attachments/{pdf['id']}").status_code == 204
-        refused = http.post(f"/conversations/{conversation}/messages", json={
-            "request_id": str(uuid4()), "model_id": str(provider.model_id), "query": "继续"})
-        assert refused.status_code == 404 and len(wire) == 2
-        assert len(db.scalars(select(CreditLedgerEntry)).all()) == len(ledger_before)
+        continued, _ = turn(http, conversation, "继续")
+        assert continued[-1][1]["status"] == "completed" and len(wire) == 3
+        assert "历史附件已不可用" in str(wire[-1]) and "file_data" not in str(wire[-1])
+        assert "input_audio" in str(wire[-1]) and "input_image" in str(wire[-1])
 
 
 def test_pdf_fallback_is_explicit_and_no_hold_for_scan_or_audio_on_text_model(client, objects, monkeypatch):
@@ -161,3 +162,19 @@ def test_audio_validation_and_tool_reference_authorization(accounts, objects):
     objects[key] = PNG + b"changed"
     with pytest.raises(LLMConfigurationError, match="变更|校验"):
         attachments.model_messages(messages, config, context)
+
+
+def test_idless_history_tool_image_does_not_require_image_capability(client, objects):
+    http, db, _ = client
+    old_image = {"type": "model_image", "content_type": "image/png", "data": PNG,
+                 "sha256": hashlib.sha256(PNG).hexdigest(), "size_bytes": len(PNG)}
+    reference = [{"role": "user", "content": [old_image]},
+                 {"role": "tool", "content": "已读取", "_image_input": old_image}]
+    config = ChatProviderConfig("http://localhost", "fake", "m", supports_attachments=False)
+    projected = [attachments.project_historical_media(db, access_for(http, db), msg) for msg in reference]
+    assert not attachments.required_modalities(projected) and not attachments.has_attachments(projected)
+    assert attachments.HISTORY_UNAVAILABLE in str(projected[0])
+    assert projected[1] == {"role": "tool", "content": "已读取"}
+    assert reference[0]["content"][0]["data"] == PNG
+    with pytest.raises(HTTPException, match="当前模型不支持附件"):
+        attachments.validate_messages(reference, config)

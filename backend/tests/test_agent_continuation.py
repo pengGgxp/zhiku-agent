@@ -1,7 +1,7 @@
 """Agent boundaries: observations persist, individual tools fail, tasks continue."""
 import json
 from dataclasses import replace
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 import pytest
 from sqlalchemy import select
@@ -137,6 +137,62 @@ def test_history_text_and_attachments_have_a_continuation_page(client):
     assert result["next_offset"] and len(result["text"]) < len(original)
     second = manager.read_original({"start_sequence": 1, "end_sequence": 1, "offset": result["next_offset"]})
     assert second["offset"] == result["next_offset"]
+
+
+def test_legacy_structured_history_keeps_original_messages_only(client):
+    from app.agent.tool_result_reads import HISTORY_RECEIPT_NOTICE
+
+    db, manager = fresh_manager(client)
+    first = ChatMessage(conversation_id=manager.conversation_id, sequence=1, role="assistant", content="final answer")
+    later = ChatMessage(conversation_id=manager.conversation_id, sequence=2, role="user", content="not in original receipt")
+    db.add_all([first, later]); db.commit()
+    history = ToolCall("legacy-history", "read_conversation_history", {"start_sequence": 1, "end_sequence": 5})
+    original = {"messages": [{"sequence": 1, "role": "assistant", "content": "original partial answer",
+                             "attachments": [{"filename": "unverifiable.txt", "text": "stale inline body"}]}]}
+    # 只有窗口内的原工具对，未单独保存执行回执。
+    manager.record([assistant([history]), tool_message(history, original)], "model", "model:old-window")
+    resumed = restart(db, manager)
+    visible = next(json.loads(m["content"]) for m in resumed.messages if m.get("tool_call_id") == history.id)
+    assert visible["messages"] == [{"sequence": 1, "role": "assistant", "content": "original partial answer",
+                                    "attachments": [{"text": HISTORY_RECEIPT_NOTICE}]}]
+    assert "stale inline body" in str(resumed.items)
+    assert "final answer" not in str(visible) and "not in original receipt" not in str(visible)
+    model = next(i for i in resumed.items if history.id in i["pair_ids"] and i["message"].get("tool_calls"))
+    fetched = resumed.read_result({"result_id": str(uuid5(UUID(model["id"]), history.id))})["text"]
+    assert json.loads(fetched) == visible
+
+
+@pytest.mark.parametrize("failure", ["missing", "cross_conversation", "cycle", "wrong_arguments", "wrong_fragment"])
+def test_unverifiable_history_page_never_reuses_saved_text(client, failure):
+    from app.agent.tool_result_reads import HISTORY_RECEIPT_NOTICE
+
+    db, manager = fresh_manager(client)
+    db.add(ChatMessage(conversation_id=manager.conversation_id, sequence=1, role="user", content="known text")); db.commit()
+    history = ToolCall("origin", "read_conversation_history", {"start_sequence": 1, "end_sequence": 1, "limit": 30})
+    manager.record([assistant([history])], "model", "model:origin")
+    origin = manager.begin_tool(history)
+    manager.finish_tool(origin, tool_message(history, manager.read_original(history.arguments)), 1800)
+    reference = uuid4() if failure == "missing" else origin
+    page = ToolCall("invalid-page", "read_tool_result", {"result_id": str(uuid4() if failure == "wrong_arguments" else reference),
+                                                        "field": "text"})
+    manager.record([assistant([page])], "model", "model:invalid")
+    identifier = manager.begin_tool(page)
+    if failure == "cycle":
+        reference = identifier
+    if failure == "cross_conversation":
+        source = db.get(AgentToolExecution, origin, populate_existing=True)
+        other = Conversation(account_id=manager.access.user_id, owner_id=manager.access.user_id)
+        db.add(other); db.flush()
+        source.conversation_id = other.id
+        db.commit()
+    bad = "unverified historical attachment text"
+    result = {"result_id": str(reference), "_origin_result_id": str(reference), "field": "text", "offset": 0,
+              "end_offset": len(bad), "text": bad, "total_characters": len(bad), "next_offset": None}
+    manager.finish_tool(identifier, tool_message(page, result), 1800)
+    resumed = restart(db, manager)
+    visible = next(m["content"] for m in resumed.messages if m.get("tool_call_id") == page.id)
+    assert HISTORY_RECEIPT_NOTICE in visible and bad not in visible
+    assert bad not in str(resumed.read_result({"result_id": str(identifier)}))
 
 
 def test_bad_parameters_are_tool_errors_and_model_corrects_them(client):

@@ -15,6 +15,7 @@ from app.billing.catalog_prices import CHAT, public_prices
 from app.billing.chat_usage import INPUT, OUTPUT, READ, context_input_tokens
 from app.billing.credits import CreditError, authorization_hold, ensure_account, settle_shared_legacy_model
 from app.model_catalog import providers, routing
+from app.model_runtime import client as runtime
 from app.models import CreditLedgerEntry, ModelCallUsage, ModelUsageRequest, SiteSearchSettings, UsageEvent
 from app.search.billing import accrued, begin as begin_search
 from app.search.web import SearchConfig
@@ -131,6 +132,85 @@ def test_astra_actual_input_boundary_mixed_rounds_frozen_and_idempotent(catalog,
     assert len(items) == len(events)
     assert all(item["settlement_status"] == "settled" for item in items)
     assert {item["sale_context_above_tokens"] for item in items} == {None, THRESHOLD}
+
+
+@pytest.mark.parametrize("metered", [True, False])
+def test_context_rates_ignore_estimated_input_but_keep_base_usage(catalog, metered, monkeypatch):
+    db, account, model, (connection, _, primary), _, _ = catalog
+    astra(model)
+    connection.default_multiplier = Decimal(1)
+    wallet = ensure_account(db, account)
+    wallet.balance = Decimal(100)
+    request = uuid4()
+    if metered:
+        model_usage.start_request(db, account, account, request, primary.id, 1, model_id=model.id)
+    else:
+        root = workspace.operation_snapshot(db, account, request, "model", provider_id=primary.id, model_id=model.id)
+        authorization_hold(db, account, account, request, 1)
+    assert wallet.balance == 99
+
+    # 选用与账单精度整除的用量，独立核对每项单价与总额。
+    prompt, output = THRESHOLD + 1_000, 25_000
+    messages = [{"role": "user", "content": "合成输入"}]
+    monkeypatch.setattr(runtime, "estimate_tokens", lambda items: prompt if "messages" in items[0] else output)
+    cases = [
+        (None, "estimate", ["input", "output"], prompt, None, (8, 40), (4, 20)),
+        ({"completion_tokens": output}, "mixed", ["input"], prompt, None, (8, 40), (4, 20)),
+        ({"prompt_tokens": prompt}, "mixed", ["output"], prompt, prompt, (16, 60), (8, 30)),
+        ({"prompt_tokens": 0}, "mixed", ["output"], 0, 0, (8, 40), (4, 20)),
+    ]
+    payloads, expected = [], {}
+    expected_total = Decimal(0)
+    for index, (reported, source, estimated, input_units, context, sale, cost) in enumerate(cases):
+        usage = runtime.measured_usage(runtime._parse_usage(reported), messages, {})
+        assert usage["source"] == source and usage["estimated_fields"] == estimated
+        assert usage["prompt_tokens"] == input_units and context_input_tokens(usage) == context
+        if metered:
+            call_id = model_usage.begin_call(db, request, status(primary))
+            model_usage.finish_call(db, request, call_id, usage, "completed")
+        else:
+            call = workspace.operation_snapshot(db, account, request, f"model:{index}", provider_id=primary.id,
+                context=root.context, capabilities=tuple(CHAT))
+            payloads.append({**usage, "billing_snapshot_id": str(call.id)})
+        band = THRESHOLD if context == prompt else None
+        for capability, units, sale_rate, cost_rate in zip((INPUT, OUTPUT), (input_units, output), sale, cost):
+            credits = Decimal(sale_rate * units) / 1_000_000
+            expected_total += credits
+            expected[index, capability] = (units, context, band, str(sale_rate), str(cost_rate), credits,
+                Decimal(cost_rate * units) / 1_000_000)
+
+    if metered:
+        assert accrued(db, db.get(ModelUsageRequest, request)) == Fraction(expected_total)
+        def settle():
+            return model_usage.finalize_request(db, request, "completed")
+    else:
+        def settle():
+            return settle_shared_legacy_model(db, account, account, request, payloads, 1)
+
+    for _ in range(2):
+        assert settle() == expected_total
+        db.commit()
+    events = db.scalars(select(UsageEvent).where(UsageEvent.request_id == request)).all()
+    assert len(events) == len(expected)
+    for event in events:
+        price = event.policy_snapshot
+        assert price["sale_context_above_tokens"] == price["cost_context_above_tokens"]
+        assert (event.units, price["context_input_tokens"], price["sale_context_above_tokens"],
+                price["credits_per_unit"], price["cost_credits_per_unit"], event.credits,
+                Decimal(price["cost_credits"])) == expected[event.metadata_json["round"], event.capability]
+    assert wallet.balance == 100 - expected_total
+    ledger = db.scalars(select(CreditLedgerEntry)).all()
+    assert {row.kind: row.amount for row in ledger if row.kind.startswith("usage_")} == {
+        "usage_hold": -1, "usage_hold_release": 1, "usage_settlement": -expected_total}
+    assert sum(row.kind == "usage_settlement" for row in ledger) == 1
+
+
+def test_context_band_provenance_without_normalized_total():
+    # 旧实测回执仍可从互斥数量重建；来源已标估算的旧回执则不可分档。
+    usage = {"input_tokens": THRESHOLD, "cached_input_tokens": 1}
+    assert context_input_tokens(usage) == THRESHOLD + 1
+    assert context_input_tokens({**usage, "source": "estimate"}) is None
+    assert context_input_tokens({**usage, "source": "mixed", "estimated_fields": ["input"]}) is None
 
 
 def test_routing_and_admission_compare_full_tier_schedules(catalog, monkeypatch):
