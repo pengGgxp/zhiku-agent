@@ -22,7 +22,9 @@ def _creation(usage):
 
 
 def context_input_tokens(usage):
-    """优先使用已归一化的总输入；只有缺失时才按互斥用量重建。"""
+    """返回用于价格分档的实测总输入，不影响结算用量。"""
+    if "input" in (usage.get("estimated_fields") or ()) or usage.get("source") == "estimate":
+        return None
     prompt = _units(usage, "prompt_tokens")
     if prompt is not None:
         return prompt
@@ -42,12 +44,12 @@ def priced_parts(usage, prices, *, cache_read=True):
         if price.get("context_tiers") or price.get("cost_context_tiers"):
             price = {**price, "context_input_tokens": context_tokens}
             if price.get("context_tiers"):
-                band = context_band(price["context_tiers"], context_tokens or 0)
+                band = None if context_tokens is None else context_band(price["context_tiers"], context_tokens)
                 price["sale_context_above_tokens"] = band["above_tokens"] if band else None
                 if band:
                     price["credits_per_unit"] = price["sale_credits_per_unit"] = band["credits_per_unit"]
             if price.get("cost_context_tiers"):
-                band = context_band(price["cost_context_tiers"], context_tokens or 0)
+                band = None if context_tokens is None else context_band(price["cost_context_tiers"], context_tokens)
                 price["cost_context_above_tokens"] = band["above_tokens"] if band else None
                 if band:
                     price["cost_credits_per_unit"] = band["credits_per_unit"]
