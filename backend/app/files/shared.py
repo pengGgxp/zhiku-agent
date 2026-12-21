@@ -397,20 +397,26 @@ def register_operation(db, access, operation, value):
     return read_file(row) if row else result
 
 
-def refresh_current_metadata(db, access, resource, *, metadata=None):
-    """Revalidate current mounted object metadata before a server-side image read."""
+def refresh_current_metadata(db, access, resource, *, metadata=None, check_only=False):
+    """核对挂载对象；历史投影只检查，不更新台账、不提交调用方事务。"""
     from app.files.quotas import lock_workspace
     from app.files.workspace import _current_file_version, owned
     access = access.revalidate(db) if access.session_hash else access
-    resource = owned(db, access, access.user_id, resource.id)
+    resource = owned(db, access, access.user_id, resource.id, fresh=check_only)
     storage = backend(db)
+    if storage is None and check_only and metadata is None:
+        from app.infra.storage_backend import current_storage
+        storage = current_storage(db)
     if storage is None and metadata is None:
         return resource
-    lock_workspace(db, access.user_id)
-    current = _current_file_version(db, resource)
+    if not check_only:
+        lock_workspace(db, access.user_id)
+    current = _current_file_version(db, resource, fresh=check_only)
     key = current.storage_key
     metadata = storage.head(key) if metadata is None else metadata
     if metadata is None:
+        if check_only:
+            raise HTTPException(404, "资源已删除或不可用")
         resource.deleted_at = now()
         for attachment in db.scalars(select(ChatAttachment).where(ChatAttachment.resource_file_id == resource.id)):
             attachment.deleted_at = resource.deleted_at
@@ -419,6 +425,10 @@ def refresh_current_metadata(db, access, resource, *, metadata=None):
         raise HTTPException(404, "资源已删除或不可用")
     size = int(metadata.get("Content-Length", metadata.get("ContentLength", resource.size_bytes)))
     etag = metadata.get("ETag")
+    if check_only and (str(metadata.get("Type") or "").lower() == "symlink"
+                       or not etag or not resource.live_etag or etag != resource.live_etag
+                       or size != resource.size_bytes):
+        raise HTTPException(409, "资源身份无法核对或已变更")
     changed = size != resource.size_bytes or bool(etag and etag != resource.live_etag)
     if changed:
         resource.size_bytes, resource.content_hash, resource.live_etag = size, "", etag

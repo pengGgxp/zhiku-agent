@@ -41,9 +41,9 @@ def read_file(row):
     from app.files.operations import file_revision
     return {"id": str(row.id), "path": row.path, "content_type": row.content_type, "size_bytes": row.size_bytes, "sha256": row.content_hash, "version": 1, "revision": file_revision(row), "availability": "missing" if row.deleted_at else "available", "source": row.source, "created_at": row.created_at.isoformat(), "updated_at": row.updated_at.isoformat(),
         "download_url": f"/resources/{row.id}/download", "preview_url": f"/resources/{row.id}/download?preview=true"}
-def owned(db, access, account_id, file_id, write=False):
+def owned(db, access, account_id, file_id, write=False, *, fresh=False):
     check_workspace(access, account_id, db)
-    row = db.get(WorkspaceFile, file_id)
+    row = db.get(WorkspaceFile, file_id, populate_existing=fresh)
     if not row or row.deleted_at or row.owner_user_id != access.user_id:
         raise HTTPException(404, "文件不存在")
     return row
@@ -74,9 +74,10 @@ def _save_bytes(account_id, access, db, path, data, content_type="application/oc
     return save_files(db, access, {path: (data, content_type)}, expected={path: expected} if expected else {})["items"][0]
 
 
-def _current_file_version(db, row):
+def _current_file_version(db, row, *, fresh=False):
     version = db.scalar(select(WorkspaceFileVersion).where(
-        WorkspaceFileVersion.file_id == row.id, WorkspaceFileVersion.version == row.current_version))
+        WorkspaceFileVersion.file_id == row.id, WorkspaceFileVersion.version == row.current_version)
+        .execution_options(populate_existing=fresh))
     if version is None:
         raise HTTPException(409, "文件保存未完成，请重新生成该文件")
     if version.deleted_at or version.available is False:
@@ -264,15 +265,15 @@ def tool_definitions():
     return definitions
 
 
-def resolve_input(db, access, reference):
+def resolve_input(db, access, reference, *, check_only=False):
     try:
         identifier = UUID(reference["id"])
     except (ValueError, KeyError, TypeError):
         raise HTTPException(422, "资源 ID 无效") from None
-    row = owned(db, access, access.user_id, identifier)
+    row = owned(db, access, access.user_id, identifier, fresh=check_only)
     from app.files.shared import refresh_current_metadata
-    row = refresh_current_metadata(db, access, row)
-    return row, _current_file_version(db, row)
+    row = refresh_current_metadata(db, access, row, check_only=check_only)
+    return row, _current_file_version(db, row, fresh=check_only)
 
 def execute_tool(name, arguments, db, access, account_id, conversation_id=None, request_id=None, check_active=None,
                  **execution):

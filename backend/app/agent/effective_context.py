@@ -41,8 +41,69 @@ class ContextManager:
         # Pending calls are normalized in start, after the new request owns the
         # generation slot. Previewing context must not replay or finalize them.
         replacements = {item["id"]: visible for item, _, visible, _, _ in self.result_projections(db)}
-        return project([{**item, "message": replacements.get(item["id"], item["message"])}
-                        for group in complete for item in group], self.config)
+        return self.project_items([{**item, "message": replacements.get(item["id"], item["message"])}
+                                   for group in complete for item in group], db=db)
+
+    def visible_items(self, items, db=None):
+        from sqlalchemy import select
+        from sqlalchemy.orm import selectinload
+        from ..conversations.attachments import (HISTORY_UNAVAILABLE, historical_user_content,
+                                                 project_historical_media)
+        from ..conversations.jobs import accepted_steering
+        from ..models import ChatMessage, ConversationExecution
+
+        def historical(item):
+            return self.manual or not self.request_id or item.get("request_id") != str(self.request_id)
+
+        identifiers = {UUID(item["message_id"]) for item in items if historical(item)
+                       and item["source"] == "user" and item.get("message_id") and item.get("sequence") is not None}
+        with (self.factory() if db is None else nullcontext(db)) as session:
+            checked = self.access.revalidate(session)
+            # 旧窗口有时内联正文；仅用本会话可核对的原消息恢复附件引用。
+            rows = {str(row.id): row for row in session.scalars(select(ChatMessage).where(
+                ChatMessage.conversation_id == self.conversation_id, ChatMessage.id.in_(identifiers),
+                ChatMessage.role == "user", ChatMessage.attachments.any())
+                .options(selectinload(ChatMessage.attachments)))} if identifiers else {}
+            steering, visible = {}, []
+            for item in items:
+                message = item["message"]
+                if historical(item):
+                    row = rows.get(item.get("message_id"))
+                    if row:
+                        content = message.get("content")
+                        refs = {part.get("attachment_id"): part for part in content or []
+                                if isinstance(part, dict) and part.get("attachment_id")} if isinstance(content, list) else {}
+                        # 已保存的摘要优先，避免用后来变化的附件身份覆盖冻结引用。
+                        parts = historical_user_content(row)
+                        if not row.attachment_manifest:
+                            for part in parts:
+                                if previous := refs.get(part.get("attachment_id")):
+                                    part["sha256"] = previous.get("sha256")
+                                    part["size_bytes"] = previous.get("size_bytes")
+                                    if part.get("content_type") == "application/pdf" and previous.get("type") == "chat_pdf":
+                                        part["type"] = "chat_pdf"
+                        message = {**message, "content": parts}
+                    elif (item["source"] == "user" and item.get("message_id") and item.get("sequence") is None
+                          and item.get("request_id")):
+                        request = UUID(item["request_id"])
+                        if request not in steering:
+                            execution = session.get(ConversationExecution, request)
+                            steering[request] = {block["id"]: block for block in accepted_steering(session, request)} if (
+                                execution and execution.conversation_id == self.conversation_id) else {}
+                        block = steering[request].get(item["message_id"])
+                        content = message.get("content")
+                        refs = {part.get("attachment_id"): part for part in content if isinstance(part, dict)} if (
+                            isinstance(content, list)) else {}
+                        if block and any(a["id"] not in refs for a in block.get("attachments", [])):
+                            message = {**message, "content": [{"type": "text", "text": block.get("text") or ""},
+                                *(refs.get(a["id"], {"type": "text", "text": HISTORY_UNAVAILABLE})
+                                  for a in block["attachments"])]}
+                    message = project_historical_media(session, checked, message)
+                visible.append({**item, "message": message})
+        return visible
+
+    def project_items(self, items, db=None):
+        return project(self.visible_items(items, db=db), self.config)
 
     def start(self, system, query=None):
         _, pending = groups(self.items)
@@ -51,7 +112,7 @@ class ContextManager:
         if pending:
             self.recover_tools(pending)
         self.archive_large_results()
-        self.messages = [deepcopy(system), *project(self.bounded_items(), self.config)]
+        self.messages = [deepcopy(system), *self.project_items(self.bounded_items())]
         if query is not None and not any(i["message_id"] == str(self.current_message_id)
                 and i["source"] == "user" for i in self.items):
             self.record([{"role": "user", "content": query}], "user", "input",
@@ -77,7 +138,7 @@ class ContextManager:
             state, current = self.store.append(db, items, request_id=self.request_id, revision=self.revision)
             db.commit()
             self.adopt(state, current)
-        self.messages = self.messages[:1] + project(self.bounded_items(), self.config)
+        self.messages = self.messages[:1] + self.project_items(self.bounded_items())
         return self.messages
 
     def steer(self, message_id):
@@ -425,19 +486,20 @@ class ContextManager:
             handoff["plan"] = deepcopy(plan)
             handoff["message"]["content"] += "\n当前任务计划（模型维护的进展记录）：\n" + json.dumps(plan, ensure_ascii=False)
         selected = set(protected_ids)
+        visible = {i["id"]: i for i in self.visible_items(items)}
         # Codex: retain real user messages newest first, with a 20k token ceiling.
         retained_tokens = 0
         for item in reversed(items):
             if item["source"] != "user" or item["id"] in selected:
                 continue
-            message = item["message"]
+            message = visible[item["id"]]["message"]
             # Historical multimodal items stay whole. Current multimodal input is protected above.
             cost = estimate_input([message])
             if retained_tokens + cost > 20000:
                 break
             proposed = [i for i in items if i["id"] in selected or i["id"] == item["id"]]
             proposed = [i for i in proposed if i not in pending] + [handoff] + pending
-            if estimate_request(self.config, prefix + project(proposed, self.config), tools) > budget:
+            if estimate_request(self.config, prefix + project([visible.get(i["id"], i) for i in proposed], self.config), tools) > budget:
                 break
             selected.add(item["id"])
             retained_tokens += cost
@@ -459,7 +521,7 @@ class ContextManager:
 
     def _summary_input(self, tools, budget):
         from ..conversations.attachments import summary_content
-        complete, pending = groups(self.bounded_items())
+        complete, pending = groups(self.visible_items(self.bounded_items()))
         protected = self.protected_ids()
         selected = list(complete) + ([pending] if pending else [])
         while True:
@@ -492,7 +554,7 @@ class ContextManager:
             return messages
         if force:
             protected = [i for i in self.bounded_items() if i["id"] in self.protected_ids()]
-            fixed = estimate_request(self.config, messages[:1] + project(protected, self.config), tools)
+            fixed = estimate_request(self.config, messages[:1] + self.project_items(protected), tools)
             # System/tool schemas cannot be compacted. Shrink history while
             # leaving a bounded handoff allowance above that fixed floor.
             budget = min(budget, before - 1, max(math.floor(before * .65), fixed + 1024))
@@ -504,7 +566,7 @@ class ContextManager:
                 raise ContextWindowError("context_capacity_exceeded", "上下文超出模型容量，请缩短输入或选择容量更大的模型")
             return messages
         protected = [i for i in self.bounded_items() if i["id"] in self.protected_ids()]
-        if estimate_request(self.config, messages[:1] + project(protected, self.config), tools) > budget:
+        if estimate_request(self.config, messages[:1] + self.project_items(protected), tools) > budget:
             raise ContextWindowError("context_capacity_exceeded", "当前问题或必需资料超出模型容量，请缩短输入或选择容量更大的模型")
         if not self.eligible():
             if before > budget:
@@ -555,7 +617,7 @@ class ContextManager:
                 budget = min(budget, effective_budget)
                 trigger = min(trigger, budget)
             replacement = self._candidate(result.content, messages[:1], tools, budget)
-            compacted = messages[:1] + project(replacement, self.config)
+            compacted = messages[:1] + self.project_items(replacement)
             after = estimate_request(self.config, compacted, tools)
             if after > budget:
                 raise ContextWindowError("context_capacity_exceeded", "整理后近期上下文仍超出模型容量，请缩短输入或选择容量更大的模型")
@@ -570,7 +632,7 @@ class ContextManager:
                 db.commit()
                 self.adopt(state, installed)
             # Mutate the Agent's actual list before any completion notification is observable.
-            messages[:] = messages[:1] + project(self.items, self.config)
+            messages[:] = messages[:1] + self.project_items(self.items)
             self.messages = messages
             self.did_compact = True
             emit(("compaction", {"call_id": call_id, "status": "completed", "label": "上下文已压缩",

@@ -366,3 +366,112 @@ def test_compaction_treats_images_as_images_and_retains_original(client, objects
     db.expire_all()
     assert db.get(ChatMessage, original.id).attachments[0].id == UUID(item["id"])
     assert db.scalars(select(ContextCheckpoint)).first().through_sequence == 7
+
+
+def test_attachment_disabled_route_reuses_same_version_text_without_download(client, objects, monkeypatch):
+    from app.files import cache, quotas
+    from app.model_runtime.client import LLMUsage
+    from app.models import ChatMessage, ConversationContext
+    from pdf_fixtures import make_pdf
+    from test_agent_media import blank_pdf
+    from test_conversation_streaming import compact, context_fixture
+
+    http, db, conversation, provider = context_fixture(client, length=60, capacity=26000)
+    selected = db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == UUID(provider)))
+    selected.catalog_model.technical_parameters = {"input_modalities": ["text"], "supports_attachments": False}
+    db.commit()
+    note = upload(http, "note.txt", b"Historic TXT canary").json()
+    pdf = upload(http, "parsed.pdf", make_pdf()).json()
+    scan = upload(http, "old-scan.pdf", blank_pdf()).json()
+    original = db.scalar(select(ChatMessage).where(
+        ChatMessage.conversation_id == UUID(conversation), ChatMessage.sequence == 0))
+    original.attachments.extend(db.get(ChatAttachment, UUID(item["id"])) for item in (note, pdf, scan))
+    # 保留没有冻结清单的历史形态：旧 PDF 按原有的提取文字语义处理。
+    original.attachment_manifest = {}
+    original.created_at = auth.now()
+    db.commit()
+    pdf_text = db.get(ChatAttachment, UUID(pdf["id"])).text_content
+
+    def reject_download(*_args, **_kwargs):
+        pytest.fail("同版本提取文字不应下载或预留下载额度")
+
+    monkeypatch.setattr(cache, "read_bytes", reject_download)
+    monkeypatch.setattr(quotas, "reserve_download", reject_download)
+    history_url = f"/conversations/{conversation}/context?model_id={provider}"
+    preview = http.get(history_url)
+    assert preview.status_code == 200 and preview.json()["eligible"]
+    saved = db.get(ConversationContext, UUID(conversation)).encrypted_suffix
+    fresh = http.post(f"/conversations/{conversation}/messages", json={
+        "request_id": str(uuid4()), "model_id": provider, "query": "新附件仍不可用", "attachment_ids": [note["id"]]})
+    assert fresh.status_code == 422
+
+    seen = []
+    class Model:
+        def __init__(self, config):
+            self.config = config
+
+        def stream_with_tools(self, messages, *_args, **_kwargs):
+            seen.append(str(attachments.model_messages(messages, self.config, self.resource_context)))
+            self.last_usage = LLMUsage(prompt_tokens=100, completion_tokens=5)
+            yield "complete", ToolResponse("整理后的简短内容", [], self.last_usage)
+
+        complete_with_tools = stream_with_tools
+
+    monkeypatch.setattr(chat, "OpenAICompatibleChatProvider", Model)
+    events, _ = turn(http, conversation, "续问")
+    assert events[-1][1]["status"] == "completed", events[-1]
+    assert "Historic TXT canary" in seen[0] and pdf_text.splitlines()[0] in seen[0]
+    assert attachments.HISTORY_UNAVAILABLE in seen[0] and "input_file" not in seen[0]
+    db.expire_all()
+    from app.agent.context_windows import decrypt_items
+    current = db.get(ConversationContext, UUID(conversation)).encrypted_suffix
+    assert decrypt_items(current)[:8] == decrypt_items(saved)
+    events = compact(http, conversation, provider)
+    assert events[-1][1]["status"] == "completed", events[-1]
+    assert "Historic TXT canary" in seen[-1] and pdf_text.splitlines()[0] in seen[-1]
+
+
+def test_replaced_history_is_omitted_without_revalidating_by_download(client, objects, monkeypatch):
+    from app.files import cache
+    from app.models import ChatMessage, WorkspaceFile
+    from test_extensions import access_for
+
+    http, db, _ = client
+    item = upload(http, "replace.txt", b"historical secret").json()
+    row = db.get(ChatAttachment, UUID(item["id"]))
+    saved = attachments.attachment_manifest([row], None)
+    message = ChatMessage(content="hello", attachments=[row], attachment_manifest=saved)
+    part = attachments.historical_user_content(message)[-1]
+    access = access_for(http, db)
+    assert attachments.read_historical_attachment_text(db, access, part) == "historical secret"
+    monkeypatch.setattr(cache, "read_bytes", lambda *_: pytest.fail("历史校验不读取原文件"))
+    objects[row.object_key] = b"replacement data!"  # 同大小、不同 ETag。
+    assert attachments.read_historical_attachment_text(db, access, part) is None
+    visible = attachments.project_historical_media(db, access, {"role": "user", "content": [part]})
+    assert visible["content"] == [{"type": "text", "text": attachments.HISTORY_UNAVAILABLE}]
+    assert not db.get(WorkspaceFile, row.resource_file_id).deleted_at
+    assert row.content_hash == saved[str(row.id)]["sha256"] and row.text_content == "historical secret"
+
+
+def test_native_attachment_download_keeps_quota_metering(client, objects, monkeypatch):
+    from sqlalchemy.orm import sessionmaker
+    from app.files import quotas
+    from test_extensions import access_for
+
+    http, db, _ = client
+    item = upload(http, "new.png", PNG).json()
+    row = db.get(ChatAttachment, UUID(item["id"]))
+    part = attachments.user_content("查看", [row])
+    config = ChatProviderConfig("http://localhost", "fake", "m", supports_images=True)
+    charged = []
+    real_reserve = quotas.reserve_download
+
+    def reserve(db, access, amount, resource):
+        charged.append((amount, resource))
+        return real_reserve(db, access, amount, resource)
+
+    monkeypatch.setattr(quotas, "reserve_download", reserve)
+    pool = sessionmaker(bind=db.get_bind())
+    result = attachments.model_messages([{"role": "user", "content": part}], config, (pool, access_for(http, db)))
+    assert "base64," in str(result)
+    assert charged == [(len(PNG), f"model_read:{item['resource_id']}:1")]
