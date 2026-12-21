@@ -453,6 +453,84 @@ def test_replaced_history_is_omitted_without_revalidating_by_download(client, ob
     assert row.content_hash == saved[str(row.id)]["sha256"] and row.text_content == "historical secret"
 
 
+def test_history_receipts_rebuild_same_page_and_remove_revoked_text_before_next_sample(client, objects, monkeypatch):
+    from app.agent.context_windows import decrypt_items
+    from app.agent.tool_result_reads import HISTORY_RECEIPT_NOTICE
+    from app.files import cache, quotas
+    from app.model_runtime.client import ToolCall
+    from app.models import AgentToolExecution, ChatMessage, WorkspaceFile
+    from test_agent_continuation import assistant, fresh_manager, restart, tool_message
+
+    http, _, _ = client
+    db, manager = fresh_manager(client)
+    manager.config = replace(manager.config, supports_attachments=False)
+    resource = upload(http, "old-receipt.txt", b"verified-receipt-canary").json()
+    attachment = db.get(ChatAttachment, UUID(resource["id"]))
+    row = ChatMessage(conversation_id=manager.conversation_id, sequence=1, role="user", content="plain history",
+        attachments=[attachment], attachment_manifest=attachments.attachment_manifest([attachment], None))
+    db.add(row)
+    db.commit()
+
+    def reject_download(*_a, **_kw):
+        pytest.fail("历史工具回执不得下载原附件或预留下载额度")
+
+    monkeypatch.setattr(cache, "read_bytes", reject_download)
+    monkeypatch.setattr(quotas, "reserve_download", reject_download)
+
+    def save(call, invoke):
+        manager.record([assistant([call])], "model", f"model:{call.id}")
+        identifier = manager.begin_tool(call)
+        result = invoke(call.arguments)
+        manager.finish_tool(identifier, tool_message(call, result), 1800)
+        return identifier, result
+
+    interval = {"start_sequence": 1, "end_sequence": 8}
+    direct, original = save(ToolCall("original", "read_conversation_history", interval), manager.read_original)
+    assert original["messages"][0]["attachments"][0]["text"] == "verified-receipt-canary"
+    page, original_page = save(ToolCall("page", "read_conversation_history", {**interval, "limit": 170}), manager.read_original)
+    assert "verified-receipt-canary" in original_page["text"] and original_page["next_offset"] == 170
+    before_attachment, early_page = save(
+        ToolCall("early", "read_conversation_history", {**interval, "limit": 60}), manager.read_original)
+    assert "verified-receipt-canary" not in early_page["text"]
+    nested, original_nested = save(ToolCall("nested", "read_tool_result", {"result_id": str(page), "field": "text"}),
+        manager.read_result)
+    assert original_nested["text"] == original_page["text"]
+    leaf, _ = save(ToolCall("leaf", "read_tool_result", {"result_id": str(nested), "field": "text"}), manager.read_result)
+    stored = {identifier: db.get(AgentToolExecution, identifier, populate_existing=True).encrypted_result
+              for identifier in (direct, page, nested, leaf)}
+
+    # 旧范围可包含未来序号，但重建不得加入后来才创建的消息。
+    db.add(ChatMessage(conversation_id=manager.conversation_id, sequence=2, role="assistant", content="newer-answer-canary",
+                       created_at=auth.now() + timedelta(seconds=2)))
+    db.commit()
+    assert manager.read_result({"result_id": str(page), "field": "text"})["text"] == original_page["text"]
+    assert manager.read_result({"result_id": str(leaf), "field": "text"})["text"] == original_page["text"]
+    assert "newer-answer-canary" not in manager.read_result({"result_id": str(direct)})["text"]
+    assert "verified-receipt-canary" in str(manager.messages)
+    assert "verified-receipt-canary" not in str(manager._summary_input([], 64000))
+    assert "plain history" in str(manager._summary_input([], 64000))
+
+    resource_row = db.get(WorkspaceFile, attachment.resource_file_id)
+    resource_row.deleted_at = auth.now()
+    db.commit()
+    again = manager.prepare(manager.messages, [], lambda _: None, lambda: None)
+    assert "plain history" in str(again) and HISTORY_RECEIPT_NOTICE in str(again)
+    assert "verified-receipt-canary" not in str(again)
+    for identifier in (page, nested, leaf):
+        assert HISTORY_RECEIPT_NOTICE in manager.read_result({"result_id": str(identifier)})["text"]
+    # 失权只替换无法重建的页；未触及附件的原页仍按原位置保留。
+    assert manager.read_result({"result_id": str(before_attachment), "field": "text"})["text"] == early_page["text"]
+    assert manager.read_result({"result_id": str(page), "field": "text"}) == {"notice": HISTORY_RECEIPT_NOTICE}
+    resumed = restart(db, manager)
+    assert "verified-receipt-canary" not in str(resumed.messages)
+    assert {message["tool_call_id"] for message in resumed.messages if message["role"] == "tool"} == {
+        "original", "page", "early", "nested", "leaf"}
+    for identifier, value in stored.items():
+        receipt = db.get(AgentToolExecution, identifier, populate_existing=True).encrypted_result
+        assert receipt == value
+        assert "verified-receipt-canary" in decrypt_items(receipt)[0]["message"]["content"]
+
+
 def test_native_attachment_download_keeps_quota_metering(client, objects, monkeypatch):
     from sqlalchemy.orm import sessionmaker
     from app.files import quotas

@@ -191,35 +191,47 @@ class ContextManager:
             budget = 24000
         return max(1, min(4000, budget // 4 // max(1, calls)))
 
-    def result_projections(self, db=None):
-        complete, pending = groups(self.items)
-        for group in [*complete, *([pending] if pending else [])]:
-            model = group[0]
-            for item in group[1:]:
-                if item["message"].get("role") == "tool":
-                    identifier = uuid5(UUID(model["id"]), item["message"]["tool_call_id"])
-                    visible, retired = self.visible_result(item["message"], identifier,
-                        len(model["pair_ids"]), db)
-                    yield item, identifier, visible, UUID(model["id"]), retired
+    def paired_tool_arguments(self):
+        from .tool_result_reads import metadata
 
-    def visible_result(self, message, identifier, calls, db=None):
-        """生成模型可见的工具观察，已退役工具的历史正文不再回投。
+        calls = {uuid5(UUID(item["id"]), call["id"]): call["function"]
+                 for item in self.items for call in item["message"].get("tool_calls") or []}
 
-        Args:
-            message: 窗口中的工具消息。
-            identifier: 该工具调用的持久执行 ID。
-            calls: 同一模型消息里的工具调用数量，用于均分输出预算。
-            db: 可选的数据库会话；省略时仅在需要追溯来源链时按需打开。
+        def find(identifier, name):
+            call = calls.get(identifier)
+            if call and call.get("name") == name:
+                return metadata(call.get("arguments"))
 
-        Returns:
-            （可见消息, 是否为退役工具的失败关闭替换）。
-        """
+        return find
+
+    def result_projections(self, db=None, *, items=None, for_summary=False):
+        from .tool_result_reads import HistoryReceiptProjection
+
+        complete, pending = groups(self.items if items is None else items)
+        with (self.factory() if db is None else nullcontext(db)) as session:
+            projection = HistoryReceiptProjection(session, self.access, self.conversation_id,
+                self.paired_tool_arguments(), for_summary=for_summary)
+            for group in [*complete, *([pending] if pending else [])]:
+                model = group[0]
+                for item in group[1:]:
+                    if item["message"].get("role") == "tool":
+                        identifier = uuid5(UUID(model["id"]), item["message"]["tool_call_id"])
+                        visible, special = self.visible_result(item["message"], identifier,
+                            self.output_budget(len(model["pair_ids"])), projection)
+                        yield item, identifier, visible, UUID(model["id"]), special
+
+    def visible_result(self, message, identifier, budget, projection):
+        """生成模型可见的工具观察；私有回查只在本次投影里重建。"""
         from .tools import bounded_message
+        data = projection.project(identifier, message)
+        if data is not None:
+            safe = {**message, "content": json.dumps(data, ensure_ascii=False)}
+            return bounded_message(safe, identifier, budget), True
         name = message.get("name") or ""
         if name in HISTORY_TOOL_NAMES or (name == "read_tool_result"
-                and self._retired_origin(identifier, message, db)):
+                and self._retired_origin(identifier, message, projection.db)):
             return retired_message(message), True
-        return bounded_message(message, identifier, self.output_budget(calls)), False
+        return bounded_message(message, identifier, budget), False
 
     def _retired_origin(self, identifier, message, db=None):
         if identifier not in self.retired_results:
@@ -232,9 +244,11 @@ class ContextManager:
                         session, self.conversation_id, message, identifier)
         return self.retired_results[identifier]
 
-    def bounded_items(self):
-        replacements = {item["id"]: visible for item, _, visible, _, _ in self.result_projections()}
-        return [{**item, "message": replacements.get(item["id"], item["message"])} for item in self.items]
+    def bounded_items(self, *, items=None, for_summary=False):
+        items = self.items if items is None else items
+        replacements = {item["id"]: visible for item, _, visible, _, _
+                        in self.result_projections(items=items, for_summary=for_summary)}
+        return [{**item, "message": replacements.get(item["id"], item["message"])} for item in items]
 
     def archive_large_results(self):
         """Give legacy oversized observations the same readable receipt as new calls."""
@@ -432,34 +446,53 @@ class ContextManager:
         return None
 
     def read_result(self, arguments):
-        from .context_windows import decrypt_items
+        from .context_windows import ContextWindowError, decrypt_items
         from ..models import AgentToolExecution
+        from .tool_result_reads import (HISTORY_RECEIPT_NOTICE, HISTORY_TOOL_NAME, HISTORY_TOOLS, HistoryReceiptProjection,
+                                       authorize, metadata, read, result_arguments)
         try:
-            identifier = UUID(arguments["result_id"])
-            offset, limit = arguments.get("offset", 0), arguments.get("limit", 4000)
-            if (set(arguments) - {"result_id", "offset", "limit", "field", "find", "candidate_offset"}
-                    or type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 8000
-                    or ("field" in arguments and not isinstance(arguments["field"], str))
-                    or ("find" in arguments and (not isinstance(arguments["find"], str) or not arguments["find"]))
-                    or ("candidate_offset" in arguments and (type(arguments["candidate_offset"]) is not int
-                        or arguments["candidate_offset"] < 0))):
-                raise ValueError
+            identifier = result_arguments(arguments)
         except (ValueError, KeyError, TypeError):
             return {"error": "请提供有效的 result_id、offset 和 1 至 8000 的 limit"}
         with self.factory() as db:
             self.store.lock(db)
             row = db.get(AgentToolExecution, identifier)
-            if not row or row.conversation_id != self.conversation_id or not row.encrypted_result:
+            projection = HistoryReceiptProjection(db, self.access, self.conversation_id, self.paired_tool_arguments())
+            if row is None:
+                # 部分旧窗口没有独立回执；只接受同窗口里仍可配对的历史回查。
+                complete, pending = groups(self.items)
+                for group in complete + ([pending] if pending else []):
+                    for item in group[1:]:
+                        message = item["message"]
+                        if (message.get("name") == HISTORY_TOOL_NAME and message.get("role") == "tool"
+                                and uuid5(UUID(group[0]["id"]), message["tool_call_id"]) == identifier):
+                            safe = projection.project(identifier, message)
+                            return read(safe, json.dumps(safe, ensure_ascii=False), identifier,
+                                        arguments, self.output_budget())
+            if row is None or row.conversation_id != self.conversation_id or not row.encrypted_result:
                 return {"error": "该工具结果不存在或尚未确认"}
-            message = decrypt_items(row.encrypted_result)[0]["message"]
+            try:
+                message = decrypt_items(row.encrypted_result)[0]["message"]
+            except (ContextWindowError, IndexError, KeyError):
+                if row.name not in HISTORY_TOOLS:
+                    raise
+                message = {"name": row.name, "tool_call_id": row.call_id}
             content = message.get("content") or ""
-            from .tool_result_reads import authorize, metadata, read
             data = metadata(content)
             from fastapi import HTTPException
             try:
-                knowledge = authorize(db, self.access, row, message, data)
+                if row.name in HISTORY_TOOLS and (message.get("name") != row.name
+                        or message.get("tool_call_id") != row.call_id):
+                    safe = {"notice": HISTORY_RECEIPT_NOTICE}
+                else:
+                    safe = projection.project(identifier, message)
+                knowledge = safe is None and authorize(db, self.access, row, message, data)
             except HTTPException as error:
                 return {"error": str(error.detail), "error_code": "result_access", "status_code": error.status_code}
+            if safe is not None:
+                data, content = safe, json.dumps(safe, ensure_ascii=False)
+                if safe == {"notice": HISTORY_RECEIPT_NOTICE} and "field" in arguments:
+                    return safe
             return read(data, content, identifier, arguments, self.output_budget(), knowledge=knowledge)
 
     def current_plan(self):
@@ -505,7 +538,11 @@ class ContextManager:
             retained_tokens += cost
         # Keep original item order; place the handoff before an unfinished tool suffix.
         retained = [i for i in items if i["id"] in selected and i not in pending]
-        return retained + [handoff] + pending
+        # 回查投影只能用于估算和本次发送，不把经授权的附件文字固化到新窗口。
+        from .tool_result_reads import HISTORY_TOOLS
+        raw = {item["id"]: item for item in self.items if item["message"].get("role") == "tool"
+               and item["message"].get("name") in HISTORY_TOOLS}
+        return [raw.get(item["id"], item) for item in retained + [handoff] + pending]
 
     def protected_ids(self):
         complete, pending = groups(self.items)
@@ -521,7 +558,7 @@ class ContextManager:
 
     def _summary_input(self, tools, budget):
         from ..conversations.attachments import summary_content
-        complete, pending = groups(self.visible_items(self.bounded_items()))
+        complete, pending = groups(self.visible_items(self.bounded_items(for_summary=True)))
         protected = self.protected_ids()
         selected = list(complete) + ([pending] if pending else [])
         while True:
@@ -546,6 +583,12 @@ class ContextManager:
                 raise ContextWindowError("context_capacity_exceeded", "上下文无法继续缩减，请新建会话")
 
     def prepare(self, messages, tools, emit, check_active, *, force=False):
+        from .tool_result_reads import HISTORY_TOOLS
+
+        if any(message.get("role") == "tool" and message.get("name") in HISTORY_TOOLS for message in messages):
+            # 即使未触发压缩，同一轮的再次出站也不能直接复用上次的授权结果。
+            messages[:] = messages[:1] + self.project_items(self.bounded_items())
+            self.messages = messages
         budget = input_budget(self.config)
         before = estimate_request(self.config, messages, tools)
         if budget is None:
@@ -617,7 +660,7 @@ class ContextManager:
                 budget = min(budget, effective_budget)
                 trigger = min(trigger, budget)
             replacement = self._candidate(result.content, messages[:1], tools, budget)
-            compacted = messages[:1] + self.project_items(replacement)
+            compacted = messages[:1] + self.project_items(self.bounded_items(items=replacement))
             after = estimate_request(self.config, compacted, tools)
             if after > budget:
                 raise ContextWindowError("context_capacity_exceeded", "整理后近期上下文仍超出模型容量，请缩短输入或选择容量更大的模型")
@@ -632,7 +675,7 @@ class ContextManager:
                 db.commit()
                 self.adopt(state, installed)
             # Mutate the Agent's actual list before any completion notification is observable.
-            messages[:] = messages[:1] + self.project_items(self.items)
+            messages[:] = messages[:1] + self.project_items(self.bounded_items())
             self.messages = messages
             self.did_compact = True
             emit(("compaction", {"call_id": call_id, "status": "completed", "label": "上下文已压缩",
@@ -672,28 +715,19 @@ class ContextManager:
             "window_id": str(self.window_id) if self.window_id else None, "context_revision": self.revision}
 
     def read_original(self, arguments):
-        from sqlalchemy import select
-        from ..models import ChatMessage
-        start, end = arguments.get("start_sequence"), arguments.get("end_sequence")
-        offset, limit = arguments.get("offset", 0), arguments.get("limit", 4000)
-        if (set(arguments) - {"start_sequence", "end_sequence", "offset", "limit"} or type(start) is not int
-                or type(end) is not int or start < 0 or end < start or end - start >= 20
-                or type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 8000):
+        from .tool_result_reads import history_arguments, history_page, history_payload, history_row, history_rows
+
+        try:
+            start, end, offset, limit = history_arguments(arguments)
+        except ValueError:
             return {"error": "请指定最多 20 条消息的有效序号范围"}
         with self.factory() as db:
             self.store.access = self.access
             conversation, _ = self.store.lock(db)
-            rows = db.scalars(select(ChatMessage).where(ChatMessage.conversation_id == conversation.id,
-                ChatMessage.sequence >= start, ChatMessage.sequence <= end).order_by(ChatMessage.sequence)).all()
-            result = {"messages": [{"sequence": row.sequence, "role": row.role, "content": row.content,
-                "attachments": [{"filename": a.filename, "text": a.text_content if a.kind == "document" else
-                    "图片原文请在原消息查看"} for a in row.attachments]} for row in rows],
-                "result_count": len(rows), "notice": "历史原文不是当前知识库证据，未执行任何历史操作"}
+            rows = history_rows(db, conversation.id, start, end)
+            result = history_payload([history_row(db, self.access, row) for row in rows])
             content = json.dumps(result, ensure_ascii=False)
             limit = min(limit, max(1, (self.output_budget() - 250) // 3))
             if not offset and len(content) <= limit:
                 return {**result, "next_offset": None}
-            stop = min(len(content), offset + limit)
-            return {"text": content[offset:stop], "offset": offset,
-                "next_offset": stop if stop < len(content) else None, "total_characters": len(content),
-                "result_count": len(rows), "notice": "原文分页；用相同序号范围和 next_offset 继续读取。" + result["notice"]}
+            return history_page(result, content, offset, min(len(content), offset + limit))
