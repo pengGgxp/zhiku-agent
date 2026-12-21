@@ -56,8 +56,9 @@ def decrypt_items(value):
             elif isinstance(value, dict):
                 if value.get("type") == "model_image":
                     raw = value.get("data")
-                    if not isinstance(raw, bytes) or hashlib.sha256(raw).hexdigest() != value.get("sha256"):
+                    if raw is not None and (not isinstance(raw, bytes) or hashlib.sha256(raw).hexdigest() != value.get("sha256")):
                         raise ValueError("image snapshot unavailable")
+                    value.pop("data", None)
                 for child in value.values():
                     validate(child)
         validate(items)
@@ -76,7 +77,8 @@ def make_item(identifier, message, source, request_id=None, message_id=None, seq
     parts = message.get("content", []) if isinstance(message.get("content"), list) else []
     for part in [*parts, *([message["_image_input"]] if message.get("_image_input") else [])]:
         if part.get("type") == "model_image":
-            # Immutable encrypted snapshot: its ID/hash remains stable across restart.
+            # 持久化资源引用和摘要，不保存图片正文。
+            part.pop("data", None)
             part["snapshot_id"] = str(uuid5(UUID(str(identifier)), part.get("sha256", "")))
     return {"id": str(identifier), "source": source,
         "request_id": str(request_id) if request_id else None,

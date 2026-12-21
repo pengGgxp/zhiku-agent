@@ -1,6 +1,9 @@
 """Explicit model prices and one-time defaults; no implicit cache discounts."""
+from decimal import Decimal
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -10,23 +13,62 @@ from app.models import (ContextOperation, Conversation, LLMProviderConfig, Model
                      ModelConnection, ModelUsageRequest, SiteModelProvider, UsagePolicy, User)
 from app.identity.site_auth import site_admin
 from app.operations.site_audit import record
-from app.billing.amounts import CreditRate
+from app.billing.amounts import CreditRate, parse_decimal
+from app.billing.catalog_prices import CHAT, sale_basis
 
 router = APIRouter(prefix="/site/admin/pricing-template", tags=["site-admin"])
 DOCUMENT_CAPABILITIES = ("ocr_pages", "embedding_tokens")
 TEMPLATE_CAPABILITIES = (*CAPABILITIES, *DOCUMENT_CAPABILITIES)
 
 
-class ModelPrice(BaseModel):
+MAX_CONTEXT_TIERS = 32
+MAX_CONTEXT_THRESHOLD = 2_147_483_647
+
+
+class ContextPriceTier(BaseModel):
+    """超过输入上下文阈值时，按同一单位量计费。"""
+
     model_config = ConfigDict(extra="forbid", strict=True)
-    capability: str = Field(pattern=r"^llm_(input|cached_input|output)_tokens$")
+    above_tokens: int = Field(ge=0, le=MAX_CONTEXT_THRESHOLD)
+    credits_per_unit: Annotated[Decimal, BeforeValidator(parse_decimal),
+                                Field(ge=0, le=MAX_CONTEXT_THRESHOLD, decimal_places=4, allow_inf_nan=False)]
+
+
+def ordered_context_tiers(tiers):
+    if len({tier.above_tokens for tier in tiers}) != len(tiers):
+        raise ValueError("上下文档位阈值不能重复")
+    return sorted(tiers, key=lambda tier: tier.above_tokens)
+
+
+def preserve_context_tiers(previous, proposed):
+    """兼容只发送基础报价的客户端，不能隐式删除档位或改其单位。"""
+    if not (tiers := (previous or {}).get("context_tiers")):
+        return proposed
+    if proposed is None:
+        return previous
+    if "context_tiers" in proposed:
+        return proposed
+    if (proposed["unit"], proposed["unit_size"]) != (previous["unit"], previous["unit_size"]):
+        raise HTTPException(422, "修改计价单位时请同时提交上下文档位及对应单价")
+    return {**proposed, "context_tiers": tiers}
+
+
+class FlatModelPrice(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    capability: str = Field(pattern=r"^llm_(input|cached_input|cache_creation_(?:(?:5m|1h)_)?input|output)_tokens$")
     unit: str = Field(pattern=r"^tokens$")
     unit_size: int = Field(ge=1, le=2_147_483_647)
     credits_per_unit: CreditRate
     enabled: bool = True
 
 
-class TemplatePrice(ModelPrice):
+class ModelPrice(FlatModelPrice):
+    context_tiers: list[ContextPriceTier] = Field(default_factory=list, max_length=MAX_CONTEXT_TIERS)
+
+    _sort_tiers = field_validator("context_tiers")(ordered_context_tiers)
+
+
+class TemplatePrice(FlatModelPrice):
     capability: str = Field(pattern=r"^(llm_(input|cached_input|output)_tokens|ocr_pages|embedding_tokens)$")
     unit: str = Field(pattern=r"^(tokens|pages)$")
 
@@ -60,11 +102,9 @@ def prices_read(rows, *, all_model=True):
 
 
 def complete(template):
-    from app.billing.catalog_prices import price_for
-
     try:
-        return all(ModelPrice.model_validate({**(price_for(template, key) or {}), "capability": key}).enabled
-                   for key in CAPABILITIES)
+        return all(ModelPrice.model_validate({**(sale_basis(template, None, key)[0] or {}), "capability": key}).enabled
+                   for key in CHAT)
     except (ValueError, KeyError, TypeError):
         return False
 
@@ -136,9 +176,9 @@ def switch_billing(db, operation):
                 SiteModelProvider.enabled.is_(True), ModelConnection.enabled.is_(True)))
             for provider in providers:
                 if not complete(provider.catalog_model.prices):
-                    raise ValueError(f"Configure all three model prices for {provider.name} ({provider.id}).")
+                    raise ValueError(f"请为 {provider.name} ({provider.id}) 配置有效的对话价格。")
         else:
-            if not complete({k: v for k, v in row.template.items() if k in CAPABILITIES}):
+            if not all(key in row.template for key in CAPABILITIES) or not complete(row.template):
                 raise ValueError("Configure the complete model pricing template first.")
             for user in db.scalars(select(User).where(User.is_suspended.is_(False))):
                 active = db.scalar(select(LLMProviderConfig).where(LLMProviderConfig.account_id == user.id,

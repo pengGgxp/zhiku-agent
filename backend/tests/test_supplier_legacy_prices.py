@@ -6,6 +6,8 @@ from sqlalchemy import select
 from app.infra.config import Settings
 from app.model_catalog import shared_providers as shared
 from app.models import CatalogModel, LLMProviderConfig, SiteModelProvider
+from test_auth import accounts as user_accounts
+from test_auth import register
 from test_shared_providers import setup_site
 from test_supplier_sync import _connection, accounts
 
@@ -40,7 +42,7 @@ def test_legacy_sale_requires_confirmation_before_relink_or_delete(accounts, mon
         return client.request("DELETE", path, json={"version": payload["version"]})
 
     result = relink()
-    assert result.status_code == 409 and "预览并确认统一售价" in result.json()["detail"]
+    assert result.status_code == 409 and "不可更换" in result.json()["detail"]
     result = delete()
     assert result.status_code == 409 and "预览并确认移除影响" in result.json()["detail"]
     removal = client.post(f"{path}/removal-preview", json={"version": payload["version"]})
@@ -66,20 +68,21 @@ def test_legacy_sale_requires_confirmation_before_relink_or_delete(accounts, mon
     assert confirmed.status_code == 200, confirmed.text
     assert mapping.legacy_prices == {}
     changed = relink()
-    assert changed.status_code == 200, changed.text
-    assert changed.json()["model_id"] == str(target_id) and changed.json()["effective_capabilities"] == ["chat"]
-    payload["version"] = changed.json()["version"]
+    assert changed.status_code == 409, changed.text
+    assert client.get(path).json()["model_id"] == str(original_id)
     stale = client.request("DELETE", path, json={"version": payload["version"],
                            "preview_token": removal.json()["preview_token"]})
     assert stale.status_code == 409
     assert delete().status_code == 204
     assert client.get(path).status_code == 404
     archived = db.get(SiteModelProvider, mapping_id, execution_options={"include_deleted": True})
-    assert archived.deleted_at is not None and archived.model_id == target_id and archived.legacy_prices == {}
+    assert archived.deleted_at is not None and archived.model_id == original_id and archived.legacy_prices == {}
 
 
-def test_mapping_availability_uses_per_key_legacy_and_catalog_prices(accounts, monkeypatch):
-    client, db, _ = setup_site(accounts, monkeypatch)
+def test_mapping_availability_uses_per_key_legacy_and_catalog_prices(user_accounts, monkeypatch):
+    client, db, _ = setup_site(user_accounts, monkeypatch)
+    (_, ordinary, _), _ = user_accounts
+    register(ordinary, "legacy-prices-user@example.com")
     connection = _connection(client)
     image = _price(None, "spec", 1, specs=[{"key": "1:1:native", "unit_size": 1, "credits_per_unit": "0"}])
     catalog = CatalogModel(name="Mixed", capabilities=["chat", "image_generation"], prices={
@@ -112,6 +115,13 @@ def test_mapping_availability_uses_per_key_legacy_and_catalog_prices(accounts, m
     mapping.legacy_prices = {"image_generation": image}
     db.commit()
     assert client.get(url).json()["available"]
+    public = ordinary.get("/models")
+    assert public.status_code == 200, public.text
+    model, = public.json()["models"]
+    assert model["id"] == str(catalog.id) and model["capabilities"] == ["image_generation"]
+    assert not {"supports_images", "input_modalities", "input_modality_options"} & model.keys()
+    choices = ordinary.get("/models/available")
+    assert choices.status_code == 200 and choices.json()["providers"] == []
 
     disabled = client.put(url, json={"name": mapping.name, "model": mapping.model,
         "connection_id": connection["id"], "connection_version": connection["version"],
@@ -119,20 +129,29 @@ def test_mapping_availability_uses_per_key_legacy_and_catalog_prices(accounts, m
     assert disabled.status_code == 200, disabled.text
     assert disabled.json()["effective_capabilities"] == ["image_generation"]
     assert disabled.json()["image_config"]["generate"] and disabled.json()["supports_images"]
+    assert disabled.json()["legacy_supports_images"] is True
+    assert disabled.json()["supports_chat"] is False
+    assert "input_modalities" not in disabled.json()["effective_technical_parameters"]
     assert mapping.legacy_prices == {"image_generation": image}
 
 
 def test_legacy_creation_paths_initialise_chat_capability(accounts, monkeypatch):
     client, db, session = setup_site(accounts, monkeypatch)
     connection = _connection(client)
-    created = client.post("/site/admin/llm-providers", json={"name": "Legacy API Model", "model": "legacy-chat",
-        "connection_id": connection["id"], "connection_version": connection["version"]})
+    body = {"name": "Legacy API Model", "model": "legacy-chat",
+        "connection_id": connection["id"], "connection_version": connection["version"]}
+    assert client.post("/site/admin/llm-providers", json=body).status_code == 422
+    catalog = CatalogModel(name="Explicit standard", capabilities=["chat"], prices={})
+    db.add(catalog)
+    db.commit()
+    created = client.post("/site/admin/llm-providers", json={**body, "model_id": str(catalog.id)})
     assert created.status_code == 201, created.text
     assert db.get(CatalogModel, UUID(created.json()["model_id"])).capabilities == ["chat"]
     workspace = UUID(session["user"]["id"])
     db.add(LLMProviderConfig(account_id=workspace, key="legacy", name="Legacy workspace model", model="old-chat",
         base_url="https://old.example/v1", encrypted_api_key="enc:key", enabled=True, active=True))
     db.commit()
-    assert shared.migrate_connections(db, Settings()) == 1
+    with pytest.raises(ValueError, match="停止自动迁移"):
+        shared.migrate_connections(db, Settings())
     binding = db.scalar(select(LLMProviderConfig).where(LLMProviderConfig.key == "legacy"))
-    assert db.get(SiteModelProvider, binding.site_provider_id).catalog_model.capabilities == ["chat"]
+    assert binding.site_provider_id is None

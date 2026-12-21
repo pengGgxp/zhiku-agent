@@ -45,7 +45,7 @@ def test_preview_confirms_all_impacts_atomically(site, prefix):
     preview = _preview(client, path, version)
     assert preview["version"] == version and preview["blockers"] == [] and preview["affected_accounts"] == 1
     assert {item["code"]: item["count"] for item in preview["impacts"]} == dict.fromkeys((
-        "site_default", "image_generate_default", "workspace_binding", "account_allowlist", "account_default",
+        "site_default", "image_generate_default", "workspace_binding", "account_default",
         "legacy_prices"), 1)
     assert _remove(client, path, version).status_code == 409
     assert _remove(client, path, version, "0" * 64).status_code == 409
@@ -55,7 +55,7 @@ def test_preview_confirms_all_impacts_atomically(site, prefix):
     assert settings.default_provider_id is None and settings.version == site_version + 1
     assert image.generate_model_id is None and image.generate_legacy_mapping_id is None
     assert image.edit_model_id == row.model_id and image.version == 3
-    assert policy.available_models == [] and policy.default_model is None and policy.version == 4
+    assert policy.available_models == [str(mapping_id)] and policy.default_model is None and policy.version == 4
     assert policy.billing_multiplier_percent == 75
     assert binding.site_provider_id == mapping_id and not binding.active and not binding.enabled
     assert row.deleted_at is not None and row.legacy_prices == {"llm_input_tokens": {"credits_per_unit": "3"}}
@@ -74,13 +74,13 @@ def test_preview_is_bound_to_configuration_and_actor(site, monkeypatch, change):
     other = User(email=f"other-{uuid4()}@example.com", name="管理员")
     db.add(other)
     db.flush()
-    policy = UserModelPolicy(user_id=user.id, available_models=[str(mapping_id)])
+    policy = UserModelPolicy(user_id=user.id, default_model=str(mapping_id))
     db.add(policy)
     db.commit()
     original = _preview(client, path, version)
     if change == "identity":
-        policy.available_models = []
-        db.add(UserModelPolicy(user_id=other.id, available_models=[str(mapping_id)]))
+        policy.default_model = None
+        db.add(UserModelPolicy(user_id=other.id, default_model=str(mapping_id)))
     elif change == "version":
         policy.version += 1
     elif change == "new_effect":
@@ -162,7 +162,7 @@ def test_confirmed_removal_rolls_back_configuration_on_failure(site, monkeypatch
     settings.default_provider_id = identifier
     binding = db.get(LLMProviderConfig, UUID(config.provider_id))
     binding.active = True
-    policy = UserModelPolicy(user_id=account, available_models=[str(identifier)])
+    policy = UserModelPolicy(user_id=account, default_model=str(identifier))
     db.add(policy)
     db.commit()
     token = _preview(client, path, version)["preview_token"]
@@ -180,5 +180,5 @@ def test_confirmed_removal_rolls_back_configuration_on_failure(site, monkeypatch
     db.expire_all()
     assert db.get(SiteModelProvider, identifier).deleted_at is None
     assert settings.default_provider_id == identifier and binding.enabled and binding.active
-    assert policy.available_models == [str(identifier)]
+    assert policy.default_model == str(identifier)
     assert db.scalar(select(SiteAuditEvent.id).where(SiteAuditEvent.action == "models.deleted")) is None

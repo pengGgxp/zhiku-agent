@@ -187,16 +187,6 @@
   line-height: 1.7;
 }
 
-/* —— 列表页的公开导入区 —— */
-.unified-import {
-  margin-top: var(--form-section-gap);
-  max-width: none;
-}
-
-.unified-import > :not(.unified-section-heading) {
-  margin-top: var(--form-gap);
-}
-
 @media (max-width: 860px) {
   /* 供应线路表窄屏重排为两列，能力状态行跨满，避免页面横向溢出。 */
   .unified-lines .unified-catalog-row {

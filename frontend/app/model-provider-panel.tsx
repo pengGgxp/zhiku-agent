@@ -41,7 +41,6 @@ export function ModelProviderDetail({ id }: { id: string }) {
   function accept(value: ModelProvider) {
     const next = { ...draftModel(value.model, value.model_id), name: value.name, enabled: value.enabled,
       thinking: value.thinking ?? draftModel().thinking, context_capacity: value.context_capacity ?? null,
-      supports_images: value.supports_images ?? false,
       supports_chat: value.supports_chat ?? true, chat_protocol: value.chat_protocol ?? value.api_protocol,
       image_config: draftImageConfig(value.image_config),
       max_output_tokens: value.max_output_tokens ?? null };

@@ -6,6 +6,7 @@
 
 import type { ModelConnection, ModelMapping } from "../../lib/unified-models/types";
 import type { ImageConfig, ThinkingConfig } from "../../app/model-types";
+import type { ThinkingSource } from "./supplier-thinking";
 
 /** 连接协议的中文名，按能力分组；与后端 ConnectionProtocol 一一对应。 */
 export const protocolGroups = ["对话", "图片", "向量", "重排", "其他"] as const;
@@ -66,7 +67,7 @@ export function mappingAvailabilityLabel(reason: string | null | undefined) {
 export function candidateActionLabel(action: string) {
   return {
     existing: "已绑定",
-    add: "精确匹配",
+    match: "精确匹配",
     ambiguous: "需要人工确认",
     unmatched: "未匹配",
   }[action] ?? action;
@@ -77,7 +78,7 @@ export function matchSourceLabel(match: string) {
   return {
     confirmed_alias: "当前连接已确认的别名",
     cross_connection_alias: "其他连接的同名别名（只是线索）",
-    exact_name: "标准模型名称精确匹配",
+    exact_name: "标准模型标识精确匹配",
   }[match] ?? match;
 }
 
@@ -85,23 +86,22 @@ export function matchSourceLabel(match: string) {
 export function conflictLabel(reason: string) {
   return {
     upstream_unavailable: "上游已无此模型，只能停用或忽略",
-    mapping_identity_conflict: "该上游别名已绑定其他标准模型，请先取消绑定",
+    mapping_identity_conflict: "该上游模型 ID 已绑定其他标准模型，不可更换",
     standard_model_required: "请明确选择一个标准模型后再提交",
-    new_standard_model_requires_name_and_capabilities: "新建标准模型需要填写名称和至少一项能力",
   }[reason] ?? "该行未能应用，请重新预览后重试";
 }
 
 /**
  * 映射的读取结果补充字段。
  *
- * 前端 DTO 刻意只保留界面用到的字段，但映射写接口会整体覆盖
- * 上下文容量与思考配置，因此编辑时必须读回这些值再原样提交。
+ * 已保存的线路覆盖与服务端解析结果分别读回；不可把解析结果作为写入覆盖。
  */
 export type SupplierMapping = ModelMapping & {
   api_protocol?: string;
   chat_protocol?: string;
   supports_chat?: boolean;
-  supports_images?: boolean;
+  /** 仅用于未声明输入模态的存量线路；不可作为覆盖写回。 */
+  legacy_supports_images?: boolean;
   context_capacity?: number | null;
   max_output_tokens?: number | null;
   embedding_revision?: string | null;
@@ -110,8 +110,12 @@ export type SupplierMapping = ModelMapping & {
   model_name?: string;
   /** 图片协议配置；映射写接口为整体覆盖，编辑时需原样回写。 */
   image_config?: ImageConfig;
-  /** 思考能力配置；同上，必须回写，否则会被重置为未配置。 */
+  /** 原始线路覆盖；未配置表示自动。 */
   thinking?: ThinkingConfig;
+  thinking_source?: ThinkingSource;
+  effective_thinking?: ThinkingConfig;
+  automatic_thinking?: ThinkingConfig;
+  automatic_thinking_source?: ThinkingSource;
 };
 
 /** 连接列表项：`model_count` 与 `available_model_count` 可能缺省。 */

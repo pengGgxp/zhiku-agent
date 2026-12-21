@@ -401,6 +401,7 @@ def settle_model_usage(
 def settle_shared_legacy_model(db, account_id, actor_user_id, request_id, usage_events, hold):
     from app.models import BillingSnapshot
     from app.billing.workspace import allocate, multiplier, finish_operation
+    from app.billing.chat_usage import priced_parts
     account = ensure_account(db, account_id)
     charge_key = f"usage:{request_id}:legacy-model:charge"
     existing = db.scalar(select(CreditLedgerEntry).where(CreditLedgerEntry.idempotency_key == charge_key))
@@ -408,16 +409,15 @@ def settle_shared_legacy_model(db, account_id, actor_user_id, request_id, usage_
         UsageEvent.account_id == account_id, UsageEvent.idempotency_key.startswith(f"usage:{request_id}:model:"))).all()
     if existing or events:
         return sum(row.credits for row in events)
-    parts = []
+    parts, seen = [], set()
     for index, usage in enumerate(usage_events):
         snapshot = db.get(BillingSnapshot, UUID(usage["billing_snapshot_id"]))
         if snapshot is None or snapshot.account_id != account_id or snapshot.request_id != request_id:
             raise ValueError("billing snapshot scope mismatch")
-        for capability, field in (("llm_input_tokens", "prompt_tokens"), ("llm_output_tokens", "completion_tokens")):
-            units = usage.get(field)
-            if type(units) is not int or units < 0:
-                continue
-            price = snapshot.context["prices"][capability]
+        if snapshot.id in seen:
+            continue
+        seen.add(snapshot.id)
+        for capability, units, price in priced_parts(usage, snapshot.context["prices"], cache_read=False):
             exact = exact_charge(units, price) * multiplier(snapshot.context)
             parts.append((index, capability, units, price, snapshot, exact))
     total, allocations = allocate([part[-1] for part in parts])
@@ -441,7 +441,8 @@ def settle_shared_legacy_model(db, account_id, actor_user_id, request_id, usage_
                 key: snapshot.context[key] for key in ("source_mode", "multiplier_percent", "multiplier_version")},
                 "formula_version": "model_decimal_v1"},
             idempotency_key=f"usage:{request_id}:model:{index}:{capability}",
-            metadata_json={"round": index, "source": usage.get("source"), "snapshot_id": str(snapshot.id),
+             metadata_json={"round": index, "source": usage.get("source"), "snapshot_id": str(snapshot.id),
+                 "cache_status": usage.get("cache_status"), "cache_creation_status": usage.get("cache_creation_status"),
                 "exact_numerator": str(exact.numerator), "exact_denominator": str(exact.denominator)}))
         snapshot.status = "complete"
     finish_operation(db, account_id, request_id)

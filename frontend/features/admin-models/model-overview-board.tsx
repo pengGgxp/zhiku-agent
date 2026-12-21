@@ -7,7 +7,7 @@
 // - 补价直达「价格与成本」；
 // - 线路修复直达「供应线路」，再按线路跳到供应商侧。
 //
-// 不在本区判定「用户能否调用」：站点就绪不等于特定账户授权，也不等于上游实时健康。
+// 站点就绪不等于上游实时健康。
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
@@ -59,7 +59,7 @@ export function ModelOverviewBoard({ id }: { id: string }) {
       <section className="unified-section">
         <div className="unified-section-heading">
           <h2>站点就绪状态</h2>
-          <p>站点级就绪，按实际线路、能力配置、凭据与售价判定；不等于特定账户授权或上游实时健康。</p>
+          <p>站点级就绪，按实际线路、能力配置、凭据与售价判定；不代表上游实时健康。</p>
         </div>
         <div className="unified-identity-block">
           <div className="unified-identity-row">

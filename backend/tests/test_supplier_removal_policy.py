@@ -22,7 +22,8 @@ from app.models import (BillingSnapshot, CatalogModel, ConversationExecution, Co
                         UserCreditAccount, UserModelPolicy, WorkspaceFile, WorkspaceFileVersion)
 from auth_helpers import StreamingTestProvider
 from test_auth import register
-from test_shared_providers import prices, provider, setup_site
+from test_model_connections import configure_model, connection, model as mapping_input
+from test_shared_providers import prices, setup_site, standard_model
 
 
 @pytest.fixture
@@ -64,6 +65,20 @@ def members():
             client.close()
 
 
+def provider(admin, db, name, rate=4, *, model_id=None):
+    supplier = connection(admin)
+    payload = {**mapping_input(supplier, "model-one", model_id=model_id or standard_model(db, name)), "name": name}
+    path = "/site/admin/model-mappings"
+    created = admin.post(path, json=payload)
+    assert created.status_code == 201, created.text
+    row = created.json()
+    if model_id is None:
+        configure_model(admin, row, rate)
+    enabled = admin.put(f"{path}/{row['id']}", json={**payload, "version": row["version"], "enabled": True})
+    assert enabled.status_code == 200, enabled.text
+    return enabled.json()
+
+
 def remove(admin, route, *, impact=None):
     path = f"/site/admin/model-mappings/{route.id}"
     version = {"version": route.version}
@@ -97,14 +112,13 @@ def money_state(db, user_id):
             db.scalar(select(func.count()).select_from(BillingSnapshot).where(BillingSnapshot.account_id == user_id)))
 
 
-def test_last_direct_allowlist_entry_stays_deny_all_with_existing_unpublished_binding(admin_and_members, members, monkeypatch):
+def test_legacy_lists_neither_hide_published_models_nor_open_unpublished_bindings(admin_and_members, members, monkeypatch):
     admin, db, _ = admin_and_members
-    removed = provider(admin, "退役旧映射", 3)
-    paid = provider(admin, "公开收费模型", 7)
-    private = provider(admin, "尚未发布的独立模型", 11)
-    alternative = provider(admin, "同标准模型的活跃线路", 3)
+    removed = provider(admin, db, "退役旧映射", 3)
+    paid = provider(admin, db, "公开收费模型", 7)
+    private = provider(admin, db, "尚未发布的独立模型", 11)
+    provider(admin, db, "同标准模型的活跃线路", model_id=removed["model_id"])
     old = db.get(SiteModelProvider, UUID(removed["id"]))
-    db.get(SiteModelProvider, UUID(alternative["id"])).catalog_model = old.catalog_model
     hidden = db.get(SiteModelProvider, UUID(private["id"]))
     hidden.published = False
     db.commit()
@@ -114,7 +128,7 @@ def test_last_direct_allowlist_entry_stays_deny_all_with_existing_unpublished_bi
     db.add_all([
         UserModelPolicy(user_id=uid, available_models=[removed["id"]], default_model=removed["id"],
                         billing_multiplier_percent=175, version=3),
-        UserModelPolicy(user_id=other, available_models=[removed["model_id"]], default_model=removed["model_id"],
+        UserModelPolicy(user_id=other, available_models=[], default_model=removed["model_id"],
                         billing_multiplier_percent=140, version=4),
         LLMProviderConfig(account_id=uid, site_provider_id=hidden.id, key="untouched-hidden-binding", name="旧内部关联",
                           model=hidden.model, base_url="", encrypted_api_key="", active=False),
@@ -122,31 +136,55 @@ def test_last_direct_allowlist_entry_stays_deny_all_with_existing_unpublished_bi
     db.commit()
     before = money_state(db, uid)
     assert restricted.get("/models").json()["default_model_id"] == removed["model_id"]
-    assert [item["id"] for item in restricted.get("/models").json()["models"]] == [removed["model_id"]]
+    published = {removed["model_id"], paid["model_id"]}
+    for member in members:
+        assert {item["id"] for item in member.get("/models").json()["models"]} == published
     dispatched = []
     monkeypatch.setattr(jobs, "dispatch", dispatched.append)
 
-    remove(admin, old, impact="account_allowlist")
+    preview = remove(admin, old, impact="account_default")
+    assert "account_allowlist" not in {item["code"] for item in preview["impacts"]}
     restricted_policy = db.get(UserModelPolicy, uid, populate_existing=True)
-    assert (restricted_policy.available_models, restricted_policy.default_model) == ([], None)
+    assert (restricted_policy.available_models, restricted_policy.default_model) == ([removed["id"]], None)
     assert (restricted_policy.billing_multiplier_percent, restricted_policy.version) == (175, 4)
     surviving = db.get(UserModelPolicy, other, populate_existing=True)
-    assert (surviving.available_models, surviving.default_model) == ([removed["model_id"]], removed["model_id"])
+    assert (surviving.available_models, surviving.default_model) == ([], removed["model_id"])
     assert (surviving.billing_multiplier_percent, surviving.version) == (140, 4)
     assert unaffected.get("/models").json()["default_model_id"] == removed["model_id"]
     directory = restricted.get("/models/available").json()
-    assert directory["models"] == [] and directory["default_provider_id"] is None
+    assert {item["id"] for item in directory["models"]} == published and directory["default_provider_id"] is None
     conversation = new_conversation(restricted)
-    for identifier in (paid["model_id"], private["model_id"], removed["model_id"]):
-        response = chat_submit(restricted, conversation, identifier)
-        assert response.status_code == 403, response.text
+    response = chat_submit(restricted, conversation, private["model_id"])
+    assert response.status_code == 503, response.text
     assert not dispatched and money_state(db, uid) == before
+    accepted = chat_submit(restricted, conversation, paid["model_id"])
+    assert accepted.status_code == 200, accepted.text
+    assert len(dispatched) == 1
+
+
+def test_queued_chat_never_sends_when_its_only_line_is_unpublished(admin_and_members, monkeypatch):
+    admin, db, uid = admin_and_members
+    chat = provider(admin, db, "队列中的公开模型", 3)
+    conversation = new_conversation(admin)
+    before = money_state(db, uid)[0]
+    submitted = chat_submit(admin, conversation, chat["model_id"])
+    assert submitted.status_code == 200, submitted.text
+    request = UUID(submitted.json()["request_id"])
+    db.get(SiteModelProvider, UUID(chat["id"])).published = False
+    db.commit()
+    monkeypatch.setattr(model_client.httpx, "post", lambda *_a, **_kw: pytest.fail("已取消发布的对话线路不得发送"))
+    monkeypatch.setattr(model_client.httpx, "AsyncClient", lambda *_a, **_kw: pytest.fail("已取消发布的对话线路不得发送"))
+    jobs.run(request, factory=sessionmaker(bind=db.get_bind(), expire_on_commit=False))
+    db.expire_all()
+    assert db.get(ConversationExecution, request).status == "failed"
+    assert not db.scalar(select(UsageEvent.id).where(UsageEvent.request_id == request))
+    assert money_state(db, uid)[0] == before
 
 
 def test_chat_default_and_queued_title_never_switch_and_old_binding_remains_historical(admin_and_members, monkeypatch):
     admin, db, uid = admin_and_members
-    retired = provider(admin, "低价旧默认", 2)
-    paid = provider(admin, "昂贵备用标准模型", 13)
+    retired = provider(admin, db, "低价旧默认", 2)
+    paid = provider(admin, db, "昂贵备用标准模型", 13)
     old = db.get(SiteModelProvider, UUID(retired["id"]))
     db.get(ModelBillingSettings, 1).default_provider_id = old.id
     db.commit()
@@ -180,7 +218,8 @@ def test_chat_default_and_queued_title_never_switch_and_old_binding_remains_hist
     binding.active = True
     old.published = False
     db.commit()
-    assert admin.get("/models/available").json()["default_model_id"] == retired["model_id"]
+    assert db.get(ModelBillingSettings, 1).default_provider_id == old.id
+    assert admin.get("/models/available").json()["default_model_id"] is None
     title = db.get(ConversationTitleTask, UUID(conversation), populate_existing=True)
     assert title is not None and title.status == "queued"
     before = money_state(db, uid)
@@ -280,11 +319,10 @@ def test_image_default_removal_rejects_without_falling_back_even_with_same_model
 
 def test_removal_leaves_another_pending_legacy_price_and_releases_only_archived_price_guard(admin_and_members):
     admin, db, uid = admin_and_members
-    retired = provider(admin, "保留历史价的旧路线", 2)
-    survivor = provider(admin, "当前路线", 5)
+    retired = provider(admin, db, "保留历史价的旧路线", 2)
+    survivor = provider(admin, db, "当前路线", model_id=retired["model_id"])
     old = db.get(SiteModelProvider, UUID(retired["id"]))
     live = db.get(SiteModelProvider, UUID(survivor["id"]))
-    live.catalog_model = old.catalog_model
     old_price = {p["capability"]: p for p in prices(3)}
     live_price = {p["capability"]: p for p in prices(7)}
     old.legacy_prices, live.legacy_prices = old_price, live_price

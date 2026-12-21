@@ -3,6 +3,7 @@ from dataclasses import replace
 from uuid import UUID, uuid4
 
 import pytest
+from test_chat_attachments import objects
 from sqlalchemy import select
 
 from app.identity import auth
@@ -115,24 +116,28 @@ def test_legacy_unknown_same_turn_checkpoint_blocks_without_erasing_chat(client)
 
 
 @pytest.mark.parametrize("protocol", ["chat_completions", "responses", "anthropic", "gemini"])
-def test_encrypted_image_snapshot_recovers_and_projects_to_every_protocol(client, protocol):
+def test_encrypted_image_reference_recovers_and_projects_to_every_protocol(client, protocol, objects):
     import base64
     import hashlib
     from app.agent.context_windows import encrypt_items
     from app.model_runtime.client import OpenAICompatibleChatProvider
-    from test_chat_attachments import PNG
+    from test_chat_attachments import PNG, upload
+    from sqlalchemy.orm import sessionmaker
     db, store, request = setup_store(client)
-    store.config = replace(store.config, supports_images=True, max_output_tokens=2048)
+    store.config = replace(store.config, supports_images=True, input_modalities=("text", "image"), max_output_tokens=2048)
+    resource_id = upload(client[0], "snapshot.png", PNG).json()["resource_id"]
     image = {"type": "model_image", "data": PNG, "sha256": hashlib.sha256(PNG).hexdigest(),
-             "content_type": "image/png", "width": 1, "height": 1, "filename": "snapshot.png"}
+             "content_type": "image/png", "width": 1, "height": 1, "filename": "snapshot.png", "resource_id": resource_id}
     item = make_item(uuid4(), {"role": "user", "content": [image]}, "user", request)
     state, _ = store.load(db); db.commit()
     install(store, db, request, state, [item]); db.commit(); db.expunge_all()
     state, restored = store.load(db)
     config = replace(store.config, api_protocol=protocol)
-    body = OpenAICompatibleChatProvider(config=config)._payload(project(restored, config))
+    provider = OpenAICompatibleChatProvider(config=config)
+    provider.resource_context = (sessionmaker(bind=db.get_bind()), store.access)
+    body = provider._payload(project(restored, config))
     assert base64.b64encode(PNG).decode() in str(body)
-    assert restored[0]["message"]["content"][0]["snapshot_id"]
+    assert restored[0]["message"]["content"][0]["snapshot_id"] and "data" not in restored[0]["message"]["content"][0]
     restored[0]["message"]["content"][0]["data"] = b"missing bytes"
     db.get(ContextCheckpoint, state.checkpoint_id).encrypted_replacement = encrypt_items(restored)
     db.commit()

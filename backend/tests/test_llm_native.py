@@ -74,6 +74,7 @@ def test_read_image_is_embedded_in_the_matching_native_tool_result(protocol):
 @pytest.mark.parametrize("protocol", ["anthropic", "gemini"])
 def test_native_tool_image_payload_rejects_tampered_bytes(protocol):
     p = provider(protocol)
+    p.config = replace(p.config, supports_images=True)
     image = {"type": "model_image", "content_type": "image/png", "sha256": "0" * 64, "data": PNG}
     messages = [{"role": "assistant", "content": None,
         "tool_calls": [{"id": "image", "function": {"name": "read_image", "arguments": "{}"}}],

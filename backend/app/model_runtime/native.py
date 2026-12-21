@@ -9,7 +9,8 @@ from urllib.parse import quote
 import httpx
 from httpx_sse import EventSource
 
-from .client import LLMConfigurationError, LLMProviderError, LLMUsage, ToolCall, ToolResponse
+from .client import LLMConfigurationError, LLMProviderError, LLMUsage, ToolCall, ToolResponse, _parse_usage, token_count
+from .media import GEMINI_INLINE_MAX_BYTES, content_part, invalid
 from app.infra.upstream_retries import model_post, model_astream
 
 
@@ -42,7 +43,10 @@ def request(provider, messages, tools=None, tool_choice="auto", temperature=0.0,
     for message in messages:
         role = message["role"]
         if role == "system":
-            system.append(message.get("content") or "")
+            raw = message.get("content") or ""
+            if isinstance(raw, list):
+                raw = "\n".join(content_part(part, native, role)["text"] for part in raw)
+            system.append(raw)
             continue
         saved = message.get("_native_content")
         if saved and role == "assistant":
@@ -60,6 +64,8 @@ def request(provider, messages, tools=None, tool_choice="auto", temperature=0.0,
         elif role == "tool":
             identifier = message["tool_call_id"]
             image_part = _tool_result_image(message.get("_image_input"), native)
+            if isinstance(message.get("content"), list):
+                invalid("工具结果格式无效，请重试")
             if native == "anthropic":
                 content = message.get("content") or ""
                 if image_part:
@@ -75,19 +81,9 @@ def request(provider, messages, tools=None, tool_choice="auto", temperature=0.0,
             parts = []
             raw = message.get("content")
             for part in raw if isinstance(raw, list) else [{"type": "text", "text": raw or ""}]:
-                if part["type"] == "text":
-                    if part.get("text"):
-                        parts.append({"type": "text", "text": part["text"]} if native == "anthropic" else {"text": part["text"]})
-                elif part["type"] == "image_url":
-                    url = part["image_url"]["url"]
-                    if not url.startswith("data:") or ";base64," not in url:
-                        raise LLMConfigurationError("原生协议仅接受已鉴权的图片资源")
-                    mime, data = url[5:].split(";base64,", 1)
-                    base64.b64decode(data, validate=True)
-                    parts.append({"type": "image", "source": {"type": "base64", "media_type": mime, "data": data}}
-                                 if native == "anthropic" else {"inlineData": {"mimeType": mime, "data": data}})
-                else:
-                    raise LLMConfigurationError("当前协议不支持此消息内容")
+                converted = content_part(part, native, role)
+                if converted.get("text") != "":
+                    parts.append(converted)
             for call in message.get("tool_calls", []):
                 function = call["function"]
                 names[call["id"]] = function["name"]
@@ -111,19 +107,19 @@ def request(provider, messages, tools=None, tool_choice="auto", temperature=0.0,
     if native == "anthropic":
         url = root if root.endswith("/messages") else root + "/messages"
         body = {"model": provider.model, "messages": contents, "max_tokens": config.max_output_tokens or 4096,
-                "stream": streaming, "temperature": temperature}
+                 "stream": streaming}
+        if config.supports_temperature is not False:
+            body["temperature"] = temperature
         if system:
             body["system"] = "\n\n".join(system)
-        thinking = config.thinking
-        if thinking.adapter == "anthropic":
-            if thinking.value == "disabled":
-                body["thinking"] = {"type": "disabled"}
-            else:
-                budget = thinking.value if thinking.kind == "budget" else 1024
-                if budget < 1024 or budget >= body["max_tokens"]:
+        if config.thinking.adapter == "anthropic":
+            parameters = config.thinking.parameters()
+            selected = parameters.get("thinking", {})
+            if selected.get("type") == "enabled":
+                if not 1024 <= selected["budget_tokens"] < body["max_tokens"]:
                     raise LLMConfigurationError("思考预算须至少 1024 Token 且小于最大输出")
-                body["thinking"] = {"type": "enabled", "budget_tokens": budget}
                 body.pop("temperature", None)
+            body.update(parameters)
         if tools:
             if body.get("thinking", {}).get("type") == "enabled" and tool_choice not in ("auto", "none"):
                 raise LLMConfigurationError("启用思考时不支持强制工具调用")
@@ -136,50 +132,90 @@ def request(provider, messages, tools=None, tool_choice="auto", temperature=0.0,
             root += "/v1beta"
         action = "streamGenerateContent?alt=sse" if streaming else "generateContent"
         url = f"{root}/models/{quote(provider.model.removeprefix('models/'), safe='')}:{action}"
-        body = {"contents": contents, "generationConfig": {"temperature": temperature}}
+        body = {"contents": contents, "generationConfig": {}}
+        if config.supports_temperature is not False:
+            body["generationConfig"]["temperature"] = temperature
         if config.max_output_tokens:
             body["generationConfig"]["maxOutputTokens"] = config.max_output_tokens
-        thinking = config.thinking
-        if thinking.adapter == "gemini":
-            options = {"includeThoughts": thinking.value != "disabled"}
-            if thinking.kind == "budget":
-                options["thinkingBudget"] = thinking.value
-            elif thinking.kind == "effort":
-                options["thinkingLevel"] = str(thinking.value).upper()
-            elif thinking.value == "disabled":
-                options["thinkingBudget"] = 0
-            body["generationConfig"]["thinkingConfig"] = options
+        if config.thinking.adapter == "gemini":
+            body["generationConfig"].update(config.thinking.parameters())
         if system:
             body["systemInstruction"] = {"parts": [{"text": "\n\n".join(system)}]}
         if tools:
             body["tools"] = [{"functionDeclarations": [{"name": t["function"]["name"],
                 "description": t["function"].get("description", ""), "parametersJsonSchema": t["function"]["parameters"]} for t in tools]}]
             body["toolConfig"] = {"functionCallingConfig": {"mode": "AUTO" if tool_choice == "auto" else "NONE" if tool_choice == "none" else "ANY"}}
+        if any("inlineData" in part for content in contents for part in content["parts"]):
+            encoded = json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+            if len(encoded) > GEMINI_INLINE_MAX_BYTES:
+                invalid("Gemini 原生附件请求超过 20 MB，请缩小附件或减少对话中的附件")
         headers = {"x-goog-api-key": provider.api_key}
     return url, headers, body
 
 
+def anthropic_usage(usage):
+    """Messages 的普通输入、读取和创建互斥；按明确回执拆分期限。"""
+    if not isinstance(usage, dict) or not usage:
+        return None
+    diagnostics = []
+
+    def count(raw, key):
+        value = raw.get(key)
+        parsed = token_count(value)
+        if value is not None and parsed is None:
+            diagnostics.append(f"invalid_{key}")
+        return parsed
+
+    ordinary = count(usage, "input_tokens")
+    output = count(usage, "output_tokens")
+    cached = count(usage, "cache_read_input_tokens")
+    total_write = count(usage, "cache_creation_input_tokens")
+    ttl = usage.get("cache_creation")
+    if ttl is not None and not isinstance(ttl, dict):
+        diagnostics.append("invalid_cache_creation_breakdown")
+    five = count(ttl, "ephemeral_5m_input_tokens") if isinstance(ttl, dict) else None
+    hour = count(ttl, "ephemeral_1h_input_tokens") if isinstance(ttl, dict) else None
+    tier_units = (five or 0) + (hour or 0)
+    if total_write is not None and (
+            tier_units > total_write or (five is not None and hour is not None and tier_units != total_write)):
+        # 明细与总量矛盾时只采用已确认的总量，不猜具体期限。
+        five = hour = None
+        diagnostics.append("conflicting_cache_creation_breakdown")
+    creation_status = ("reported" if any(value is not None for value in (total_write, five, hour)) else
+                       "invalid" if any("cache_creation" in reason or "ephemeral" in reason for reason in diagnostics)
+                       else "missing")
+    if all(value is None for value in (ordinary, output, cached, total_write, five, hour)):
+        return None
+    prompt = (ordinary + (cached or 0) + (total_write if total_write is not None else (five or 0) + (hour or 0))
+              if ordinary is not None else None)
+    return LLMUsage(prompt_tokens=prompt, ordinary_input_tokens=ordinary, completion_tokens=output,
+                    cached_input_tokens=cached, cache_status=("reported" if cached is not None else
+                    "invalid" if usage.get("cache_read_input_tokens") is not None else "missing"),
+                    cache_creation_input_tokens=total_write, cache_creation_5m_input_tokens=five,
+                    cache_creation_1h_input_tokens=hour, cache_creation_status=creation_status,
+                    diagnostics=tuple(diagnostics))
+
+
 def observe_usage(provider, body):
-    """Keep confirmed cumulative usage even if the accepted response later breaks."""
+    """保留已确认的累计用量，即使接受后的流中断。"""
     native = provider.config.api_protocol
     if native == "anthropic":
-        usage = body.get("usage", {})
-        if not usage:
-            return
-        cached = usage.get("cache_read_input_tokens", 0)
-        prompt = usage.get("input_tokens")
-        provider.last_usage = LLMUsage(prompt_tokens=(prompt + cached + usage.get("cache_creation_input_tokens", 0)) if prompt is not None else None,
-            completion_tokens=usage.get("output_tokens"), cached_input_tokens=cached, cache_status="reported")
+        measured = anthropic_usage(body.get("usage"))
     else:
-        usage = body.get("usageMetadata", {})
-        if not usage:
+        usage = body.get("usageMetadata")
+        if not isinstance(usage, dict):
             return
-        cached = usage.get("cachedContentTokenCount", 0)
-        completion = usage.get("candidatesTokenCount")
-        thoughts = usage.get("thoughtsTokenCount", 0)
-        provider.last_usage = LLMUsage(prompt_tokens=usage.get("promptTokenCount"),
-            completion_tokens=completion + thoughts if completion is not None else None,
-            cached_input_tokens=cached, cache_status="reported", reasoning_tokens=thoughts)
+        # 总输入已包含各模态及缓存，不能再加 promptTokensDetails；此接口未上报本次创建量。
+        completion = token_count(usage.get("candidatesTokenCount"))
+        thoughts = token_count(usage.get("thoughtsTokenCount"))
+        measured = _parse_usage({"prompt_tokens": usage.get("promptTokenCount"),
+            "completion_tokens": completion + (thoughts or 0) if completion is not None else thoughts,
+            "total_tokens": usage.get("totalTokenCount"),
+            "prompt_tokens_details": {"cached_tokens": usage["cachedContentTokenCount"]}
+            if "cachedContentTokenCount" in usage else None,
+            "completion_tokens_details": {"reasoning_tokens": thoughts}})
+    if measured is not None:
+        provider.last_usage = measured
 
 
 def result(provider, body):
@@ -254,6 +290,8 @@ class NativeStream:
             raise LLMProviderError("模型流式返回错误，请重试")
         if kind == "message_start":
             self.body.update(event["message"])
+            if not isinstance(self.body.get("usage"), dict):
+                self.body["usage"] = {}
             observe_usage(self.provider, self.body)
         elif kind == "content_block_start":
             self.blocks[event["index"]] = {"part": deepcopy(event["content_block"]), "json": ""}
@@ -273,7 +311,12 @@ class NativeStream:
                 yield ("delta" if field == "text" else "thinking_delta"), {"text": text}
         elif kind == "message_delta":
             self.body.update(event.get("delta", {}))
-            self.body["usage"].update(event.get("usage", {}))
+            usage = event.get("usage")
+            if isinstance(usage, dict):
+                previous = self.body["usage"].get("cache_creation")
+                if isinstance(previous, dict) and isinstance(usage.get("cache_creation"), dict):
+                    usage = {**usage, "cache_creation": {**previous, **usage["cache_creation"]}}
+                self.body["usage"].update(usage)
             observe_usage(self.provider, self.body)
         elif kind == "message_stop":
             self.finished = True

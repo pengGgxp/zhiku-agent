@@ -213,7 +213,7 @@ def test_edit_resolves_live_route_after_reference_refresh_commits(accounts, monk
 
 
 def test_archived_thinking_probe_returns_only_original_receipt(accounts, monkeypatch):
-    client, db, identity, mapping = configure_thinking(accounts, monkeypatch)
+    client, db, identity, mapping = configure_thinking(accounts, monkeypatch, published=False)
     uid = UUID(identity["user"]["id"])
     identifier = UUID(mapping["id"])
     request_id = uuid4()

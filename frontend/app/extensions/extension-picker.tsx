@@ -22,6 +22,7 @@ export function ExtensionPicker({ selection, disabled, supportsTools, onChange }
     mcp_server_ids: servers.filter(item => item.enabled && item.allowed_tools.length).map(item => item.id) };
   const unavailable = effective.mcp_server_ids.filter(id => !servers.some(item => item.id === id && item.enabled && item.allowed_tools.length)).length;
   const enabledSkills = skills.filter(item => item.enabled);
+  const unavailableSkills = effective.skill_ids.filter(id => !enabledSkills.some(item => item.id === id));
   const enabledServers = servers.filter(item => item.enabled && item.allowed_tools.length);
   async function change(next: ExtensionSelection) {
     setSaving(true); setError("");
@@ -39,7 +40,7 @@ export function ExtensionPicker({ selection, disabled, supportsTools, onChange }
           <strong>对话扩展</strong>
           <small>Skill 与工具能力</small>
         </div>
-        {!supportsTools && <p className="extension-picker-notice">当前模型无法使用扩展工具，选择支持工具调用的模型后即可使用。</p>}
+        {!supportsTools && <p className="extension-picker-notice">当前请求无法使用扩展工具。可取消已选项，或切换到支持工具调用的模型。</p>}
         {loading ? <div className="extension-picker-loading"><Loader2 size={18} className="spin" aria-label="正在加载扩展" /><span>正在读取扩展…</span></div>
           : error || loadError ? <div className="extension-picker-error" role="alert"><p>{error || loadError}</p><button type="button" className="secondary" onClick={() => { setError(""); retry(); }}>重试</button></div> : <>
           <section className="extension-picker-section">
@@ -52,9 +53,15 @@ export function ExtensionPicker({ selection, disabled, supportsTools, onChange }
                 <div className="extension-picker-skill-chip" key={item.id}>
                   <Sparkles size={13} aria-hidden="true" />
                   <p>{item.name}</p>
+                  {effective.skill_ids.includes(item.id) && <button type="button" className="text-button" disabled={saving}
+                    aria-label={`移除 Skill ${item.name}`} onClick={() => void change({ ...effective,
+                      skill_ids: effective.skill_ids.filter(id => id !== item.id) })}>移除</button>}
                 </div>
               ))}
             </div> : <p className="extension-picker-empty">暂无 Skill 资源</p>}
+            {!!unavailableSkills.length && <p className="extension-picker-unavailable">{unavailableSkills.length} 个已选 Skill 不可用
+              <button type="button" className="text-button" disabled={saving} onClick={() => void change({ ...effective,
+                skill_ids: effective.skill_ids.filter(id => !unavailableSkills.includes(id)) })}>移除</button></p>}
           </section>
           <section className="extension-picker-section">
             <div className="extension-picker-section-title">
@@ -65,7 +72,7 @@ export function ExtensionPicker({ selection, disabled, supportsTools, onChange }
               {enabledServers.map(item => <label className="extension-check extension-picker-item" key={item.id}>
                 <span className="extension-picker-item-icon"><Wrench size={14} /></span>
                 <span className="extension-picker-item-copy">{item.name}</span>
-                <input type="checkbox" disabled={saving || !supportsTools} checked={effective.mcp_server_ids.includes(item.id)} onChange={e => void change({ ...effective,
+                <input type="checkbox" disabled={saving || (!supportsTools && !effective.mcp_server_ids.includes(item.id))} checked={effective.mcp_server_ids.includes(item.id)} onChange={e => void change({ ...effective,
                   mcp_server_ids: e.target.checked ? [...effective.mcp_server_ids, item.id] : effective.mcp_server_ids.filter(id => id !== item.id) })} />
               </label>)}
             </div> : <p className="extension-picker-empty">暂无已授权的 MCP</p>}

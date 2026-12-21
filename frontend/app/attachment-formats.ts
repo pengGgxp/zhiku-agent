@@ -1,1 +1,3 @@
-export const attachmentAccept = ".png,.jpg,.jpeg,.webp,.pdf,.txt,.md,.csv,.docx,.xlsx";
+export const documentExtensions = ".pdf,.txt,.md,.csv,.docx,.xlsx";
+export const imageExtensions = ".png,.jpg,.jpeg,.webp";
+export const audioExtensions = ".wav,.mp3";

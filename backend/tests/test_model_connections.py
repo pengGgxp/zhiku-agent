@@ -8,7 +8,7 @@ from sqlalchemy import select
 from app.model_catalog import connections, providers as llm_providers
 from app.models import ModelConnection, SiteModelProvider, LLMProviderConfig, UsageEvent
 from test_auth import register
-from test_shared_providers import setup_site, prices
+from test_shared_providers import setup_site, prices, standard_model
 
 
 def connection(client):
@@ -34,8 +34,10 @@ def configure_model(client, mapping, rate):
 def test_shared_connection_independent_prices_and_frozen_request(accounts, monkeypatch):
     client, db, identity = setup_site(accounts, monkeypatch)
     c = connection(client)
+    a = model(c, model_id=standard_model(db, "Model A"))
+    b = model(c, "model-b", model_id=standard_model(db, "Model B"))
     result = client.post(f"/site/admin/model-connections/{c['id']}/models",
-        json={"connection_version": 1, "models": [model(c), model(c, "model-b")]})
+        json={"connection_version": 1, "models": [a, b]})
     assert result.status_code == 201, result.text
     first, second = result.json()
     assert configure_model(client, first, 3)["prices"] != configure_model(client, second, 8)["prices"]
@@ -70,8 +72,9 @@ def test_batch_atomic_drafts_duplicate_versions_and_permissions(accounts, monkey
     client, db, _ = setup_site(accounts, monkeypatch)
     c = connection(client)
     path = f"/site/admin/model-connections/{c['id']}/models"
-    invalid = model(c, "missing-price", enabled=True)
-    result = client.post(path, json={"connection_version": 1, "models": [model(c), invalid]})
+    valid = model(c, model_id=standard_model(db))
+    invalid = model(c, "missing-price", enabled=True, model_id=standard_model(db, "Unpriced"))
+    result = client.post(path, json={"connection_version": 1, "models": [valid, invalid]})
     assert result.status_code == 422 and "missing-price" in result.text
     assert not db.scalars(select(SiteModelProvider)).all()
     assert client.post(path, json={"connection_version": 1,
@@ -79,8 +82,8 @@ def test_batch_atomic_drafts_duplicate_versions_and_permissions(accounts, monkey
     assert client.post(path, json={"connection_version": 2, "models": [model(c)]}).status_code == 409
     draft = client.post(path, json={"connection_version": 1, "models": [{**invalid, "enabled": False}]})
     assert draft.status_code == 201 and not draft.json()[0]["available"]
-    assert client.post(path, json={"connection_version": 1,
-        "models": [{**invalid, "enabled": False}]}).status_code == 422
+    replay = client.post(path, json={"connection_version": 1, "models": [{**invalid, "enabled": False}]})
+    assert replay.status_code == 201 and replay.json()[0]["id"] == draft.json()[0]["id"]
     (_, member, anonymous), _ = accounts
     register(member, "connection-viewer@example.com")
     for route in ("/site/admin/model-connections", f"/site/admin/model-connections/{c['id']}"):
@@ -135,7 +138,7 @@ def test_same_platform_connections_keep_keys_and_accept_explicit_zero(accounts, 
     first, second = connection(client), connection(client)
     assert first["id"] != second["id"]
     result = client.post(f"/site/admin/model-connections/{first['id']}/models",
-        json={"connection_version": 1, "models": [model(first)]})
+        json={"connection_version": 1, "models": [model(first, model_id=standard_model(db, "First"))]})
     assert result.status_code == 201, result.text
     mapping = result.json()[0]
     configure_model(client, mapping, 0)
@@ -143,7 +146,7 @@ def test_same_platform_connections_keep_keys_and_accept_explicit_zero(accounts, 
         json={**model(first, enabled=True), "version": mapping["version"]})
     assert activated.status_code == 200 and activated.json()["available"]
     result2 = client.post(f"/site/admin/model-connections/{second['id']}/models",
-        json={"connection_version": 1, "models": [model(second)]})
+        json={"connection_version": 1, "models": [model(second, model_id=standard_model(db, "Second"))]})
     assert result2.status_code == 201
     before = db.get(ModelConnection, UUID(first["id"])).encrypted_api_key
     saved = client.put(f"/site/admin/model-connections/{first['id']}", json={
@@ -170,10 +173,11 @@ def test_explicit_protocol_saved_frozen_validated_and_not_public(accounts, monke
     assert c["api_protocol"] == "responses"
     path = f"/site/admin/model-connections/{c['id']}"
     assert client.get(path).json()["api_protocol"] == "responses"
+    configured_model = model(c, model_id=standard_model(db))
     assert client.post(f"{path}/models", json={"connection_version": 1,
-        "models": [{**model(c), "thinking": effort()}]}).status_code == 422
+        "models": [{**configured_model, "thinking": effort()}]}).status_code == 422
     response = client.post(f"{path}/models", json={"connection_version": 1,
-        "models": [{**model(c), "thinking": effort("openai")}]})
+        "models": [{**configured_model, "thinking": effort("openai")}]})
     assert response.status_code == 201, response.text
     configured = response.json()[0]
     configure_model(client, configured, 3)
@@ -212,7 +216,7 @@ def test_connection_default_change_preserves_existing_model_protocol(accounts, m
     c = connection(client)
     path = f"/site/admin/model-connections/{c['id']}"
     response = client.post(f"{path}/models", json={"connection_version": 1,
-        "models": [{**model(c), "thinking": effort()}]})
+        "models": [{**model(c, model_id=standard_model(db)), "thinking": effort()}]})
     assert response.status_code == 201
     changed = client.put(path, json={"name": c["name"], "base_url": c["base_url"],
         "api_protocol": "responses", "version": 1})

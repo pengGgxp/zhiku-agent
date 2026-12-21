@@ -527,6 +527,12 @@
   overflow-wrap: anywhere;
 }
 
+.supplier-sync-identity .supplier-chip {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .supplier-sync-controls {
   display: grid;
   gap: 10px;

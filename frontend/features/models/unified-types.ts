@@ -7,18 +7,20 @@
 // - 用户只选标准模型，只看能力与销售价格；看不到渠道、别名、成本或倍率。
 // - 用户售价 = 基准价 × 销售倍率（默认 1）；内部成本 = 基准价 × 成本倍率，两者独立。
 // - 倍率与价格一律十进制字符串，精确乘法不经浮点。
-// - 对话按输入/缓存输入/输出三段计价；图片按成功张数或规格；
+// - 对话按输入、输出、缓存读取与各期限的缓存创建计价；图片按成功张数或规格；
 //   Embedding 按 Token（默认）或次；Rerank 按次（默认）或 Token；均可免费。
 
 import {
   MODEL_CAPABILITIES,
   type CatalogModel,
+  type ChatPriceDimension,
   type ChatPrices,
   type DecimalString,
   type ImagePriceSpec,
   type ModelCapability,
   type ModelPrice,
   type ModelPrices,
+  type ModelTechnicalParameters,
   type PriceUnit,
   type PublicModel,
 } from "../../lib/unified-models/types";
@@ -26,7 +28,7 @@ import {
 export { MODEL_CAPABILITIES };
 export type {
   CatalogModel, ChatPrices, DecimalString, ImagePriceSpec,
-  ModelCapability, ModelPrice, ModelPrices, PriceUnit,
+  ModelCapability, ModelPrice, ModelPrices, ModelTechnicalParameters, PriceUnit,
   PublicModel,
 };
 
@@ -41,9 +43,9 @@ export const capabilityLabels: Record<ModelCapability, string> = {
 
 /** 能力的计价说明，帮助管理员判断该填哪种单位。 */
 export const capabilityHints: Record<ModelCapability, string> = {
-  chat: "按输入、缓存输入与输出 Token 分别计价。",
+  chat: "缓存读取和创建默认价留空时继承输入价；5 分钟和 1 小时留空时继承创建默认价。填 0 不继承。",
   image_generation: "按成功生成的张数计价，也可为不同规格单独定价。",
-  image_edit: "按成功编辑的张数计价，与生成分开维护。",
+  image_edit: "按成功编辑的张数计价，也可为不同规格单独定价。",
   embedding: "按 Token 或调用次计价，可设为免费。",
   rerank: "按调用次或 Token 计价，可设为免费。",
 };
@@ -57,17 +59,55 @@ export const capabilityUnits: Record<ModelCapability, readonly PriceUnit[]> = {
   rerank: ["requests", "tokens"],
 };
 
-/** 对话的三段计价项。 */
+/** 对话价格的显示顺序；缓存项可选择单独定价。 */
 export const chatSegments = [
   { key: "input_tokens", label: "输入 Token" },
-  { key: "cached_input_tokens", label: "缓存输入 Token" },
   { key: "output_tokens", label: "输出 Token" },
-] as const;
+  { key: "cached_input_tokens", label: "缓存读取 Token" },
+  { key: "cache_creation_input_tokens", label: "缓存创建 Token（默认）" },
+  { key: "cache_creation_5m_input_tokens", label: "缓存创建 Token（5 分钟）" },
+  { key: "cache_creation_1h_input_tokens", label: "缓存创建 Token（1 小时）" },
+] as const satisfies readonly { key: ChatPriceDimension; label: string }[];
 
-export type ChatSegmentKey = (typeof chatSegments)[number]["key"];
+export type ChatSegmentKey = ChatPriceDimension;
+
+export function chatSegmentLabel(key: ChatSegmentKey) {
+  return chatSegments.find((segment) => segment.key === key)?.label ?? key;
+}
+
+export function usageCapabilityLabel(capability: string) {
+  if (Object.hasOwn(capabilityLabels, capability)) return capabilityLabels[capability as ModelCapability];
+  const segment = chatSegments.find(({ key }) => capability === `llm_${key}`);
+  return segment ? `对话 · ${segment.label}` : capability;
+}
+
+export function chatPriceParent(key: ChatSegmentKey): ChatSegmentKey | undefined {
+  if (key === "cache_creation_5m_input_tokens" || key === "cache_creation_1h_input_tokens") {
+    return "cache_creation_input_tokens";
+  }
+  if (key === "cached_input_tokens" || key === "cache_creation_input_tokens") return "input_tokens";
+}
+
+/** 返回实际采用的售价和来源，区分显式零与缺省继承。 */
+export function chatPriceWithInheritance(prices: ChatPrices | null | undefined, key: ChatSegmentKey): {
+  price: ModelPrice | undefined;
+  inheritedFrom?: ChatSegmentKey;
+} {
+  const parent = chatPriceParent(key);
+  const candidate = prices?.[key];
+  if (!parent || (candidate && candidate.credits_per_unit !== null && candidate.credits_per_unit !== "")) {
+    return { price: candidate ?? undefined };
+  }
+  const resolved = chatPriceWithInheritance(prices, parent);
+  return { price: resolved.price, inheritedFrom: resolved.inheritedFrom ?? parent };
+}
 
 /** 图片能力可用的规格计价方式。 */
-export const imageCapabilities: ModelCapability[] = ["image_generation", "image_edit"];
+export const imageCapabilities = ["image_generation", "image_edit"] as const;
+export type ImageCapability = (typeof imageCapabilities)[number];
+export function isImageCapability(capability: ModelCapability): capability is ImageCapability {
+  return capability === "image_generation" || capability === "image_edit";
+}
 
 /**
  * 校验倍率文本：0–1000，最多四位小数。
@@ -268,6 +308,11 @@ export function unitLabel(unit: string, unitSize: number) {
   return unitSize > 1 ? `每 ${unitSize.toLocaleString()} ${base}` : `每${base}`;
 }
 
+/** 分档仅在单次调用的总输入严格超过门槛时生效。 */
+export function contextTierLabel(aboveTokens: number) {
+  return `总输入 > ${aboveTokens.toLocaleString()} Token`;
+}
+
 /**
  * 判断单个价格项是否已配置。
  *
@@ -277,7 +322,7 @@ export function unitLabel(unit: string, unitSize: number) {
  *   price: 价格项；缺省视为未配置。
  */
 export function priceConfigured(price: ModelPrice | undefined | null) {
-  if (!price) return false;
+  if (!price?.enabled) return false;
   if (price.unit === "spec") {
     return Boolean(price.specs?.length)
       && price.specs!.every((spec) => spec.credits_per_unit !== null && spec.credits_per_unit !== "");
@@ -286,7 +331,7 @@ export function priceConfigured(price: ModelPrice | undefined | null) {
 }
 
 /**
- * 某能力的全部价格项（对话有三段），用于逐项判断与展示。
+ * 某能力的有效售价项，用于逐项判断与展示。
  *
  * Args:
  *   prices: 整个模型的价格集合。
@@ -295,15 +340,21 @@ export function priceConfigured(price: ModelPrice | undefined | null) {
 export function pricesOfCapability(
   prices: ModelPrices | null | undefined,
   capability: ModelCapability,
-): { key: string; label: string; price: ModelPrice | undefined }[] {
+): { key: string; label: string; price: ModelPrice | undefined; inheritedFrom?: ChatSegmentKey }[] {
   if (!prices) return [];
   if (capability === "chat") {
-    const chat = prices.chat ?? {};
     return chatSegments.map((segment) => ({
-      key: segment.key, label: segment.label, price: chat[segment.key],
+      key: segment.key, label: segment.label, ...chatPriceWithInheritance(prices.chat, segment.key),
     }));
   }
-  return [{ key: capability, label: capabilityLabels[capability], price: prices[capability] }];
+  const price = prices[capability];
+  if (price?.unit === "spec" && price.specs?.length) {
+    return price.specs.map((spec, index) => ({
+      key: `${index}-${spec.key}`, label: spec.label || spec.key || `规格 ${index + 1}`,
+      price: { ...price, unit: "images", unit_size: spec.unit_size, credits_per_unit: spec.credits_per_unit },
+    }));
+  }
+  return [{ key: capability, label: "", price }];
 }
 
 /**
@@ -337,7 +388,12 @@ export function unconfiguredCount(model: Pick<CatalogModel, "capabilities" | "pr
  */
 export function defaultPriceUnit(capability: ModelCapability): Pick<ModelPrice, "unit" | "unit_size" | "enabled"> {
   const unit = capabilityUnits[capability][0];
-  return { unit, unit_size: unit === "tokens" ? 1000 : 1, enabled: true };
+  return { unit, unit_size: defaultUnitSize(unit), enabled: true };
+}
+
+/** 新录价格统一按百万 Token；非 Token 继续按一个计价单位。 */
+export function defaultUnitSize(unit: PriceUnit) {
+  return unit === "tokens" ? 1_000_000 : 1;
 }
 
 /**
@@ -349,6 +405,7 @@ export function defaultPriceUnit(capability: ModelCapability): Pick<ModelPrice, 
 export function publicPriceRows(model: Pick<CatalogModel, "capabilities" | "prices" | "sales_multiplier">) {
   return model.capabilities.flatMap((capability) =>
     pricesOfCapability(model.prices, capability).map((item) => ({
+      key: `${capability}-${item.key}`,
       capability,
       label: capabilityLabels[capability],
       segmentLabel: item.label,

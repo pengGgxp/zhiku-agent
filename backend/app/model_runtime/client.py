@@ -70,24 +70,35 @@ class LLMUsage:
     cache_status: str = "missing"
     diagnostics: tuple[str, ...] = ()
     reasoning_tokens: int | None = None
+    cache_creation_input_tokens: int | None = None
+    cache_creation_5m_input_tokens: int | None = None
+    cache_creation_1h_input_tokens: int | None = None
+    cache_creation_status: str = "missing"
+    ordinary_input_tokens: int | None = None
+
+    def creation_units(self) -> int:
+        """聚合写入量包含期限分档，不把二者相加。"""
+        if self.cache_creation_input_tokens is not None:
+            return self.cache_creation_input_tokens
+        return (self.cache_creation_5m_input_tokens or 0) + (self.cache_creation_1h_input_tokens or 0)
 
     def measured(self) -> dict:
         result = asdict(self)
-        result["input_tokens"] = (
-            self.prompt_tokens - (self.cached_input_tokens or 0)
-            if self.prompt_tokens is not None else None
-        )
+        result["input_tokens"] = self.ordinary_input_tokens
+        if self.ordinary_input_tokens is None and self.prompt_tokens is not None:
+            result["input_tokens"] = self.prompt_tokens - (self.cached_input_tokens or 0) - self.creation_units()
         return result
 
 
 def measured_usage(usage, messages, output, tools=None, *, success=True):
-    """Estimate only successful responses, never invent cache hits or failed usage."""
+    """仅在成功时估算缺失用量，不推断缓存命中或创建期限。"""
     values = usage.measured() if usage else LLMUsage().measured()
     estimated = []
     if success:
         if values["prompt_tokens"] is None:
-            values["prompt_tokens"] = estimate_tokens([{"messages": messages, "tools": tools or []}])
-            values["input_tokens"] = values["prompt_tokens"]
+            cached = (usage.cached_input_tokens or 0) + usage.creation_units() if usage else 0
+            values["prompt_tokens"] = max(cached, estimate_tokens([{"messages": messages, "tools": tools or []}]))
+            values["input_tokens"] = values["prompt_tokens"] - cached
             estimated.append("input")
         if values["completion_tokens"] is None:
             values["completion_tokens"] = estimate_tokens([output])
@@ -127,6 +138,10 @@ class ChatProviderConfig:
     thinking: ThinkingSelection = ThinkingSelection()
     context_capacity: int | None = None
     max_output_tokens: int | None = None
+    max_input_tokens: int | None = None
+    supports_attachments: bool | None = None
+    supports_temperature: bool | None = None
+    supports_structured_output: bool | None = None
     config_version: int = 0
     connection_id: str | None = None
     connection_version: int = 0
@@ -136,6 +151,18 @@ class ChatProviderConfig:
     catalog_model_id: str | None = None
     catalog_model_name: str | None = None
     fallback_configs: tuple = field(default=(), repr=False)
+    input_modalities: tuple[str, ...] | None = None
+
+    def __post_init__(self):
+        if self.input_modalities is not None:
+            object.__setattr__(self, "input_modalities", tuple(self.input_modalities))
+            object.__setattr__(self, "supports_images", "image" in self.input_modalities)
+
+    @property
+    def effective_input_modalities(self):
+        if self.input_modalities is not None:
+            return self.input_modalities
+        return ("image", "text") if self.supports_images and self.supports_attachments is not False else ("text",)
 
     @property
     def continuation_required(self):
@@ -168,13 +195,59 @@ class OpenAICompatibleChatProvider:
         # 含供应商私有续传字段的历史只能交给同一个映射。
         portable_history = all(set(item) <= {"role", "content", "name", "tool_calls", "tool_call_id", "_image_input"}
                                for item in messages)
-        candidates = (self.config, *self.config.fallback_configs) if portable_history else (self.config,)
+        first = self.config
+        from app.agent.conversation_context import estimate_request, input_budget, request_output_limit
+        from app.conversations.attachments import required_modalities
+        from app.model_catalog.providers import constrain_chat_fallback, equivalent_chat_route
+
+        required = frozenset(required_modalities(messages, first))
+        if not required.issubset(first.effective_input_modalities):
+            self.reset_observation()
+            raise LLMNotExecutedError("当前模型不支持本次请求所需的附件类型")
+
+        def estimated(config):
+            return estimate_request(config, messages, tools or ())
+
+        primary_budget = input_budget(first)
+        estimated_primary = estimated(first) if primary_budget is not None else 0
+        if primary_budget is not None and estimated_primary > primary_budget:
+            self.reset_observation()
+            raise LLMContextCapacityError("上下文超出模型容量，请缩短输入或选择容量更大的模型")
+        output = request_output_limit(first, estimated_primary)
+        if output is not None and output < 1:
+            self.reset_observation()
+            raise LLMContextCapacityError("上下文没有可用输出空间，请缩短输入或选择容量更大的模型")
+
+        def fits(config, candidate):
+            if output is None:
+                if candidate.max_output_tokens is not None or candidate.context_capacity:
+                    return False
+            elif (candidate.max_output_tokens is not None and output > candidate.max_output_tokens
+                    or candidate.max_output_tokens is None and not candidate.context_capacity):
+                return False
+            measured = estimated(config) if input_budget(config) is not None else 0
+            return ((primary_budget is None or measured <= primary_budget)
+                    and (config.max_input_tokens is None or measured <= config.max_input_tokens)
+                    and (not config.context_capacity or measured + (output or 0) <= config.context_capacity))
+
+        candidates = [first]
+        if portable_history:
+            for candidate in first.fallback_configs:
+                if candidate.catalog_model_id != first.catalog_model_id or not equivalent_chat_route(first, candidate):
+                    continue
+                config = constrain_chat_fallback(first, candidate)
+                if required.issubset(config.effective_input_modalities) and fits(config, candidate):
+                    candidates.append(config)
         for config in candidates:
             self.reset_observation()
-            self.config = replace(config, fallback_configs=())
+            self.config = replace(config, fallback_configs=(), max_output_tokens=output)
             try:
-                self.config = self.load_route(self.config)
-                result = meter.invoke(self, operation, messages, tools) if meter else operation()
+                try:
+                    self.config = self.load_route(self.config)
+                    result = meter.invoke(self, operation, messages, tools) if meter else operation()
+                finally:
+                    # 这次计算的剩余输出不是下一轮的模型声明上限。
+                    self.config = replace(self.config, max_output_tokens=config.max_output_tokens)
             except LLMNotExecutedError:
                 if (config is candidates[-1] or self.last_usage is not None or self.thinking_characters
                         or self.request_observation.get("accepted_response")
@@ -185,7 +258,6 @@ class OpenAICompatibleChatProvider:
                     socket.close()
                     self.responses_socket = None
                 continue
-            self.config = replace(self.config, fallback_configs=())
             return result
 
     def context_rejection_retry_safe(self):
@@ -228,7 +300,8 @@ class OpenAICompatibleChatProvider:
             raise LLMConfigurationError("请在问答输入区选择可用模型")
         if self.config.site_provider_id and not self.config.catalog_model_id:
             from app.model_catalog.shared_providers import assert_available
-            assert_available(self.config.site_provider_id, self.config.connection_id)
+            assert_available(self.config.site_provider_id, self.config.connection_id,
+                             platform=getattr(self, "internal_diagnostic", False))
 
     def _payload(self, messages, temperature=0.0, *, tools=None, tool_choice="auto", stream=False):
         if self.config.api_protocol in ("anthropic", "gemini"):
@@ -242,16 +315,18 @@ class OpenAICompatibleChatProvider:
         if tools and not thinking.supports_tools:
             raise LLMConfigurationError("此模型配置不支持当前协议的工具调用，请选择其他模型")
         from ..conversations.attachments import model_messages
-        payload = {"model": self.model, "messages": model_messages(messages, self.config,
-            getattr(self, "resource_context", None))}
+        from .media import chat_completions_messages
+
+        projected = model_messages(messages, self.config, getattr(self, "resource_context", None))
+        payload = {"model": self.model, "messages": chat_completions_messages(projected)}
         # Older encrypted continuations also contain empty call arrays. Normalize
         # the outbound copy so existing conversations work without rewriting history.
         for message in payload["messages"]:
             if message.get("role") == "assistant" and message.get("tool_calls") == []:
                 message.pop("tool_calls")
-        if thinking.adapter == "none" or (
+        if self.config.supports_temperature is not False and (thinking.adapter == "none" or (
             thinking.adapter in ("deepseek", "bailian") and thinking.value == "disabled"
-        ):
+        )):
             payload["temperature"] = temperature
         payload.update(thinking.parameters())
         if self.config.max_output_tokens:
@@ -484,15 +559,7 @@ class OpenAICompatibleChatProvider:
                     if event.data == "[DONE]":
                         break
                     body = event.json()
-                    usage = _parse_usage(body.get("usage"))
-                    if usage is not None:
-                        if (self.last_usage and self.last_usage.prompt_tokens is not None
-                                and self.last_usage.completion_tokens is not None
-                                and (usage.prompt_tokens is None or usage.completion_tokens is None)):
-                            self.last_usage = replace(self.last_usage, diagnostics=(
-                                *self.last_usage.diagnostics, "ignored_incomplete_stream_usage"))
-                        else:
-                            self.last_usage = usage
+                    self.last_usage = merge_stream_usage(self.last_usage, _parse_usage(body.get("usage")))
                     if body.get("error"):
                         raise upstream_error(body["error"])
                     for choice in body.get("choices", [])[:1]:
@@ -591,16 +658,7 @@ class OpenAICompatibleChatProvider:
                             finished = True
                             break
                         body = event.json()
-                        parsed_usage = _parse_usage(body.get("usage"))
-                        if parsed_usage is not None:
-                            if (self.last_usage is not None
-                                    and self.last_usage.prompt_tokens is not None
-                                    and self.last_usage.completion_tokens is not None
-                                    and (parsed_usage.prompt_tokens is None or parsed_usage.completion_tokens is None)):
-                                self.last_usage = replace(self.last_usage, diagnostics=(
-                                    *self.last_usage.diagnostics, "ignored_incomplete_stream_usage"))
-                            else:
-                                self.last_usage = parsed_usage
+                        self.last_usage = merge_stream_usage(self.last_usage, _parse_usage(body.get("usage")))
                         if body.get("error"):
                             raise LLMProviderError("回答服务返回错误")
                         choices = body.get("choices", [])
@@ -632,13 +690,44 @@ class OpenAICompatibleChatProvider:
         return normalized if normalized.endswith("/chat/completions") else f"{normalized}/chat/completions"
 
 
+def token_count(value):
+    """拒绝布尔值、负数及隐式转换，保留上游明确返回的零。"""
+    return value if type(value) is int and value >= 0 else None
+
+
+def merge_stream_usage(previous, current):
+    """流式计数为累计值；尾帧略去同一输入的明细时不清除已确认用量。"""
+    if current is None or previous is None:
+        return current or previous
+    if (previous.prompt_tokens is not None and previous.completion_tokens is not None
+            and current.prompt_tokens is not None and current.prompt_tokens != previous.prompt_tokens
+            and current.completion_tokens is None):
+        # 只有输入且与已确认完整用量冲突的尾帧不能覆盖它；明确的完整零值仍有效。
+        return replace(previous, diagnostics=tuple(dict.fromkeys((*previous.diagnostics,
+                        "ignored_incomplete_stream_usage"))))
+    if current.prompt_tokens is None or current.prompt_tokens == previous.prompt_tokens:
+        changes = {name: getattr(previous, name) for name in ("prompt_tokens", "completion_tokens", "total_tokens",
+                   "reasoning_tokens") if getattr(current, name) is None}
+        for field, status in (("cached_input_tokens", "cache_status"),
+                              ("cache_creation_input_tokens", "cache_creation_status")):
+            if getattr(current, status) == "missing":
+                changes.update({field: getattr(previous, field), status: getattr(previous, status)})
+        current = replace(current, **changes, diagnostics=tuple(dict.fromkeys((*previous.diagnostics, *current.diagnostics))))
+        if (current.prompt_tokens is not None and
+                (current.cached_input_tokens or 0) + current.creation_units() > current.prompt_tokens):
+            current = replace(current, cached_input_tokens=None, cache_creation_input_tokens=None,
+                              cache_status="invalid", cache_creation_status="invalid",
+                              diagnostics=(*current.diagnostics, "overlapping_cache_usage"))
+    return current
+
+
 def _parse_usage(raw: Any) -> LLMUsage | None:
     if not isinstance(raw, dict):
         return None
     prompt = raw.get("prompt_tokens")
     completion = raw.get("completion_tokens")
     total = raw.get("total_tokens")
-    values = [value if type(value) is int and value >= 0 else None for value in (prompt, completion, total)]
+    values = [token_count(value) for value in (prompt, completion, total)]
     if all(value is None for value in values):
         return None
     details = raw.get("prompt_tokens_details")
@@ -651,7 +740,7 @@ def _parse_usage(raw: Any) -> LLMUsage | None:
     cached = None
     status = "missing"
     if candidates:
-        if (any(type(value) is not int or value < 0 for value in candidates)
+        if (any(token_count(value) is None for value in candidates)
                 or len(set(candidates)) != 1 or values[0] is None
                 or candidates[0] > values[0]):
             status = "invalid"
@@ -659,6 +748,19 @@ def _parse_usage(raw: Any) -> LLMUsage | None:
         else:
             cached = candidates[0]
             status = "reported"
+    # 兼容网关在规范化 prompt 明细中返回的创建量是总输入的子集。
+    # 不将 Anthropic 原生的顶层 usage 键套用到此口径，也不推测 TTL。
+    write = details.get("cache_write_tokens") if isinstance(details, dict) else None
+    creation, creation_status = None, "missing"
+    if write is not None:
+        if token_count(write) is None or values[0] is None or write > values[0]:
+            creation_status = "invalid"
+            diagnostics.append("invalid_cache_creation_usage")
+        elif write + (cached or 0) > values[0]:
+            cached, status, creation_status = None, "invalid", "invalid"
+            diagnostics.append("overlapping_cache_usage")
+        else:
+            creation, creation_status = write, "reported"
     if any(raw.get(key) is not None and value is None for key, value in zip(
             ("prompt_tokens", "completion_tokens", "total_tokens"), values)):
         diagnostics.append("invalid_token_count")
@@ -670,5 +772,6 @@ def _parse_usage(raw: Any) -> LLMUsage | None:
         diagnostics.append("invalid_reasoning_token_count")
         reasoning = None
     return LLMUsage(prompt_tokens=values[0], completion_tokens=values[1], total_tokens=values[2],
-                    cached_input_tokens=cached, cache_status=status, diagnostics=tuple(diagnostics),
-                    reasoning_tokens=reasoning)
+                     cached_input_tokens=cached, cache_status=status, diagnostics=tuple(diagnostics),
+                     reasoning_tokens=reasoning, cache_creation_input_tokens=creation,
+                     cache_creation_status=creation_status)

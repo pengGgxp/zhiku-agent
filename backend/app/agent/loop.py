@@ -342,10 +342,11 @@ def stream_retrieval_agent(
     def plan(state: AgentState) -> AgentState:
         check_active()
         write = get_stream_writer()
-        extension_tools = (extensions.model_tools(state["messages"]) if extensions and hasattr(extensions, "model_tools")
-            else extensions.tools if extensions else [])
-        tools = ([DISCOVER_TOOL, SEARCH_TOOL] if context_manager is None or context_manager.config.thinking.supports_tools
-            else []) + extension_tools + (search.tools if search else [])
+        tools = []
+        if context_manager is None or context_manager.config.thinking.supports_tools:
+            extension_tools = (extensions.model_tools(state["messages"]) if extensions and hasattr(extensions, "model_tools")
+                else extensions.tools if extensions else [])
+            tools = [DISCOVER_TOOL, SEARCH_TOOL] + extension_tools + (search.tools if search else [])
         if context_manager and context_manager.config.thinking.supports_tools:
             from .conversation_context import HISTORY_TOOL
             from .tools import PLAN_TOOL, RESULT_TOOL

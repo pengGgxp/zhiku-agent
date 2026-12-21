@@ -370,28 +370,23 @@ def remove(identifier: UUID, db=Depends(get_db), access: Access=Depends(get_acce
 def attach(identifier: UUID, db=Depends(get_db), access: Access=Depends(get_access)):
     resource, selected = workspace_files.resolve_input(db, access, {"id": str(identifier)})
     row = db.scalar(select(ChatAttachment).where(ChatAttachment.resource_file_id == resource.id,
-        ChatAttachment.deleted_at.is_(None)))
+        ChatAttachment.user_id == access.user_id, ChatAttachment.deleted_at.is_(None)))
     if row:
-        return chat_attachments.attachment_read(row)
+        checked = chat_attachments.owned(db, access, row.id)
+        db.commit()
+        return chat_attachments.attachment_read(checked)
     suffix = PurePosixPath(resource.path).suffix.lower()
-    if suffix not in chat_attachments.DOCUMENT_SUFFIXES | chat_attachments.IMAGE_TYPES.keys():
+    if suffix not in chat_attachments.ATTACHMENT_SUFFIXES:
         raise HTTPException(415, "该格式暂不能作为对话附件，请在对话中通过资源工具读取")
     if selected.size_bytes > chat_attachments.MAX_BYTES:
         raise HTTPException(413, "对话附件不能超过 20 MiB")
     from app.files.cache import read_bytes
     data = read_bytes(db, access, resource, selected)
-    image = suffix in chat_attachments.IMAGE_TYPES
-    if image and len(data) > chat_attachments.MAX_IMAGE_BYTES:
-        raise HTTPException(413, "对话图片不能超过 10 MiB")
-    width, height = chat_attachments.image_size(data, suffix) if image else (None, None)
-    if width and width * height > 40_000_000:
-        raise HTTPException(413, "图片尺寸过大，请缩小后重试")
+    metadata = chat_attachments.attachment_metadata(data, resource.path)
     row = ChatAttachment(id=uuid4(), user_id=access.user_id, account_id=access.user_id,
         filename=PurePosixPath(resource.path).name, object_key=selected.storage_key,
-        content_type=selected.content_type, content_hash=selected.content_hash, size_bytes=selected.size_bytes,
-        kind="image" if image else "document", source=resource.source, resource_path=resource.path,
-        resource_file_id=resource.id, resource_version=1, width=width, height=height,
-        text_content=None if image else chat_attachments.extract_document(data, resource.path))
+        content_hash=hashlib.sha256(data).hexdigest(), size_bytes=len(data),
+        source=resource.source, resource_path=resource.path, resource_file_id=resource.id, resource_version=1, **metadata)
     db.add(row)
     db.commit()
     return chat_attachments.attachment_read(row)

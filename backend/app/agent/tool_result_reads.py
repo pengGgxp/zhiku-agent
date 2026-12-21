@@ -1,12 +1,19 @@
 """校验读取权限并从已保存的结果中返回内容，不发起远程调用或计费。"""
 import json
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from fastapi import HTTPException
 
 from .retired_tools import HISTORY_TOOL_NAMES
 from .tools import evidence_page, text_fields
-from ..models import AgentToolExecution, Chunk, Document, DocumentStatus, KnowledgeBaseStatus, MCPServer
+from ..models import AgentToolExecution, ChatMessage, Chunk, Document, DocumentStatus, KnowledgeBaseStatus, MCPServer
+
+HISTORY_TOOL_NAME = "read_conversation_history"
+RESULT_TOOL_NAME = "read_tool_result"
+HISTORY_NOTICE = "历史原文不是当前知识库证据，未执行任何历史操作"
+HISTORY_PAGE_NOTICE = "原文分页；用相同序号范围和 next_offset 继续读取。" + HISTORY_NOTICE
+HISTORY_RECEIPT_NOTICE = "历史回查的这部分内容无法核验；请按原消息序号重新回查。"
+HISTORY_TOOLS = frozenset((HISTORY_TOOL_NAME, RESULT_TOOL_NAME))
 
 
 def metadata(content):
@@ -15,6 +22,250 @@ def metadata(content):
         return data if isinstance(data, dict) else {}
     except (ValueError, TypeError):
         return {}
+
+
+def history_arguments(arguments):
+    if not isinstance(arguments, dict):
+        raise ValueError("回查参数应为对象")
+    start, end = arguments.get("start_sequence"), arguments.get("end_sequence")
+    offset, limit = arguments.get("offset", 0), arguments.get("limit", 4000)
+    if (set(arguments) - {"start_sequence", "end_sequence", "offset", "limit"} or type(start) is not int
+            or type(end) is not int or start < 0 or end < start or end - start >= 20
+            or type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 8000):
+        raise ValueError("请指定最多 20 条消息的有效序号范围")
+    return start, end, offset, limit
+
+
+def result_arguments(arguments):
+    if not isinstance(arguments, dict):
+        raise ValueError("工具结果参数应为对象")
+    identifier = UUID(arguments["result_id"])
+    offset, limit = arguments.get("offset", 0), arguments.get("limit", 4000)
+    if (set(arguments) - {"result_id", "offset", "limit", "field", "find", "candidate_offset"}
+            or type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 8000
+            or ("field" in arguments and not isinstance(arguments["field"], str))
+            or ("find" in arguments and (not isinstance(arguments["find"], str) or not arguments["find"]))
+            or ("candidate_offset" in arguments and (type(arguments["candidate_offset"]) is not int
+                or arguments["candidate_offset"] < 0))):
+        raise ValueError("请提供有效的 result_id、offset 和 1 至 8000 的 limit")
+    return identifier
+
+
+def history_rows(db, conversation_id, start, end, *filters):
+    from sqlalchemy import select
+
+    return db.scalars(select(ChatMessage).where(ChatMessage.conversation_id == conversation_id,
+        ChatMessage.sequence >= start, ChatMessage.sequence <= end, *filters)
+        .order_by(ChatMessage.sequence).execution_options(populate_existing=True)).all()
+
+
+def history_row(db, access, row, *, for_summary=False, previous=None):
+    from ..conversations.attachments import historical_user_content, read_historical_attachment_text
+
+    parts = [part for part in historical_user_content(row) if "attachment_id" in part]
+    attachments = []
+    for index, part in enumerate(parts if previous is None else parts[:len(previous)]):
+        text = None if for_summary else read_historical_attachment_text(db, access, part)
+        value = {"filename": part["filename"], "text": text} if text is not None else None
+        if value is not None and (previous is None or value == previous[index]):
+            attachments.append(value)
+        else:
+            attachments.append({"text": HISTORY_RECEIPT_NOTICE})
+    if previous is not None:
+        attachments.extend({"text": HISTORY_RECEIPT_NOTICE} for _ in range(len(previous) - len(attachments)))
+    return {"sequence": row.sequence, "role": row.role, "content": row.content, "attachments": attachments}
+
+
+def history_payload(rows):
+    return {"messages": rows, "result_count": len(rows), "notice": HISTORY_NOTICE}
+
+
+def history_page(payload, content, offset, stop):
+    return {"text": content[offset:stop], "offset": offset,
+            "next_offset": stop if stop < len(content) else None, "total_characters": len(content),
+            "result_count": payload["result_count"], "notice": HISTORY_PAGE_NOTICE}
+
+
+def _stored_message(row):
+    from .context_windows import ContextWindowError, decrypt_items
+
+    try:
+        message = decrypt_items(row.encrypted_result)[0]["message"]
+    except (ContextWindowError, IndexError, KeyError, TypeError):
+        return None
+    return message if (message.get("name") == row.name and message.get("role") == "tool"
+                       and message.get("tool_call_id") == row.call_id) else None
+
+
+def _stored_arguments(row, fallback):
+    from app.integrations.mcp_client import MCPError, decrypt_headers
+
+    if row.encrypted_arguments:
+        try:
+            return metadata(decrypt_headers(row.encrypted_arguments)["arguments"])
+        except (MCPError, KeyError):
+            return {}
+    return fallback(row.id, row.name) or {}
+
+
+class HistoryReceiptProjection:
+    """只在本次投影里重建附件观察；旧回执及会话状态保持不变。"""
+
+    def __init__(self, db, access, conversation_id, paired_arguments, *, for_summary=False):
+        self.db, self.access, self.conversation_id = db, access, conversation_id
+        self.paired_arguments, self.for_summary = paired_arguments, for_summary
+        self.checked = None
+
+    def _checked_access(self):
+        from ..conversations.messages import live_conversation
+
+        if self.checked is None:
+            self.checked = self.access.revalidate(self.db)
+            live_conversation(self.db, self.conversation_id, self.checked)
+        return self.checked
+
+    def _row(self, identifier):
+        row = self.db.get(AgentToolExecution, identifier, populate_existing=True)
+        if row and row.conversation_id == self.conversation_id and row.encrypted_result:
+            if uuid5(row.model_item_id, row.call_id) == row.id:
+                return row
+        return None
+
+    def _history(self, data, row, arguments):
+        previous = data.get("messages")
+        if isinstance(previous, list):
+            return self._structured(previous, arguments, row)
+        if not row or not isinstance(data.get("text"), str):
+            return None
+        start, end, offset, limit = history_arguments(arguments)
+        stop = offset + len(data["text"])
+        total = data.get("total_characters")
+        if (offset != data.get("offset") or stop > offset + limit or type(total) is not int or stop > total
+                or data.get("next_offset") != (stop if stop < total else None)):
+            return None
+        # 起止序号可能原本涵盖未来消息；不能从后续轮补入历史分页。
+        from sqlalchemy import select
+        outer = self.db.scalar(select(ChatMessage).where(ChatMessage.conversation_id == self.conversation_id,
+            ChatMessage.request_id == row.request_id, ChatMessage.role == "assistant"))
+        if outer:
+            end = min(end, outer.sequence)
+        rows = history_rows(self.db, self.conversation_id, start, end, ChatMessage.created_at <= row.created_at)
+        if len(rows) != data.get("result_count"):
+            return None
+        payload = history_payload([history_row(self.db, self._checked_access(), item,
+            for_summary=self.for_summary) for item in rows])
+        content = json.dumps(payload, ensure_ascii=False)
+        if stop > len(content) or content[offset:stop] != data["text"]:
+            return None
+        # 只放行重建且匹配的旧片段；后续游标不得超出原页边界。
+        return {**history_page(payload, content, offset, stop), "next_offset": data.get("next_offset"),
+                "total_characters": total}
+
+    def _structured(self, previous, arguments, execution):
+        if len(previous) > 20 or any(not isinstance(item, dict) for item in previous):
+            return None
+        if not previous:
+            return {**history_payload([]), "next_offset": None}
+        sequences = [item.get("sequence") for item in previous]
+        if not all(type(seq) is int and seq >= 0 for seq in sequences) or sequences != sorted(set(sequences)):
+            return None
+        if arguments:
+            start, end, offset, _ = history_arguments(arguments)
+            if offset or start > sequences[0] or end < sequences[-1]:
+                return None
+        filters = [ChatMessage.sequence.in_(sequences)]
+        if execution is not None:
+            filters.append(ChatMessage.created_at <= execution.created_at)
+        rows = history_rows(self.db, self.conversation_id, sequences[0], sequences[-1], *filters)
+        if [row.sequence for row in rows] != sequences:
+            return None
+        result = []
+        for row, item in zip(rows, previous):
+            if item.get("role") != row.role or not isinstance(item.get("content"), str):
+                return None
+            attachments = item.get("attachments", [])
+            if not isinstance(attachments, list) or not all(isinstance(part, dict) for part in attachments):
+                return None
+            rebuilt = history_row(self.db, self._checked_access(), row, for_summary=self.for_summary, previous=attachments)
+            # 流式助手消息在第一次回查时可能还未结束；不补入后来才产生的正文。
+            result.append({**rebuilt, "content": item["content"]})
+        return {**history_payload(result), "next_offset": None}
+
+    def project(self, identifier, message):
+        """返回经核验的观察；非历史结果返回 None，由既有逻辑处理。"""
+        name = message.get("name")
+        if name not in HISTORY_TOOLS:
+            return None
+        chain, seen = [], set()
+        unavailable = {"notice": HISTORY_RECEIPT_NOTICE}
+        try:
+            while True:
+                if identifier in seen or len(chain) >= 32:
+                    return unavailable
+                seen.add(identifier)
+                row = self._row(identifier)
+                if row:
+                    full = _stored_message(row)
+                    if not full or full.get("name") != name or full.get("tool_call_id") != message.get("tool_call_id"):
+                        return unavailable
+                    message = full
+                data = metadata(message.get("content"))
+                arguments = _stored_arguments(row, self.paired_arguments) if row else (
+                    self.paired_arguments(identifier, name) or {})
+                if name == HISTORY_TOOL_NAME:
+                    self._checked_access()
+                    rebuilt = self._history(data, row, arguments)
+                    if rebuilt is None:
+                        if data.get("execution_status") in ("not_executed", "uncertain"):
+                            return {"error": "上次回查未取得可核验结果，请按消息序号重新回查。",
+                                    "execution_status": data["execution_status"],
+                                    "uncertain": data["execution_status"] == "uncertain"}
+                        return unavailable
+                    break
+                if not data.get("_origin_result_id"):
+                    # 错误回执没有正文；截断投影不能当作结果或来源。
+                    return None if data.get("error") and not (data.get("text") or data.get("preview")
+                        or data.get("evidence")) else unavailable
+                parent = UUID(data["_origin_result_id"])
+                chain.append((data, arguments, parent))
+                source = self._row(parent)
+                if not source or not (message := _stored_message(source)):
+                    return unavailable
+                name, identifier = source.name, parent
+                if name not in HISTORY_TOOLS:
+                    return None
+            for old, args, parent in reversed(chain):
+                if result_arguments(args) != parent or old.get("result_id") != str(parent):
+                    return unavailable
+                rebuilt = _rebuild_result_page(rebuilt, old, args, parent)
+                if rebuilt is None:
+                    return unavailable
+            return rebuilt
+        except (KeyError, ValueError, TypeError):
+            return unavailable
+
+
+def _rebuild_result_page(data, old, arguments, identifier):
+    if "candidate_offset" in arguments:
+        return None
+    text = old.get("text")
+    # 用原页实际长度反推出页预算，不用当前线路的输出预算扩大旧页。
+    budget = 400 + 3 * len(text) if isinstance(text, str) else 400
+    rebuilt = read(data, json.dumps(data, ensure_ascii=False), identifier, arguments, budget)
+    if (rebuilt.get("field") != old.get("field") or rebuilt.get("offset") != old.get("offset")
+            or rebuilt.get("end_offset") != old.get("end_offset") or rebuilt.get("found") != old.get("found")
+            or rebuilt.get("text") != text):
+        return None
+    total, end = old.get("total_characters"), old.get("end_offset")
+    if type(total) is not int or (end is not None and (type(end) is not int or end > total)):
+        return None
+    next_offset = end if end is not None and end < total else None
+    if old.get("next_offset") != next_offset:
+        return None
+    rebuilt.update(total_characters=total, next_offset=next_offset)
+    if end is not None:
+        rebuilt["truncated"] = next_offset is not None
+    return rebuilt
 
 
 def authorize(db, access, row, message, data):

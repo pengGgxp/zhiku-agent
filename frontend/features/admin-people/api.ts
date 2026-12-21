@@ -6,6 +6,7 @@
  * 避免并发覆盖。
  */
 import { request } from "../../app/api";
+import type { AdminModelPolicy, AdminModelPolicyWrite } from "./user-model-preferences";
 
 /** 用户列表与详情共用的用户对象。 */
 export type AdminUser = {
@@ -20,12 +21,7 @@ export type AdminUser = {
   active_sessions: number;
   login_methods: { password: boolean; wechat: boolean; other_oauth: boolean };
   credits: { balance: number; lifetime_granted: number; lifetime_spent: number };
-  model_policy: {
-    available_models: string[];
-    default_model: string | null;
-    billing_multiplier_percent: number;
-    version: number;
-  };
+  model_policy: AdminModelPolicy;
 };
 
 /** 用户列表分页结构。 */
@@ -42,28 +38,6 @@ export type AdminUserFilter = {
   verified?: "all" | "yes" | "no";
   status?: "all" | "active" | "suspended";
   page?: number;
-};
-
-/** 用户可用的线路（`SiteModelProvider` 读模型）的精简形态。 */
-export type AdminPolicyLine = {
-  id: string;
-  name: string;
-  model_id: string;
-  model_name: string;
-  connection_name: string;
-  enabled: boolean;
-  supports_chat: boolean;
-  effective_multiplier: string | null;
-  published: boolean;
-  version: number;
-};
-
-/** 用户模型策略保存载荷，字段与 `UserModelPolicyUpdate` 一致。 */
-export type AdminModelPolicyWrite = {
-  available_models: string[];
-  default_model: string | null;
-  billing_multiplier_percent: number;
-  version: number;
 };
 
 /** 站点设置读对象（含公告字段，供公告页读取与版本保护）。 */
@@ -178,7 +152,12 @@ export function getUser(id: string) {
   return request<AdminUser>(`/site/admin/users/${encodeURIComponent(id)}`);
 }
 
-/** 保存用户模型策略；携带读到的版本，陈旧版本由服务端拒绝。 */
+export type DefaultModelOptions = { items: { id: string; name: string }[] };
+
+export const defaultModelOptionsPath = (id: string) =>
+  `/site/admin/users/${encodeURIComponent(id)}/model-policy/default-models`;
+
+/** 保存默认模型与消费倍率；携带读到的版本，陈旧版本由服务端拒绝。 */
 export function saveUserModelPolicy(id: string, payload: AdminModelPolicyWrite) {
   return request<AdminUser>(
     `/site/admin/users/${encodeURIComponent(id)}/model-policy`,

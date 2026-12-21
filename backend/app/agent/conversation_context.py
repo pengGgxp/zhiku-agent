@@ -42,10 +42,26 @@ def estimate_input(messages, tools=()):
 
 
 def input_budget(config):
-    if not config.context_capacity or not config.max_output_tokens:
-        return None
-    return max(0, min(math.floor(config.context_capacity * 0.95),
-                      config.context_capacity - config.max_output_tokens))
+    maximum = getattr(config, "max_input_tokens", None)
+    limits = [] if maximum is None else [maximum]
+    if config.context_capacity:
+        limits.append(config.context_capacity * 95 // 100)
+        if config.max_output_tokens:
+            # 声明输出上限不等于请求必须预留的额度；极大输出上限不能挤掉全部输入。
+            reserve = min(config.max_output_tokens, config.context_capacity // 2)
+            limits.append(config.context_capacity - reserve)
+    return max(0, min(limits)) if limits else None
+
+
+def request_output_limit(config, estimated_input):
+    """单次请求最多生成窗口扣除估计输入后的数量，且不超过声明限制。"""
+    output = config.max_output_tokens
+    if not config.context_capacity:
+        return output
+    available = config.context_capacity - estimated_input
+    if output is None and config.api_protocol == "anthropic":
+        output = 4096
+    return min(output, available) if output is not None else available
 
 
 def estimate_request(config, messages, tools=()):
@@ -58,8 +74,8 @@ def estimate_request(config, messages, tools=()):
         content = message.get("content")
         if isinstance(content, list):
             for index, part in enumerate(content):
-                if part.get("type") in ("chat_image", "model_image"):
-                    content[index] = {"type": "text", "text": estimate_content(part)["image_input_estimate"]}
+                if part.get("type") in ("chat_image", "model_image", "chat_pdf", "chat_audio", "chat_document"):
+                    content[index] = {"type": "text", "text": next(iter(estimate_content(part).values()))}
         if message.get("_image_input"):
             marker = estimate_content(message.pop("_image_input"))["image_input_estimate"]
             message["content"] = str(message.get("content") or "") + marker
@@ -81,7 +97,8 @@ def source_digest(rows):
                   row.encrypted_continuation, row.citations)
         attachments = getattr(row, "attachments", [])
         if attachments:
-            source += ([(str(a.id), a.content_hash) for a in attachments],)
+            manifest = getattr(row, "attachment_manifest", None) or {}
+            source += ([(str(a.id), manifest.get(str(a.id), a.content_hash)) for a in attachments],)
         sources.append(source)
     return digest(sources)
 
@@ -108,7 +125,8 @@ def build_messages(db, conversation, rows, config, extensions, query=None, *, hi
     if query is not None:
         messages.append({"role": "user", "content": query})
     from .tools import PLAN_TOOL, RESULT_TOOL
-    extension_tools = (extensions.model_tools(history) if config and config.thinking.supports_tools
-        and hasattr(extensions, "model_tools") else extensions.tools)
-    tools = ([DISCOVER_TOOL, SEARCH_TOOL, PLAN_TOOL, RESULT_TOOL] if config and config.thinking.supports_tools else []) + extension_tools
+    tools = []
+    if config and config.thinking.supports_tools:
+        extension_tools = extensions.model_tools(history) if hasattr(extensions, "model_tools") else extensions.tools
+        tools = [DISCOVER_TOOL, SEARCH_TOOL, PLAN_TOOL, RESULT_TOOL] + extension_tools
     return messages, tools
