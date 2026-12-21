@@ -551,10 +551,10 @@ def send(conversation_id: UUID, payload: TurnRequest, db: Session = Depends(get_
         metered = model_billing.enabled(db)
         provider_config = request_chat_config(db, access.user_id, payload.model_id,
             payload.thinking_option_id, payload.thinking_config_version, bind=False)
-        from .attachments import attachment_manifest, retry_attachment_manifest, user_content, validate_messages
-        previous_manifest = retry_attachment_manifest(db, checked_access, previous_user)
+        from .attachments import attachment_manifest, user_content, validate_messages
         attachments = select_attachments(db, checked_access, [row.id for row in previous_user.attachments]
             if previous_user else payload.attachment_ids)
+        previous_manifest = previous_user.attachment_manifest if previous_user else None
         modes = payload.attachment_modes if not previous_user else None
         factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
         manager = ContextManager(factory, checked_access, conversation.id, provider_config, None, None, None)

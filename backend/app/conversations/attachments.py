@@ -537,23 +537,6 @@ def historical_user_content(row):
                         legacy_at=None if manifest else row.created_at)
 
 
-def retry_attachment_manifest(db, access, message):
-    if message is None or not message.attachments:
-        return None
-    if message.attachment_manifest:
-        if any(not message.attachment_manifest.get(str(row.id), {}).get("sha256") for row in message.attachments):
-            raise HTTPException(409, "原消息附件缺少可核对的摘要，请重新添加后发送")
-        return message.attachment_manifest
-    # 校验旧会话的引用身份后，才允许按本轮的严格规则重新发送。
-    previous = {}
-    for part in historical_user_content(message):
-        if part["type"] in ATTACHMENT_PARTS:
-            attachment_resource(db, access, part, check_only=True)
-            previous[part["attachment_id"]] = {"sha256": part["sha256"],
-                **({"input_mode": "parsed_text"} if part["content_type"] == "application/pdf" else {})}
-    return previous
-
-
 def attachment_resource(db, access, part, *, check_only=False):
     """凭消息中已授权的引用再次检查当前权限和资源身份。"""
     from app.files.workspace import resolve_input
