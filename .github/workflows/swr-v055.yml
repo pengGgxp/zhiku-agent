@@ -11,9 +11,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - source: backend
-            target: api
-            digest: sha256:b1e473e793d38187b10405db82cad0d3522640647d9b30a399e6e5dc34c256c5
           - source: web
             target: web
             digest: sha256:62b4f141511bab4f3fa0beb8016ee158e8fcd592d8703f07e504271ae98bc8fd
@@ -27,7 +24,6 @@ jobs:
           set -euo pipefail
           from=ghcr.io/pengggxp/rag-${{ matrix.source }}@${{ matrix.digest }}
           to=swr.cn-south-1.myhuaweicloud.com/str1ct/zhiku-${{ matrix.target }}:v0.1.55
-          docker pull "$from"
-          docker tag "$from" "$to"
-          docker push "$to"
+          command -v skopeo || (sudo apt-get update -qq && sudo apt-get install -y skopeo)
+          timeout 300 skopeo copy --retry-times 2 --preserve-digests "docker://$from" "docker://$to"
           test "$(docker manifest inspect --verbose "$to" | jq -er '.Descriptor.digest')" = '${{ matrix.digest }}'
