@@ -5,7 +5,7 @@ on:
 permissions: {}
 jobs:
   mirror:
-    runs-on: ubuntu-24.04
+    runs-on: macos-15
     timeout-minutes: 19
     strategy:
       fail-fast: false
@@ -15,17 +15,15 @@ jobs:
             target: web
             digest: sha256:bb27edd2dc67559802c0c7c112891306361441f4490ad5044541f8221e378b02
     steps:
-      - run: go install github.com/regclient/regclient/cmd/regctl@v0.8.3
-      - uses: docker/login-action@v3
-        with:
-          registry: swr.cn-south-1.myhuaweicloud.com
-          username: ${{ secrets.SWR_USERNAME }}
-          password: ${{ secrets.SWR_PASSWORD }}
+      - run: brew install skopeo
+      - env:
+          SWR_USER: ${{ secrets.SWR_USERNAME }}
+          SWR_PASSWORD: ${{ secrets.SWR_PASSWORD }}
+        run: printf '%s' "$SWR_PASSWORD" | skopeo login --authfile "$RUNNER_TEMP/auth.json" -u "$SWR_USER" --password-stdin swr.cn-south-1.myhuaweicloud.com
       - run: |
           set -euo pipefail
-          export PATH="$HOME/go/bin:$PATH"
-          regctl registry set swr.cn-south-1.myhuaweicloud.com --blob-chunk 134217728 --blob-max 536870912
+          export REGISTRY_AUTH_FILE="$RUNNER_TEMP/auth.json"
           src=ghcr.io/pengggxp/rag-${{ matrix.source }}@${{ matrix.digest }}
           dst=swr.cn-south-1.myhuaweicloud.com/str1ct/zhiku-${{ matrix.target }}:v0.1.56
-          timeout 360 regctl image copy "$src" "$dst"
-          test "$(docker manifest inspect --verbose "$dst" | jq -er '.Descriptor.digest')" = '${{ matrix.digest }}'
+          skopeo --override-os linux --override-arch amd64 copy --preserve-digests "docker://$src" "docker://$dst"
+          test "sha256:$(skopeo inspect --raw "docker://$dst" | shasum -a 256 | cut -d' ' -f1)" = '${{ matrix.digest }}'
