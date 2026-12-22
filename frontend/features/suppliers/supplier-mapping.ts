@@ -89,6 +89,11 @@ export function effectiveCapabilities(draft: Pick<MappingDraft, "capabilities">,
  *
  * 后端在启用映射时要求图片能力有对应协议配置；这里提前把不可提交的状态说明清楚。
  *
+ * 与后端 `ImageConfig.validate_specs` 保持同一口径：某个操作没有规格矩阵时，
+ * 该操作按 `default_for` 的尺寸与质量执行（按张计价的旧配置），只要默认值本身
+ * 合法即可保存，不能强制补一份只为通过校验的规格矩阵。有规格矩阵时必须落在
+ * 已开放组合内，避免默认值指向不存在的规格。
+ *
  * Args:
  *   config: 图片配置草稿。
  *
@@ -106,8 +111,13 @@ export function imageConfigError(config: ImageConfig) {
   for (const operation of ["generate", "edit"] as const) {
     if (!config[operation]) continue;
     const choice = config.defaults?.[operation] ?? { size: config.default_size, quality: config.default_quality };
-    if (!config.specs.some((spec) => spec.operation === operation
-      && spec.size === choice.size && spec.quality === choice.quality)) {
+    if (!/^[A-Za-z0-9_:.-]{1,40}$/.test(choice.size) || !/^[A-Za-z0-9_.-]{1,40}$/.test(choice.quality)) {
+      return "请检查默认图片尺寸与质量格式";
+    }
+    // 没有该操作的规格矩阵时，默认值本身就是唯一的可执行规格（按张计价）。
+    const rows = config.specs.filter((spec) => spec.operation === operation);
+    if (!rows.length) continue;
+    if (!rows.some((spec) => spec.size === choice.size && spec.quality === choice.quality)) {
       return "请为每个已启用的图片操作选择一个已开放的默认规格";
     }
   }

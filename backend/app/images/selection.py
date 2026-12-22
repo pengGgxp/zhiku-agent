@@ -39,16 +39,38 @@ def candidates(db, account_id, operation, model_id=None, *, platform=False):
     return result
 
 
-def supports(config, operation, size, quality):
-    specs = [spec for spec in config.specs if spec.operation == operation]
-    return (any((spec.size, spec.quality) == (size, quality) for spec in specs) if specs
-            else config.default_for(operation) == (size, quality))
+def configured_specs(config, operation):
+    return [(spec.size, spec.quality) for spec in config.specs if spec.operation == operation] or [config.default_for(operation)]
+
+
+def spec_key(size, quality):
+    return f"{size}:{quality}"
+
+
+def spec_price(quote, size, quality):
+    """返回已配置的该组合销售费率，零价同样可用。"""
+    sale = quote.sale_quote
+    price = sale
+    if sale.get("unit") == "spec":
+        key = spec_key(size, quality)
+        price = next((row for row in sale.get("specs", ()) if row["key"] == key), {})
+    if price.get("credits_per_unit") is not None and type(price.get("unit_size")) is int and price["unit_size"] > 0:
+        return price
+    return None
 
 
 def priced_spec(quote, size, quality):
-    price = quote.sale_quote
-    return (any(spec["key"] == f"{size}:{quality}" for spec in price.get("specs", []))
-             if price.get("unit") == "spec" else price.get("credits_per_unit") is not None)
+    return spec_price(quote, size, quality) is not None
+
+
+def open_specs(options, operation):
+    """枚举当前同一售价组内可执行的组合，保留首个支持它的线路。"""
+    result = {}
+    for quote, config in options:
+        for size, quality in configured_specs(config, operation):
+            if (price := spec_price(quote, size, quality)) is not None:
+                result.setdefault((size, quality), (quote, config, price))
+    return result
 
 
 def request_candidates(db, account_id, payload):
@@ -57,7 +79,7 @@ def request_candidates(db, account_id, payload):
     default_size, default_quality = options[0][1].default_for(payload.operation)
     size, quality = payload.size or default_size, payload.quality or default_quality
     options = [(quote, config) for quote, config in options
-               if supports(config, payload.operation, size, quality)
+               if (size, quality) in configured_specs(config, payload.operation)
                and priced_spec(quote, size, quality)
                and payload.count <= config.max_count and len(payload.references) <= config.max_references]
     if not options:

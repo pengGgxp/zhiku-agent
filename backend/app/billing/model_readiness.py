@@ -97,7 +97,8 @@ def describe_lines(model, pairs, *, credentials=None):
         image_defaults, image_specs = {}, {}
         if configured.intersection(IMAGE_OPERATIONS):
             try:
-                image = ImageConfig.model_validate(mapping.image_config)
+                from app.model_catalog.capabilities import effective_image_config
+                image = ImageConfig.model_validate(effective_image_config(mapping))
             except ValueError:
                 configured.difference_update(IMAGE_OPERATIONS)
             else:

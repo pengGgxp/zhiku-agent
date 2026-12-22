@@ -70,7 +70,7 @@ class SiteProviderInput(BaseModel):
     supports_images: bool = Field(default=False, strict=True)
     supports_chat: bool = True
     chat_protocol: ChatProtocol | None = None
-    image_config: ImageConfig = Field(default_factory=ImageConfig)
+    image_config: ImageConfig | None = None
     version: int = Field(default=0, ge=0)
     thinking: ThinkingConfig | None = None
     context_capacity: int | None = Field(default=None, ge=1024, le=100_000_000, strict=True)
@@ -122,7 +122,8 @@ def configured_capabilities(row, connection):
     from app.model_catalog.runtime_parameters import accepts_text, effective_chat_parameters
 
     values = set(mapping_capabilities(row))
-    image = row.image_config or {}
+    from .capabilities import effective_image_config
+    image = effective_image_config(row)
     params = effective_chat_parameters(row)
     if not row.supports_chat or row.chat_protocol not in CHAT_PROTOCOLS or not accepts_text(params):
         values.discard("chat")
@@ -188,6 +189,7 @@ def read_provider(db, row):
         "api_protocol": row.chat_protocol,
         "chat_protocol": row.chat_protocol, "supports_chat": row.supports_chat,
         "image_config": {**ImageConfig().model_dump(mode="json"), **(row.image_config or {})},
+        "inherits_image": not bool(row.image_config),
         "platform": connection.platform if connection else "custom", "enabled": row.enabled,
         "capabilities": row.capabilities, "effective_capabilities": mapping_capabilities(row),
         "priority": row.priority, "published": row.published,
@@ -236,7 +238,7 @@ def apply_provider(db, row, payload):
     if new or "supports_chat" in fields:
         row.supports_chat = payload.supports_chat
     if new or "image_config" in fields:
-        row.image_config = payload.image_config.model_dump(mode="json")
+        row.image_config = payload.image_config.model_dump(mode="json") if payload.image_config else {}
     if "capabilities" in fields:
         row.capabilities = validate_mapping_capabilities(row.catalog_model, payload.capabilities)
     elif row.capabilities:

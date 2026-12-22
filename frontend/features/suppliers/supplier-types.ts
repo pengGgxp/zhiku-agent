@@ -110,6 +110,7 @@ export type SupplierMapping = ModelMapping & {
   model_name?: string;
   /** 图片协议配置；映射写接口为整体覆盖，编辑时需原样回写。 */
   image_config?: ImageConfig;
+  inherits_image?: boolean;
   /** 原始线路覆盖；未配置表示自动。 */
   thinking?: ThinkingConfig;
   thinking_source?: ThinkingSource;

@@ -21,7 +21,7 @@ export function SupplierThinkingConfig({ mapping, value, protocol, restricted, v
   const changed = "thinking" in thinkingWrite(value, original);
   const liftingRestriction = !restricted && mapping?.thinking_source === "restricted";
   const preview = value.mode === "manual" && changed ? value.config
-    : liftingRestriction ? undefined : value.mode === "automatic" && changed ? mapping?.automatic_thinking : mapping?.effective_thinking;
+    : liftingRestriction ? undefined : value.mode === "automatic" && (changed || !mapping) ? mapping?.automatic_thinking ?? verified : mapping?.effective_thinking;
   const source = liftingRestriction ? undefined : !changed ? mapping?.thinking_source
     : value.mode === "automatic" ? mapping?.automatic_thinking_source : undefined;
   const restoring = changed && value.mode === "automatic";
@@ -34,7 +34,7 @@ export function SupplierThinkingConfig({ mapping, value, protocol, restricted, v
     <div className="supplier-grid">
       <label className="supplier-field">思考配置来源
         <select value={value.mode} onChange={(event) => change(event.target.value === "automatic"
-          ? automaticThinking : original.mode === "manual" ? original : manualThinking(mapping?.automatic_thinking))}>
+          ? automaticThinking : original.mode === "manual" ? original : manualThinking(mapping?.automatic_thinking ?? verified))}>
           <option value="automatic">自动继承</option>
           <option value="manual" disabled={restricted && original.mode !== "manual"}>手动设置</option>
         </select>

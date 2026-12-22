@@ -20,7 +20,7 @@ from app.agent.loop import AgentCancelled
 from app.billing.credits import ensure_account
 from app.integrations.runtime import ExtensionRuntime
 from app.models import (AgentToolExecution, ChatMessage, Conversation, ImageTask,
-    UsageEvent)
+    ImageModelSettings, SiteModelProvider, UsageEvent)
 from auth_helpers import configured_model
 from test_cloud_computer import enable_execution
 from test_cloud_computer_mount import configure_mount
@@ -80,6 +80,76 @@ def test_image_returns_saved_result_progress_and_per_invocation_idempotency(inli
     assert len(attempts) == 2
     assert "get_image_task" not in {item["function"]["name"] for item in image_tools.tools(db, actor)}
     assert len(db.scalars(select(UsageEvent).where(UsageEvent.capability == "image_generation")).all()) == 2
+
+
+@pytest.mark.parametrize("billing_unit", ["images", "spec"])
+def test_image_tool_offers_only_open_priced_pairs_and_enforces_them(inline, billing_unit):
+    http, db, actor, tool, conversation, runtime, attempts = inline
+    settings = db.get(ImageModelSettings, 1)
+    mapping = db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == settings.generate_model_id))
+    spec_default = ("1:1", "1K")
+    spec_portrait = ("9:16", "1K")
+    spec_high = ("1:1", "2K")
+    spec_unpriced = ("16:9", "2K")
+    spec_pairs = [spec_default, spec_portrait, spec_high, spec_unpriced]
+    mapping.image_config = {"protocol": "gemini", "preset_id": "gemini-3-pro-image", "preset_revision": 1,
+        "generate": True, "edit": True,
+        "defaults": {"generate": {"size": "1:1", "quality": "1K"}, "edit": {"size": "4:3", "quality": "1K"}},
+        "specs": [{"operation": "generate", "size": size, "quality": quality} for size, quality in spec_pairs]}
+    if billing_unit == "images":
+        generation_price = {"unit": "images", "credits_per_unit": "4", "unit_size": 2}
+    else:
+        generation_price = {"unit": "spec", "specs": [{"key": key, "unit_size": 1, "credits_per_unit": price}
+            for key, price in [("1:1:1K", "2"), ("9:16:1K", "2"), ("1:1:2K", "5"), ("21:9:1K", "1"), ("3:2:1K", "0")]]}
+        mapping.image_config = {**mapping.image_config, "specs": [*mapping.image_config["specs"],
+            {"operation": "generate", "size": "3:2", "quality": "1K"}]}
+    mapping.catalog_model.prices = {"image_generation": generation_price,
+        "image_edit": {"unit": "images", "credits_per_unit": "1", "unit_size": 1}}
+    db.commit()
+
+    offered = {item["function"]["name"]: item["function"] for item in image_tools.tools(db, actor)}
+    definition = offered["generate_image"]
+    properties = definition["parameters"]["properties"]
+    assert "size" not in properties and "quality" not in properties
+    assert "uses the administrator default" in definition["description"]
+    assert "prefer suitable same-priced choices" in definition["description"]
+    assert "Do not increase quality, resolution or price without a stated need" in definition["description"]
+    ids = {"1:1:1K", "9:16:1K", "1:1:2K", "3:2:1K" if billing_unit == "spec" else "16:9:2K"}
+    assert set(properties["specification"]["enum"]) == ids
+    details = {item["id"]: item for item in json.loads(properties["specification"]["description"].split("Options: ")[1])}
+    assert details["1:1:1K"]["default"]
+    assert details["9:16:1K"]["aspect_ratio"] == "9:16" and details["9:16:1K"]["price_vs_default"] == "same"
+    assert details["1:1:2K"]["price_vs_default"] == ("higher" if billing_unit == "spec" else "same")
+    if billing_unit == "spec":
+        assert details["3:2:1K"]["credits_per_image"] == "0"
+    assert "specification" not in offered["edit_image"]["parameters"]["properties"]
+    assert "secret" not in json.dumps(offered)
+
+    quote = http.post("/site/admin/image-models/test-quote", json={"prompt": "配图"})
+    assert quote.status_code == 200 and quote.json()["credits_per_image"] == "2"
+
+    def execute(arguments, *, initial=False):
+        call = tool if initial else invocation(db, actor, request=runtime.request_id, conversation=conversation)[0]
+        return image_tools.execute(runtime, "generate_image", {"prompt": "配图", **arguments}, agent_tool_execution_id=call.id)
+
+    before = ensure_account(db, actor.user_id).balance
+    assert execute({"specification": "9:16:2K"})["status_code"] == 422
+    assert execute({"specification": "21:9:1K"})["status_code"] == 422
+    assert execute({"specification": "9:16:1K", "quality": "1K"})["error_code"] == "image_arguments"
+    if billing_unit == "spec":
+        assert execute({"specification": "16:9:2K"})["status_code"] == 422
+    assert not attempts
+    assert db.scalar(select(ImageTask)) is None
+    assert ensure_account(db, actor.user_id).balance == before
+
+    omitted = execute({}, initial=True)
+    portrait = execute({"specification": "9:16:1K"})
+    legacy = execute({"size": "9:16", "quality": "1K"})
+    assert all(result["status"] == "completed" and Decimal(result["credits"]) == 2 for result in (omitted, portrait, legacy))
+    assert [(call[2]["size"], call[2]["quality"]) for call in attempts] == [spec_default, spec_portrait, spec_portrait]
+    db.expire_all()
+    assert ensure_account(db, actor.user_id).balance == before - 6
+    assert len(db.scalars(select(UsageEvent).where(UsageEvent.capability == "image_generation")).all()) == 3
 
 
 def test_status_recovery_and_wrong_worker_never_claim_bound_task(inline):
@@ -188,12 +258,24 @@ def test_edit_uses_saved_reference_and_receipt_recovery_does_not_generate(inline
     _, db, actor, tool, conversation, runtime, attempts = inline
     result = image_tools.execute(runtime, "generate_image", {"prompt": "配图"},
         agent_tool_execution_id=tool.id)
+    settings = db.get(ImageModelSettings, 1)
+    mapping = db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == settings.edit_model_id))
+    mapping.catalog_model.prices = {**mapping.catalog_model.prices,
+        "image_edit": {"unit": "images", "unit_size": 1, "credits_per_unit": "3.25"}}
+    mapping.image_config = {**mapping.image_config, "specs": [
+        {"operation": "edit", "size": size, "quality": "standard"} for size in ("1024x1024", "1536x1024")]}
+    db.commit()
+    offered = {item["function"]["name"]: item["function"]["parameters"]["properties"] for item in image_tools.tools(db, actor)}
+    assert "specification" not in offered["generate_image"]
+    assert set(offered["edit_image"]["specification"]["enum"]) == {"1024x1024:standard", "1536x1024:standard"}
     edit, _ = invocation(db, actor, name="edit_image", request=runtime.request_id, conversation=conversation)
     reference = result["files"][0]
     edited = image_tools.execute(runtime, "edit_image",
-        {"prompt": "调整配图", "references": [{"id": reference["id"], "version": reference["version"]}]},
+        {"prompt": "调整为横幅", "specification": "1536x1024:standard",
+            "references": [{"id": reference["id"], "version": reference["version"]}]},
         agent_tool_execution_id=edit.id)
     assert edited["status"] == "completed" and len(attempts[1][-1]) == 1
+    assert attempts[1][2]["size"] == "1536x1024" and Decimal(edited["credits"]) == Decimal("3.25")
     from app.agent.effective_context import ContextManager
     receipt = ContextManager._business_receipt(SimpleNamespace(access=actor, conversation_id=conversation.id),
         db, {"id": str(edit.model_item_id), "request_id": str(runtime.request_id)},
@@ -214,7 +296,6 @@ def test_image_terminal_failures_are_truthful_and_never_regenerated(inline, monk
     monkeypatch.setattr(image_adapters, "generate", generate)
     arguments = {"prompt": "配图"}
     if failure == "partial":
-        from app.models import ImageModelSettings, SiteModelProvider
         settings = db.get(ImageModelSettings, 1)
         model = db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == settings.generate_model_id))
         model.image_config = {**model.image_config, "max_count": 2}
@@ -283,8 +364,13 @@ def test_single_worker_generation_visual_read_document_and_replay(accounts, monk
     http, db, _ = configure(accounts, monkeypatch)
     actor = access_for(http, db)
     binding = configured_model(db, actor.user_id)
-    from app.models import SiteModelProvider
     db.get(SiteModelProvider, binding.site_provider_id).supports_images = True
+    settings = db.get(ImageModelSettings, 1)
+    image_mapping = db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == settings.generate_model_id))
+    image_mapping.catalog_model.prices = {**image_mapping.catalog_model.prices,
+        "image_generation": {"unit": "images", "unit_size": 1, "credits_per_unit": "3.25"}}
+    image_mapping.image_config = {**image_mapping.image_config, "specs": [
+        {"operation": "generate", "size": size, "quality": "standard"} for size in ("1024x1024", "1536x1024")]}
     db.commit()
     enable_execution(db, actor, monkeypatch)
     from test_cloud_computer_mount import MemoryMount
@@ -337,7 +423,11 @@ def test_single_worker_generation_visual_read_document_and_replay(accounts, monk
             observations = [m for m in messages if m["role"] == "tool"]
             assert "get_image_task" not in {t["function"]["name"] for t in tools}
             if not observations:
-                return ToolResponse(None, [ToolCall("make", "generate_image", {"prompt": "报告配图"})])
+                image_tool = next(t["function"] for t in tools if t["function"]["name"] == "generate_image")
+                specs = image_tool["parameters"]["properties"]["specification"]["enum"]
+                assert "1536x1024:standard" in specs
+                return ToolResponse(None, [ToolCall("make", "generate_image",
+                    {"prompt": "报告横版配图", "specification": "1536x1024:standard"})])
             result = json.loads(observations[-1]["content"])
             if observations[-1]["name"] == "generate_image":
                 assert result["status"] == "completed" and result["files"]
@@ -377,12 +467,13 @@ def test_single_worker_generation_visual_read_document_and_replay(accounts, monk
             return http.get(f"/conversations/{conversation['id']}/requests/{identifier}/events")
         monkeypatch.setattr(test_conversations, "generation_response", worker_response)
         with setup_default_app(queue), start_worker(queue, concurrency=1, pool="solo", perform_ping_check=False):
-            events, payload = turn(http, conversation["id"], "生成配图并插入报告")
+            events, payload = turn(http, conversation["id"], "生成横版配图并插入报告")
         assert executed == [payload["request_id"]]
     else:
-        events, payload = turn(http, conversation["id"], "生成配图并插入报告")
+        events, payload = turn(http, conversation["id"], "生成横版配图并插入报告")
     assert events[-1][1]["status"] == "completed", events[-1]
     assert len(calls) == 5 and len(generations) == 1
+    assert (generations[0][2]["size"], generations[0][2]["quality"]) == ("1536x1024", "standard")
     progress = [data for name, data in events if name == "tool_started" and data.get("image_task")]
     assert progress and progress[0]["image_task"]["status"] == "queued"
     assert all(event["call_id"] == progress[0]["call_id"] for event in progress)
@@ -403,7 +494,6 @@ def test_single_worker_generation_visual_read_document_and_replay(accounts, monk
     answer = db.scalar(select(ChatMessage).where(ChatMessage.conversation_id == UUID(conversation["id"]),
         ChatMessage.role == "assistant"))
     assert answer.provider_id == binding.id
-    from app.models import SiteModelProvider
     assert answer.catalog_model_id == db.get(SiteModelProvider, binding.site_provider_id).model_id
     assert all(t.encrypted_result for t in db.scalars(select(AgentToolExecution)))
     assert all(c.agent_tool_execution_id for c in db.scalars(select(cloud.Command)))
