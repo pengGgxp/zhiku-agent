@@ -829,6 +829,8 @@ function MappingDialog({ connection, mapping, catalog, existingAliases, returnUp
   const catalogModel = catalog.find((item) => item.id === modelId);
   const catalogCapabilities = catalogModel?.capabilities ?? [];
   const standardLimits = catalogModel?.technical_parameters ?? {};
+  const standardImage = catalogModel?.technical_parameters.image_config;
+  const [inheritImage, setInheritImage] = useState(mapping ? !!mapping.inherits_image : true);
   const duplicateAlias = !mapping && duplicateUpstream(draft.model, existingAliases);
   const blocked = probeBlockedReason(mapping ?? undefined);
   /** 最终生效能力：留空继承标准模型。 */
@@ -838,7 +840,7 @@ function MappingDialog({ connection, mapping, catalog, existingAliases, returnUp
   const limitedProtocol = chat && isAstraChatCompletions(chatProtocol, catalogModel?.canonical_model_id);
   const originalThinking = thinkingDraftOf(mapping);
   const thinkingRestricted = resolveLineLimits(standardLimits, parseLimits(draft.limits).parameters).supports_reasoning === false;
-  const verifiedThinking = mapping?.automatic_thinking_source === "inherited" ? mapping.automatic_thinking : undefined;
+  const verifiedThinking = catalogModel?.technical_parameters.thinking ?? (mapping?.automatic_thinking_source === "inherited" ? mapping.automatic_thinking : undefined);
   const needsImage = effective.some((capability) => capability.startsWith("image_"));
   const needsEmbedding = effective.includes("embedding");
 
@@ -848,7 +850,8 @@ function MappingDialog({ connection, mapping, catalog, existingAliases, returnUp
     const thinkingChanged = "thinking" in thinkingWrite(draft.thinking, originalThinking);
     const thinkingIssue = chat && (changedThinkingError(draft.thinking, originalThinking, chatProtocol, thinkingRestricted, verifiedThinking)
       || (thinkingChanged && draft.thinking.mode === "manual" && thinkingConfigError(draft.thinking.config, true)));
-    const issue = thinkingIssue || draftError(draft, catalogCapabilities, standardLimits);
+    const inherit = needsImage && standardImage && inheritImage;
+    const issue = thinkingIssue || draftError(inherit && standardImage ? { ...draft, image_config: standardImage } : draft, catalogCapabilities, standardLimits);
     if (issue) { setError(issue); return; }
     setBusy(true); setError("");
     try {
@@ -861,11 +864,13 @@ function MappingDialog({ connection, mapping, catalog, existingAliases, returnUp
         effective_capabilities: [], embedding_revision: null, embedding_dimension: null,
         available: false, unavailable_reason: null, version: 0,
       });
+      const write = { ...mappingPayload(draft, readback, mapping?.version ?? 0),
+        ...(inherit || (!needsImage && (!mapping || mapping.inherits_image)) ? { image_config: null } : {}) };
       if (mapping) {
-        await updateMapping(mapping.id, mappingPayload(draft, readback, mapping.version) as Parameters<typeof updateMapping>[1]);
+        await updateMapping(mapping.id, write as Parameters<typeof updateMapping>[1]);
         await done("上游模型已更新");
       } else {
-        const payload = { ...mappingPayload(draft, readback, 0), version: undefined };
+        const payload = { ...write, version: undefined };
         await createMapping(payload as Parameters<typeof createMapping>[0]);
         await done("已添加上游模型");
       }
@@ -891,7 +896,8 @@ function MappingDialog({ connection, mapping, catalog, existingAliases, returnUp
               <span className="supplier-field-hint">{mapping.model_name} · 绑定后不可更改</span>
             </label> : <StandardModelSelect models={catalog} value={modelId} change={(value) => {
               setModelId(value);
-              setDraft((current) => ({ ...current, capabilities: [], thinking: automaticThinking }));
+              setInheritImage(true);
+              setDraft((current) => ({ ...current, capabilities: [], thinking: automaticThinking, image_config: emptyImageConfig }));
               setError("");
             }} />}
             <label className="supplier-field" data-invalid={duplicateAlias}>
@@ -972,14 +978,18 @@ function MappingDialog({ connection, mapping, catalog, existingAliases, returnUp
       {needsImage && <fieldset className="provider-form-fields" disabled={busy}>
         <div className="supplier-dialog-section">
           <h3>图片生成与编辑</h3>
-          <p>
-            图片调用的协议与默认规格必须在这里确定；按张或按规格的价格在「模型定价」中维护。
-            这里只决定“能否调用”，不重复录入售价。
-          </p>
+          {standardImage && <label className="supplier-field">图片规格来源
+            <select value={inheritImage ? "inherit" : "manual"} onChange={(e) => {
+              setInheritImage(e.target.value === "inherit");
+              if (e.target.value === "manual" && !draft.image_config.generate && !draft.image_config.edit)
+                setDraft({ ...draft, image_config: structuredClone(standardImage) });
+            }}><option value="inherit">继承标准模型</option><option value="manual">自定义线路限制</option></select>
+          </label>}
+          {standardImage && inheritImage ? <p>{standardImage.preset_id ?? standardImage.protocol} · {standardImage.specs.length || 1} 项规格，随标准模型更新</p> :
           <SupplierImageConfig value={draft.image_config} disabled={busy}
             isNew={!mapping} generate={effective.includes("image_generation")} edit={effective.includes("image_edit")}
             identifiers={[draft.model.trim() || catalogModel?.canonical_model_id || catalogModel?.model_key]}
-            change={(image_config) => setDraft((current) => ({ ...current, image_config }))} />
+            change={(image_config) => setDraft((current) => ({ ...current, image_config }))} />}
         </div>
       </fieldset>}
 

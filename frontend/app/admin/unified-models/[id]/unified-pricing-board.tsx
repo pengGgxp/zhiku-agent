@@ -314,6 +314,7 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
 
   function renderCapability(side: PricingSide, prices: ModelPrices, capability: Exclude<ModelCapability, "chat">) {
     return <PriceRow key={capability} capability={capability} priceKey={capability} side={side} label={capabilityLabels[capability]}
+      standard={model?.technical_parameters.image_config}
       price={prices[capability]} busy={Boolean(busy)} units={capabilityUnits[capability]}
       hint={capabilityHints[capability]}
       switchMode={isImageCapability(capability) ? (mode) => switchImage(side, capability, mode) : undefined}
@@ -571,7 +572,8 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
 }
 
 /** 单个价格项编辑行。 */
-function PriceRow({ label, capability, priceKey, side, price, busy, units, hint, inheritText, switchMode, clearPrice, calculate, patch }: {
+function PriceRow({ label, capability, priceKey, side, price, busy, units, hint, inheritText, switchMode, clearPrice, calculate, patch, standard }: {
+  standard?: CatalogModel["technical_parameters"]["image_config"];
   label: string;
   capability: ModelCapability;
   priceKey: string;
@@ -637,6 +639,7 @@ function PriceRow({ label, capability, priceKey, side, price, busy, units, hint,
           免费
         </label>}
     {current.unit === "spec" && <SpecEditor specs={current.specs ?? []} busy={busy} creditLabel={creditLabel}
+      standard={standard} operation={capability === "image_edit" ? "edit" : "generate"}
       change={(specs) => patch({ specs })} />}
     {capability === "chat" && <ContextTierEditor tiers={current.context_tiers ?? []} busy={busy}
       creditLabel={creditLabel} unitSize={current.unit_size} change={(context_tiers) => patch({ context_tiers })} />}
@@ -681,13 +684,35 @@ function ContextTierEditor({ tiers, busy, creditLabel, unitSize, change }: {
 }
 
 /** 规格价编辑：图片按规格计费时逐个维护。 */
-function SpecEditor({ specs, busy, creditLabel, change }: {
+function SpecEditor({ specs, busy, creditLabel, change, standard, operation }: {
+  standard?: CatalogModel["technical_parameters"]["image_config"];
+  operation: "generate" | "edit";
   specs: NonNullable<ModelPrice["specs"]>;
   busy: boolean;
   creditLabel: string;
   change: (specs: NonNullable<ModelPrice["specs"]>) => void;
 }) {
+  const [quality, setQuality] = useState("");
+  const [amount, setAmount] = useState("");
+  const rows = standard?.specs.filter((s) => s.operation === operation) ?? [];
+  const options = standard?.[operation] ? rows.length ? rows : [standard.defaults?.[operation] ??
+    { size: standard.default_size, quality: standard.default_quality }] : [];
+  const targets = options.filter((s) => !quality || s.quality === quality).map((s) => `${s.size}:${s.quality}`);
+  const missing = targets.filter((key) => !specs.some((s) => s.key === key));
+  const existing = specs.filter((s) => s.key || s.credits_per_unit != null || s.label);
+  function fill() {
+    const value = amount.trim() || null;
+    change([...existing.map((s) => targets.includes(s.key) && s.credits_per_unit == null ? { ...s, credits_per_unit: value } : s),
+      ...missing.map((key) => ({ key, label: "", credits_per_unit: value, unit_size: 1 }))]);
+  }
   return <div className="unified-specs">
+    {options.length > 0 && <div className="unified-spec-row">
+      <label className="unified-field">标准模型规格<select disabled={busy} value={quality} onChange={(e) => setQuality(e.target.value)}>
+        <option value="">全部档位</option>{[...new Set(options.map((s) => s.quality))].map((q) => <option key={q}>{q}</option>)}
+      </select></label>
+      <label className="unified-field">批量填入（每张）<input disabled={busy} inputMode="decimal" placeholder="留空仅添加规格" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
+      <button type="button" className="secondary" disabled={busy || !targets.length || existing.length + missing.length > 100} onClick={fill}>补齐规格与空价</button>
+    </div>}
     {specs.map((spec, index) => <div className="unified-spec-row" key={index}>
       <label className="unified-field">规格标识
         <input value={spec.key} disabled={busy} placeholder="如 1024x1024:high 或 9:16:2K"

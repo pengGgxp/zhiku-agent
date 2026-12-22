@@ -61,7 +61,10 @@ export type CatalogModel = {
   model_key: string;
   canonical_model_id: string | null;
   name: string;
-  technical_parameters: ModelTechnicalParameters;
+  technical_parameters: ModelTechnicalParameters & {
+    thinking?: import("../../app/model-types").ThinkingConfig | null;
+    image_config?: import("../../app/model-types").ImageConfig | null;
+  };
   capabilities: ModelCapability[];
   prices: ModelPrices;
   cost_prices: ModelPrices;

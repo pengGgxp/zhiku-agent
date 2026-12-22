@@ -79,6 +79,44 @@ def test_catalog_admin_only_and_returns_no_prices(accounts, monkeypatch):
     assert client.get(path).status_code == 403
 
 
+def test_standard_settings_inherit_and_refresh_without_copy(accounts, monkeypatch):
+    from test_model_connections import connection, model
+    from app.models import SiteModelProvider
+    from app.model_catalog.thinking import resolve_thinking
+    from app.model_catalog.capabilities import effective_image_config
+
+    client, db, _ = setup_site(accounts, monkeypatch)
+    c = connection(client)
+    route = "/site/admin/unified-models"
+    thinking = {"kind": "effort", "adapter": "openai", "default_option_id": "low",
+                "options": [{"id": x, "value": x, "label": x} for x in ("low", "high")]}
+    image = config(specs=[{"operation": "generate", "size": "1024x1024", "quality": q} for q in ("low", "high")])
+    result = client.post(route, json={"model_key": "combined-test", "name": "标准模型", "capabilities": ["chat", "image_generation"],
+        "technical_parameters": {"thinking": thinking, "image_config": image},
+        "prices": {"image_generation": {"unit": "images", "unit_size": 1, "credits_per_unit": "3"}}})
+    assert result.status_code == 201, result.text
+    data = result.json()
+    line = {**model(c, "combined-test", model_id=data["id"], enabled=True), "image_config": None}
+    saved = client.post(f"/site/admin/model-connections/{c['id']}/models", json={"connection_version": 1, "models": [line]})
+    assert saved.status_code == 201, saved.text
+    row = db.get(SiteModelProvider, UUID(saved.json()[0]["id"]))
+    assert not row.image_config and resolve_thinking(row).select().value == "low"
+    assert effective_image_config(row)["default_quality"] == "low"
+    version = resolve_thinking(row).version
+    response = client.put(route + "/" + data["id"], json={"version": data["version"], "technical_parameters": {
+        "thinking": {**thinking, "default_option_id": "high"}, "image_config": {**image, "default_quality": "high"}}})
+    assert response.status_code == 200, response.text
+    db.expire_all()
+    assert resolve_thinking(row).select().value == "high" and resolve_thinking(row).version != version
+    assert not row.image_config and effective_image_config(row)["default_quality"] == "high"
+    assert client.put("/site/admin/image-models", json={"version": 0, "generate_model_id": data["id"]}).status_code == 200
+    quote = client.post("/site/admin/image-models/test-quote", json={"prompt": "测试默认图片规格"})
+    assert quote.status_code == 200 and quote.json()["quality"] == "high", quote.text
+    row.image_config = {**image, "specs": image["specs"][:1]}
+    assert effective_image_config(row)["specs"][0]["quality"] == "low"
+    assert len(effective_image_config(row)["specs"]) == 1
+
+
 def test_admin_can_configure_and_quote_gemini_ratio_spec(accounts, monkeypatch):
     from test_model_connections import connection, model
     from app.images import tasks

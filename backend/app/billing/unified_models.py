@@ -20,7 +20,7 @@ from app.billing.pricing import (ContextPriceTier, MAX_CONTEXT_TIERS, ordered_co
                                  preserve_context_tiers, settings_locked)
 from app.identity.site_auth import site_admin
 from app.infra.db import get_db
-from app.model_catalog.parameters import TechnicalParameters
+from app.model_catalog.parameters import CatalogParameters
 from app.models import CatalogModel, CatalogModelSource, ModelConnection, SearchModelSettings, SiteModelProvider
 from app.operations.site_audit import record
 
@@ -167,7 +167,13 @@ class ModelChanges(Input):
     prices: SalesPrices | None = None
     cost_prices: Prices | None = None
     sales_multiplier: ModelMultiplier | None = None
-    technical_parameters: TechnicalParameters | None = None
+    technical_parameters: CatalogParameters | None = None
+
+    def parameter_changes(self):
+        """只合并有变动的字段，嵌套配置则完整保存，供界面与线路直接复用。"""
+        if self.technical_parameters is None:
+            return dict.fromkeys(CatalogParameters.model_fields)
+        return self.technical_parameters.model_dump(mode="json", include=self.technical_parameters.model_fields_set)
 
 
 class ModelInput(ModelChanges):
@@ -304,7 +310,7 @@ def create_model(payload: ModelInput, db=Depends(get_db), actor=Depends(site_adm
                                               CatalogModel.retired_at.is_(None))) is not None:
         raise HTTPException(409, {"code": "duplicate_model_key", "message": "标准模型标识已存在"})
     row = CatalogModel(model_key=payload.model_key, name=name, capabilities=payload.capabilities,
-                       technical_parameters=payload.technical_parameters.model_dump(exclude_unset=True)
+                       technical_parameters=payload.parameter_changes()
                        if payload.technical_parameters else {}, prices=prices, cost_prices=costs,
                        sales_multiplier=payload.sales_multiplier if payload.sales_multiplier is not None else Decimal(1))
     db.add(row)
@@ -406,13 +412,12 @@ def update_model(identifier: UUID, payload: ModelUpdate, db=Depends(get_db), act
     parameters = row.technical_parameters
     if "technical_parameters" in payload.model_fields_set:
         # 保留明确清空的字段：与来源基线不同的人工未知值不可被下一次检查悄悄填回。
-        changes = (payload.technical_parameters.model_dump(exclude_unset=True) if payload.technical_parameters is not None
-                   else dict.fromkeys(TechnicalParameters.model_fields))
+        changes = payload.parameter_changes()
         parameters = {**parameters, **changes}
         try:
-            TechnicalParameters.model_validate(parameters)
+            CatalogParameters.model_validate(parameters)
         except ValidationError as exc:
-            raise HTTPException(422, "技术参数中的输入或输出上限不能大于上下文窗口") from exc
+            raise HTTPException(422, str(exc.errors()[0]["msg"]).removeprefix("Value error, ")) from exc
     dropped = set(row.capabilities) - set(capabilities)
     # 仅从公开源选择售价时可以先存基准价；尚未声明用途的模型不会因此启用。
     existing_drafts = set(wire_prices(row.prices)) - set(row.capabilities)

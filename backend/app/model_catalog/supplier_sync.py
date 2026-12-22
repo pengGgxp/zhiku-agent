@@ -250,9 +250,9 @@ def _probe_call(row, connection, secret, capability):
     if capability == "rerank":
         return (root if root.endswith("/rerank") else root + "/rerank"), headers, {
             "json": {"model": model, "query": sample, "documents": [sample], "top_n": 1}}, "results"
-    from app.model_catalog.capabilities import ImageConfig
+    from app.model_catalog.capabilities import ImageConfig, effective_image_config
 
-    image = ImageConfig.model_validate(row.image_config or {})
+    image = ImageConfig.model_validate(effective_image_config(row))
     operation = "generate" if capability == "image_generation" else "edit"
     size, quality = image.default_for(operation)
     prompt = "A single blue circle on a white background."

@@ -197,14 +197,23 @@ def resolve_thinking(mapping, *, parameters=None, raw=_SAVED_THINKING, validate_
     config = ThinkingConfig.model_validate(saved or {})
     original = config
     model = mapping.catalog_model
+    standard = ThinkingConfig.model_validate((getattr(model, "technical_parameters", None) or {}).get("thinking") or {})
     verified = VERIFIED_EFFORTS.get((model.canonical_model_id, mapping.chat_protocol))
-    if params.get("supports_reasoning") is False:
+    if params.get("supports_reasoning") is False or standard.kind == "unsupported":
         if validate_override and config.adapter != "none":
             raise ValueError("标准模型或线路不支持思考；请移除思考适配器")
         source = "restricted"
         config = ThinkingConfig(kind="unsupported", supports_tools=config.supports_tools)
     elif config.kind == "unconfigured":
-        if verified:
+        if standard.kind != "unconfigured":
+            source = "inherited"
+            config = standard.model_copy(update={"supports_tools": standard.supports_tools and config.supports_tools})
+            if verified and config.kind == "effort" and config.adapter == "openai":
+                options = [o for o in config.options if o.value in verified]
+                default = config.default_option_id if any(o.id == config.default_option_id for o in options) else None
+                config = (config.model_copy(update={"options": options, "default_option_id": default}) if options
+                          else ThinkingConfig(kind="unsupported", supports_tools=config.supports_tools))
+        elif verified:
             source = "inherited"
             config = ThinkingConfig(kind="effort", adapter="openai", supports_tools=config.supports_tools,
                 options=[ThinkingOption(id=value, label=EFFORT_LABELS[value], value=value) for value in verified])
@@ -213,6 +222,14 @@ def resolve_thinking(mapping, *, parameters=None, raw=_SAVED_THINKING, validate_
             source = "provider_default" if params.get("supports_reasoning") is True else "unconfigured"
     else:
         source = "manual"
+        if standard.kind == config.kind and standard.options:
+            allowed_values = {option.value for option in standard.options}
+            options = [option for option in config.options if option.value in allowed_values]
+            if validate_override and len(options) != len(config.options):
+                raise ValueError("线路思考等级超出标准模型范围")
+            default = config.default_option_id if any(o.id == config.default_option_id for o in options) else None
+            config = (config.model_copy(update={"options": options, "default_option_id": default}) if options
+                      else ThinkingConfig(kind="unsupported", supports_tools=config.supports_tools))
         if verified and config.adapter == "openai" and config.kind == "effort":
             allowed = [option for option in config.options if option.value in verified]
             if len(allowed) != len(config.options):
