@@ -1,0 +1,33 @@
+name: SWR v0.1.55
+on:
+  push:
+    branches: [ops/swr-v055]
+permissions: {}
+jobs:
+  mirror:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - source: backend
+            target: api
+            digest: sha256:b1e473e793d38187b10405db82cad0d3522640647d9b30a399e6e5dc34c256c5
+          - source: web
+            target: web
+            digest: sha256:62b4f141511bab4f3fa0beb8016ee158e8fcd592d8703f07e504271ae98bc8fd
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: swr.cn-south-1.myhuaweicloud.com
+          username: ${{ secrets.SWR_USERNAME }}
+          password: ${{ secrets.SWR_PASSWORD }}
+      - run: |
+          set -euo pipefail
+          from=ghcr.io/pengggxp/rag-${{ matrix.source }}@${{ matrix.digest }}
+          to=swr.cn-south-1.myhuaweicloud.com/str1ct/zhiku-${{ matrix.target }}:v0.1.55
+          docker pull "$from"
+          docker tag "$from" "$to"
+          docker push "$to"
+          test "$(docker manifest inspect --verbose "$to" | jq -er '.Descriptor.digest')" = '${{ matrix.digest }}'
