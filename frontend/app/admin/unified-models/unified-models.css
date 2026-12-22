@@ -291,6 +291,13 @@
   border-color: var(--danger);
 }
 
+/* 表单内的一行说明；只解释该字段的可填内容。 */
+.unified-field-hint {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
 .unified-price-free {
   display: inline-flex;
   align-items: center;

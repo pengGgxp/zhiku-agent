@@ -2,6 +2,8 @@
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from .thinking import ThinkingConfig
+from .capabilities import ImageConfig
 
 TokenLimit = Annotated[int, Field(strict=True, ge=1, le=2_147_483_647)]
 Modality = Annotated[str, Field(min_length=1, max_length=32, pattern=r"^[a-z][a-z0-9_-]*$")]
@@ -35,4 +37,19 @@ class TechnicalParameters(BaseModel):
                 value is not None and value > self.context_window
                 for value in (self.max_input_tokens, self.max_output_tokens)):
             raise ValueError("输入或输出上限不能大于上下文窗口")
+        return self
+
+
+class CatalogParameters(TechnicalParameters):
+    """标准模型专属配置，不能通过线路的普通技术参数覆写。"""
+    thinking: ThinkingConfig | None = None
+    image_config: ImageConfig | None = None
+
+    @model_validator(mode="after")
+    def check_defaults(self):
+        if self.supports_reasoning is False and self.thinking and self.thinking.adapter != "none":
+            raise ValueError("请先启用推理能力，或清除思考档位")
+        if self.image_config and any(s.credits_per_image is not None or s.cost_per_image is not None
+                                     for s in self.image_config.specs):
+            raise ValueError("规格价格请在模型定价中维护")
         return self

@@ -196,6 +196,7 @@ def resolve_candidates(
     required_input_modalities = frozenset(required_input_modalities)
     from app.model_catalog.shared_providers import configured_capabilities
     from app.model_runtime.responses import validate_thinking
+    from .capabilities import effective_image_config
 
     for mapping in mappings:
         supported = mapping.capabilities or catalog.capabilities
@@ -210,7 +211,7 @@ def resolve_candidates(
                 continue
         if capability in ("image_generation", "image_edit"):
             key = "generate" if capability == "image_generation" else "edit"
-            if not (mapping.image_config or {}).get(key):
+            if not effective_image_config(mapping).get(key):
                 continue
         connection = db.get(ModelConnection, mapping.connection_id)
         if (connection is None or not connection.enabled or not connection.encrypted_api_key
@@ -281,7 +282,7 @@ def resolve_candidates(
             supports_temperature=params.get("supports_temperature"), supports_structured_output=params.get("supports_structured_output"),
             sale_quote=sale if capability == "chat" else sale[capability], sale_signature=signature, estimated_cost=cost,
             embedding_revision=mapping.embedding_revision, embedding_dimension=mapping.embedding_dimension,
-            image_config=mapping.image_config or {}, platform=connection.platform,
+            image_config=effective_image_config(mapping) if capability in ("image_generation", "image_edit") else {}, platform=connection.platform,
         ))
     if not result:
         raise HTTPException(409 if pricing_signature else 503, "当前模型服务或报价不可用，请重新选择")

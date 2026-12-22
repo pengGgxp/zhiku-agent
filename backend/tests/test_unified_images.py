@@ -10,6 +10,7 @@ from sqlalchemy.orm import sessionmaker
 from app.billing.credits import authorization_hold
 from app.files import cache, workspace
 from app.images import adapters, tasks
+from app.images import tools as image_tools
 from app.model_catalog import providers
 from app.model_catalog.capabilities import ImageConfig
 from app.models import (BillingSnapshot, CatalogModel, CreditLedgerEntry, ImageModelSettings, ImageTask,
@@ -130,6 +131,43 @@ def test_backup_cannot_change_output_spec(configured, monkeypatch):
     assert seen == ["primary.example"]
     assert db.get(ImageTask, identifier).charged_credits == 0
     assert db.get(ImageTask, identifier).status == "failed"
+
+
+def test_tool_does_not_hide_primary_spec_or_change_it_during_fallback(configured, monkeypatch):
+    from test_agent_inline_tools import invocation
+    from test_resources import access_for
+    from types import SimpleNamespace
+
+    client, db, uid, model = configured
+    db.add(ImageModelSettings(id=1, version=1, generate_model_id=model.id))
+    primary = db.scalar(select(SiteModelProvider).where(SiteModelProvider.key == "primary"))
+    primary.image_config = {**primary.image_config, "specs": [
+        {"operation": "generate", "size": "1024x1024", "quality": "standard"},
+        {"operation": "generate", "size": "1024x1536", "quality": "standard"}]}
+    db.commit()
+
+    actor = access_for(client, db)
+    tool, _ = invocation(db, actor)
+    factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
+    runtime = SimpleNamespace(factory=factory, access=actor, request_id=tool.request_id)
+    props = image_tools.tools(db, actor)[0]["function"]["parameters"]["properties"]
+    assert set(props["specification"]["enum"]) == {"1024x1024:standard", "1024x1536:standard"}
+
+    sent = []
+    def respond(request):
+        import json
+        sent.append((request.url.host, json.loads(request.content)["size"]))
+        return httpx.Response(429)
+
+    before = db.get(UserCreditAccount, uid).balance
+    with httpx.Client(transport=httpx.MockTransport(respond)) as fake:
+        monkeypatch.setattr(adapters.httpx, "stream", fake.stream)
+        result = image_tools.execute(runtime, "generate_image", {"prompt": "制作竖版海报", "specification": "1024x1536:standard"},
+            agent_tool_execution_id=tool.id)
+    assert result["status"] == "failed" and Decimal(result["credits"]) == 0
+    assert sent == [("primary.example", "1024x1536")]
+    db.expire_all()
+    assert db.get(UserCreditAccount, uid).balance == before
 
 
 def test_worker_never_sends_to_unpublished_saved_candidates(configured, monkeypatch):
