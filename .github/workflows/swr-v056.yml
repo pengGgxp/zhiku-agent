@@ -5,7 +5,7 @@ on:
 permissions: {}
 jobs:
   mirror:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 19
     strategy:
       fail-fast: false
@@ -25,5 +25,5 @@ jobs:
           command -v skopeo || (sudo apt-get update -qq && sudo apt-get install -y skopeo)
           src=ghcr.io/pengggxp/rag-${{ matrix.source }}@${{ matrix.digest }}
           dst=swr.cn-south-1.myhuaweicloud.com/str1ct/zhiku-${{ matrix.target }}:v0.1.56
-          timeout 1000 skopeo copy --preserve-digests "docker://$src" "docker://$dst"
+          timeout 1000 skopeo --override-arch amd64 copy --preserve-digests "docker://$src" "docker://$dst"
           test "$(docker manifest inspect --verbose "$dst" | jq -er '.Descriptor.digest')" = '${{ matrix.digest }}'
