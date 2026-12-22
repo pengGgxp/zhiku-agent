@@ -79,6 +79,37 @@ def test_catalog_admin_only_and_returns_no_prices(accounts, monkeypatch):
     assert client.get(path).status_code == 403
 
 
+def test_admin_can_configure_and_quote_gemini_ratio_spec(accounts, monkeypatch):
+    from test_model_connections import connection, model
+    from app.images import tasks
+
+    client, _, _ = setup_site(accounts, monkeypatch)
+    c = connection(client)
+    request = {"model_key": "gemini-3-pro-image", "name": "Gemini 图片", "capabilities": ["image_generation"],
+        "prices": {"image_generation": {"unit": "spec", "specs": [
+            {"key": "9:16:2K", "unit_size": 2, "credits_per_unit": "5.50"}]}}}
+    created = client.post("/site/admin/unified-models", json=request)
+    assert created.status_code == 201, created.text
+    model_id = created.json()["id"]
+    path = f"/site/admin/model-connections/{c['id']}/models"
+    pair = {"size": "9:16", "quality": "2K"}
+    image_config = config("gemini-3-pro-image", defaults={"generate": pair}, specs=[{"operation": "generate", **pair}])
+    mapping = {**model(c, "gemini-3-pro-image", model_id=model_id, enabled=True), "supports_chat": False,
+        "image_config": image_config}
+    bad = {**mapping, "image_config": {**image_config, "protocol": "openai_images"}}
+    assert client.post(path, json={"connection_version": 1, "models": [bad]}).status_code == 422
+    saved = client.post(path, json={"connection_version": 1, "models": [mapping]})
+    assert saved.status_code == 201, saved.text
+    read = client.get(f"/site/admin/llm-providers/{saved.json()[0]['id']}").json()["image_config"]
+    assert read["preset_id"] == "gemini-3-pro-image" and read["defaults"] == {"generate": pair}
+    assert read["specs"][0]["credits_per_image"] is None
+    assert client.put("/site/admin/image-models", json={"version": 0, "generate_model_id": model_id}).status_code == 200
+    monkeypatch.setattr(tasks, "dispatch", lambda *_: pytest.fail("报价不应创建或派发图片任务"))
+    quoted = client.post("/site/admin/image-models/test-quote", json={"prompt": "为手机壁纸生成图片"})
+    assert quoted.status_code == 200, quoted.text
+    assert quoted.json() == {"model_id": model_id, "model_name": "Gemini 图片", **pair, "credits_per_image": "2.75"}
+
+
 @pytest.mark.parametrize("identifier,quality,omit", [
     ("gemini-2.5-flash-image", "native", True), ("gemini-3-pro-image", "4K", False),
     ("gemini-3.1-flash-image", "512", False),

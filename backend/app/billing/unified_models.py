@@ -45,7 +45,8 @@ class SearchDefaults(Input):
 
 
 class Spec(Input):
-    key: str = Field(pattern=r"^[^:]+:[^:]+$", max_length=120)
+    # 最后一个冒号分隔质量，尺寸本身可能是宽高比，如 9:16:2K。
+    key: str = Field(pattern=r"^[^:]+(?::[^:]+)*:[^:]+$", max_length=120)
     label: str = Field(default="", max_length=120)
     unit_size: UnitSize = 1
     credits_per_unit: Rate

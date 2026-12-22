@@ -5,33 +5,74 @@ from uuid import UUID
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from app.billing.amounts import amount, decimal_string, exact_charge
+from app.billing.workspace import multiplier
+from .presets import find
 from .schemas import ImageInput
-from .selection import candidates
+from .selection import candidates, open_specs, spec_key
 from .tasks import create, owned, run, tool_read
 
 LABELS = {"generate_image": "生成图片", "edit_image": "编辑图片"}
+
+
+def specification_options(options, operation):
+    """提供供对话模型选择的规格及用户售价，不暴露线路和成本。"""
+    default = options[0][1].default_for(operation)
+    specs = open_specs(options, operation)
+
+    def user_price(quote, price):
+        return exact_charge(1, price) * multiplier({"multiplier_percent": quote.sale_quote["account_multiplier_percent"]})
+
+    prices = {pair: user_price(quote, price) for pair, (quote, _config, price) in specs.items()}
+    preferred_price = prices.get(default)
+    result = []
+    for (size, quality), (_, config, _) in specs.items():
+        preset = find(config.preset_id) or {}
+        size_info = next((row for row in preset.get("sizes", ()) if row["value"] == size), {})
+        quality_info = next((row for row in preset.get("qualities", ()) if row["value"] == quality), {})
+        price = prices[(size, quality)]
+        item = {"id": spec_key(size, quality), "size": size, "quality": quality,
+                "credits_per_image": decimal_string(amount(price)), "default": (size, quality) == default}
+        if preferred_price is not None:
+            item["price_vs_default"] = "higher" if price > preferred_price else "lower" if price < preferred_price else "same"
+        if size_info:
+            item.update(aspect_ratio=size_info["ratio"], size_label=size_info["label"])
+        if quality_info:
+            item["quality_label"] = quality_info["label"]
+        result.append(item)
+    return result
 
 
 def tools(db, access):
     result = []
     for name, operation in (("generate_image", "generate"), ("edit_image", "edit")):
         try:
-            _, config = candidates(db, access.user_id, operation)[0]
+            options = candidates(db, access.user_id, operation)
         except (HTTPException, ValidationError):
             continue
-        specs = [s for s in config.specs if s.operation == operation]
+        specs = specification_options(options, operation)
+        if not specs:
+            continue
+        config = options[0][1]
         properties = {"prompt": {"type": "string", "maxLength": 12000},
             "count": {"type": "integer", "minimum": 1, "maximum": config.max_count}}
-        if specs:
-            properties["size"] = {"type": "string", "enum": sorted({s.size for s in specs})}
-            properties["quality"] = {"type": "string", "enum": sorted({s.quality for s in specs})}
+        single_default = ""
+        if len(specs) > 1 or not specs[0]["default"]:
+            properties["specification"] = {"type": "string", "enum": [spec["id"] for spec in specs],
+                "description": "Choose one complete size and quality option. Options: "
+                    + json.dumps(specs, ensure_ascii=False, separators=(",", ":"))}
+        else:
+            single_default = "Only available option: " + json.dumps(specs[0], ensure_ascii=False, separators=(",", ":")) + ". "
         if operation == "edit":
             properties["references"] = {"type": "array", "minItems": 1, "maxItems": config.max_references,
                 "items": {"type": "object", "properties": {"id": {"type": "string"}, "version": {"type": "integer", "minimum": 1}},
                           "required": ["id", "version"], "additionalProperties": False}}
+        default = ("Omit specification unless the user's stated use or requirements call for another size or quality; omission uses the administrator default. "
+                   if any(spec["default"] for spec in specs) else
+                   "The administrator default is currently unavailable; do not silently substitute another specification. ")
         result.append({"type": "function", "function": {"name": name,
-            "description": "Generate/edit images only when explicitly requested by the user. This charges credits per successful image. The tool waits and returns the actual final result and saved resources; use those resources to continue the user's task. Never regenerate an uncertain result. Read the image if visual inspection is needed; saved resources alone do not mean you have seen it. Omit size/quality to use defaults " + json.dumps(dict(zip(("size", "quality"), config.default_for(operation)))) + ". For Gemini size means aspect ratio and quality means resolution. Valid specifications: " + json.dumps([
-                {"size": s.size, "quality": s.quality} for s in specs]),
+            "description": "Generate or edit only on the user's explicit request. Credits are charged per successful image. Wait for and use the saved result; never rerun an uncertain result. Read the image before claiming visual inspection. "
+                + default + single_default + "Match the stated use (e.g. portrait poster or widescreen slide) to one listed combination; prefer suitable same-priced choices. Do not increase quality, resolution or price without a stated need. Never construct combinations. If nothing matches, explain the limitation.",
             "parameters": {"type": "object", "properties": properties, "required": ["prompt", *(["references"] if operation == "edit" else [])], "additionalProperties": False}}})
     return result
 
@@ -40,9 +81,17 @@ def execute(runtime, name, arguments, *, agent_tool_execution_id=None, check_act
     with runtime.factory() as db:
         access = runtime.access.revalidate(db)
         try:
-            payload = ImageInput.model_validate({**arguments, "operation": "edit" if name == "edit_image" else "generate"})
-            if {"operation", "model_id"} & arguments.keys() or not runtime.request_id or agent_tool_execution_id is None:
+            if (name not in LABELS or not isinstance(arguments, dict) or {"operation", "model_id"} & arguments.keys()
+                    or not runtime.request_id or agent_tool_execution_id is None):
                 raise ValueError()
+            # 保留旧参数合法调用；新规格只有一个原子值，不能与旧字段混用。
+            arguments = dict(arguments)
+            if "specification" in arguments:
+                key = arguments.pop("specification")
+                if not isinstance(key, str) or {"size", "quality"} & arguments.keys() or ":" not in key:
+                    raise ValueError()
+                arguments["size"], arguments["quality"] = key.rsplit(":", 1)
+            payload = ImageInput.model_validate({**arguments, "operation": "edit" if name == "edit_image" else "generate"})
             from ..agent.tool_jobs import validate_owner
             validate_owner(db, agent_tool_execution_id, access, request_id=runtime.request_id)
             task = create(db, access, payload, str(agent_tool_execution_id),

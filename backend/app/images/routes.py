@@ -10,7 +10,7 @@ from app.infra.db import get_db, sessionmaker
 from ..models import ImageModelSettings, ImageTask
 from ..identity.site_auth import site_admin
 from .schemas import CreateInput, ImageInput, Resolution, SettingsInput
-from .selection import CAPABILITIES, candidates, priced_spec, request_candidates
+from .selection import CAPABILITIES, candidates, priced_spec, request_candidates, spec_key
 from .tasks import create, dispatch, owned, read, save_outputs, settle
 
 router = APIRouter(prefix="/image-tasks", tags=["images"])
@@ -134,7 +134,7 @@ def test_quote(payload: ImageInput, db=Depends(get_db), actor=Depends(site_admin
     primary = options[0][0]
     context = context_for_workspace(db, actor.id)
     price = resolve_model_quote(db, actor.id, primary.model_id, CAPABILITIES[payload.operation], context=context,
-                                mapping_id=primary.mapping_id, spec_key=f"{size}:{quality}")
+                                 mapping_id=primary.mapping_id, spec_key=spec_key(size, quality))
     credits = amount(exact_charge(1, price) * multiplier(context))
     return {"model_id": str(primary.model_id), "model_name": primary.model_name,
             "size": size, "quality": quality, "credits_per_image": decimal_string(credits)}
