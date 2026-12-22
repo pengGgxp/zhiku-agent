@@ -18,7 +18,7 @@ from app.infra.db import SessionLocal
 from app.model_catalog.providers import lock_model_admission
 from app.model_catalog.routing import execute_with_fallback
 from ..models import BillingSnapshot, ImageTask, UsageEvent
-from .selection import CAPABILITIES, current_connection, request_candidates, transport_snapshot
+from .selection import CAPABILITIES, current_connection, request_candidates, spec_key, transport_snapshot
 
 TERMINAL = {"completed", "partial", "failed", "cancelled", "uncertain", "save_failed"}
 logger = logging.getLogger("app.image_tasks")
@@ -146,15 +146,15 @@ def create(db, access, payload, key, *, agent_tool_execution_id=None):
     check_capacity(db, access.user_id, 1)
     from app.billing.workspace import multiplier, operation_snapshot, resolve_mapping_cost
     capability = CAPABILITIES[payload.operation]
-    spec_key = f"{size}:{quality}"
+    key_for_price = spec_key(size, quality)
     identifier = uuid4()
     billing = operation_snapshot(db, access.user_id, identifier, "image", capabilities=(capability,),
-                                 model_id=primary.model_id, mapping_id=primary.mapping_id, spec_key=spec_key)
+                                 model_id=primary.model_id, mapping_id=primary.mapping_id, spec_key=key_for_price)
     price = billing.context["prices"][capability]
     held = amount(exact_charge(payload.count, price) * multiplier(billing.context))
     authorization_hold(db, access.user_id, access.user_id, identifier, held)
     transports = [{**transport_snapshot(quote, config), "cost": resolve_mapping_cost(
-        db, quote.mapping_id, capability, spec_key=spec_key)} for quote, config in options]
+        db, quote.mapping_id, capability, spec_key=key_for_price)} for quote, config in options]
     snapshot = {"standard_model_id": str(primary.model_id), "model_version": primary.model_version,
                 "timeout": sum(item["timeout"] for item in transports), "candidates": transports,
                 "billing_context": billing.context}

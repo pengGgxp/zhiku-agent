@@ -113,6 +113,13 @@ function validateTiers(tiers: ContextPriceTier[], label: string) {
   }
 }
 
+/** 规格标识：最后一个冒号之前是尺寸（可能是 9:16 这类宽高比），之后是质量或分辨率。 */
+export const specKeyPattern = /^[^\s:]+(?::[^\s:]+)*:[^\s:]+$/;
+
+export function validSpecKey(value: string) {
+  return value.length <= 120 && specKeyPattern.test(value);
+}
+
 /** 只提交已配置的价格；成本可单项覆盖，售价的对话输入/输出必须成对。 */
 export function pricingPayload(draft: ModelPrices, side: PricingSide): PricePayload {
   const { chat, ...others } = draft;
@@ -159,8 +166,8 @@ export function pricingPayload(draft: ModelPrices, side: PricingSide): PricePayl
       const sanitized = [];
       for (const [index, spec] of specs.entries()) {
         const key = spec.key.trim();
-        if (key.length > 120 || !/^[^\s:]+:[^\s:]+$/.test(key) || keys.has(key)) {
-          return { error: `${label}第 ${index + 1} 项须填写唯一的规格标识（尺寸:质量）。` };
+        if (!validSpecKey(key) || keys.has(key)) {
+          return { error: `${label}第 ${index + 1} 项须填写唯一的规格标识（尺寸:质量，如 9:16:2K）。` };
         }
         if (!validUnitSize(spec.unit_size) || spec.credits_per_unit === null || !validCredits(spec.credits_per_unit)) {
           return { error: `${label}规格 ${key} 的积分无效，免费请输入 0。` };

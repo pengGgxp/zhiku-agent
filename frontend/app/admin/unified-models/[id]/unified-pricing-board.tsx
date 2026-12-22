@@ -690,8 +690,9 @@ function SpecEditor({ specs, busy, creditLabel, change }: {
   return <div className="unified-specs">
     {specs.map((spec, index) => <div className="unified-spec-row" key={index}>
       <label className="unified-field">规格标识
-        <input value={spec.key} disabled={busy} placeholder="如 1024x1024:standard"
+        <input value={spec.key} disabled={busy} placeholder="如 1024x1024:high 或 9:16:2K"
           onChange={(event) => change(specs.map((item, i) => i === index ? { ...item, key: event.target.value } : item))} />
+        <span className="unified-field-hint">最后一段是质量或分辨率，前面是尺寸或宽高比。</span>
       </label>
       <label className="unified-field">{creditLabel}
         <input inputMode="decimal" value={spec.credits_per_unit ?? ""} disabled={busy} placeholder="待配置"
