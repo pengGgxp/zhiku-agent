@@ -24,7 +24,7 @@ jobs:
       - run: |
           set -euo pipefail
           export PATH="$HOME/go/bin:$PATH"
-          regctl registry set swr.cn-south-1.myhuaweicloud.com --blob-chunk 1048576 --blob-max 1048576
+          regctl registry set swr.cn-south-1.myhuaweicloud.com --blob-chunk 134217728 --blob-max 536870912
           src=ghcr.io/pengggxp/rag-${{ matrix.source }}@${{ matrix.digest }}
           dst=swr.cn-south-1.myhuaweicloud.com/str1ct/zhiku-${{ matrix.target }}:v0.1.56
           timeout 360 regctl image copy "$src" "$dst"
