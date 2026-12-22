@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { ChevronLeft, ChevronRight, Download, File, FileText, ImageIcon, Loader2, Maximize, Minus, Plus, RotateCcw } from "lucide-react";
 import { downloadFile } from "./api";
 import { Modal } from "./modal";
+import { DocumentReader } from "../features/resources/document-reader";
 import * as Tabs from "../components/ui/tabs";
 import { Tooltip } from "../components/ui/tooltip";
 import { FileReaderSession, fileDownload, fileIdentity, type FileReference } from "./file-preview-access";
@@ -290,7 +291,7 @@ function FileViewer({ file, scope, onClose, restoreFocusSelector, renderParsedVi
               <img src={url} alt={file.name} draggable={false} onError={() => setError("图片未能加载，请重试")} style={{ transform: `translate(${drag.x}px, ${drag.y}px) scale(${zoom})` }} /></div>
               : reader && text !== null ? <div className="file-viewer-reading">
                 {truncated && <p className="file-viewer-note">仅显示部分文字，完整内容请下载查看</p>}
-                <pre className="resource-plain-text">{text}</pre></div>
+                <DocumentReader key={fileIdentity(file)} filename={name} text={text} /></div>
                 : kind === "unsupported" ? <div className="file-viewer-state">
                   <span className="file-viewer-state-icon"><File size={26} strokeWidth={1.4} aria-hidden="true" /></span>
                   <p className="file-viewer-state-title">此格式暂不支持预览</p>
