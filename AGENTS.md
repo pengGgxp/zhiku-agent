@@ -21,7 +21,6 @@
 
 ## 开发行为要求
 
-- 默认由当前助手独立完成开发、检查、测试和交付，不使用子智能体协作开发。
 - 开始修改前先阅读相关代码、配置和现有约定。
 - 优先遵循仓库已有的框架、模块边界、命名和测试模式。
 - 新增或修改代码的注释与 docstring 使用中文；Python docstring 按 Google Python Style Guide 组织，按需包含 Args、Returns、Raises 和 Examples。
