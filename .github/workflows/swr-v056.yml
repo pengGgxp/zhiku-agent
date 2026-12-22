@@ -11,9 +11,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - source: backend
-            target: api
-            digest: sha256:dff3a7f68e0f98c6f4c62f1ca56caa6528c73acb6ec41e49d0637f23c10ee6e5
           - source: web
             target: web
             digest: sha256:bb27edd2dc67559802c0c7c112891306361441f4490ad5044541f8221e378b02
@@ -28,5 +25,8 @@ jobs:
           command -v skopeo || (sudo apt-get update -qq && sudo apt-get install -y skopeo)
           src=ghcr.io/pengggxp/rag-${{ matrix.source }}@${{ matrix.digest }}
           dst=swr.cn-south-1.myhuaweicloud.com/str1ct/zhiku-${{ matrix.target }}:v0.1.56
-          timeout 360 skopeo copy --retry-times 2 --preserve-digests "docker://$src" "docker://$dst"
+          skopeo copy --preserve-digests "docker://$src" "dir:$RUNNER_TEMP/web"
+          for attempt in 1 2 3 4; do
+            timeout 115 skopeo copy --preserve-digests "dir:$RUNNER_TEMP/web" "docker://$dst" && break
+          done
           test "$(docker manifest inspect --verbose "$dst" | jq -er '.Descriptor.digest')" = '${{ matrix.digest }}'
