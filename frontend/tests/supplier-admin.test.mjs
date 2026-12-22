@@ -469,6 +469,8 @@ test("图片能力必须先配好协议与默认规格，才允许启用映射",
 
 test("图片协议细节与重复规格被拒绝", () => {
   const base = { ...draftOf(mapping).image_config, generate: true };
+  assert.equal(imageConfigError({ ...base, specs: [] }), "");
+  assert.match(imageConfigError({ ...base, specs: [], defaults: { generate: { size: "", quality: "high" } } }), /格式/);
   assert.match(imageConfigError({ ...base, protocol: "responses" }), /图片工具模型/);
   assert.match(imageConfigError({ ...base, protocol: "gemini", max_count: 2 }), /只能生成一张/);
   assert.match(imageConfigError({ ...base, specs: [

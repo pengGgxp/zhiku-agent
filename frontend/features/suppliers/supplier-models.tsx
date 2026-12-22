@@ -977,7 +977,9 @@ function MappingDialog({ connection, mapping, catalog, existingAliases, returnUp
             这里只决定“能否调用”，不重复录入售价。
           </p>
           <SupplierImageConfig value={draft.image_config} disabled={busy}
-            change={(image_config) => setDraft({ ...draft, image_config })} />
+            isNew={!mapping} generate={effective.includes("image_generation")} edit={effective.includes("image_edit")}
+            identifiers={[draft.model.trim() || catalogModel?.canonical_model_id || catalogModel?.model_key]}
+            change={(image_config) => setDraft((current) => ({ ...current, image_config }))} />
         </div>
       </fieldset>}
 
