@@ -63,4 +63,32 @@ class ImageDefault(BaseModel):
     quality: str = Field(min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_.-]+$")
 
 
+def effective_image_config(mapping):
+    """空线路动态继承。手动线路保留协议和本地限制，只开放双方均支持的组合。"""
+    standard = (getattr(mapping.catalog_model, "technical_parameters", None) or {}).get("image_config")
+    local = mapping.image_config or {}
+    if not standard or not local:
+        return local or standard or {}
+    base = ImageConfig.model_validate(standard)
+    try:
+        line = ImageConfig.model_validate(local)
+    except ValueError:
+        return {}
+    for op in ("generate", "edit"):
+        if not getattr(base, op) or not getattr(line, op):
+            continue
+        allowed = {(s.size, s.quality) for s in base.specs if s.operation == op} or {base.default_for(op)}
+        line.specs = [s for s in line.specs if s.operation != op or (s.size, s.quality) in allowed]
+        if line.default_for(op) not in allowed:
+            remaining = [s for s in line.specs if s.operation == op]
+            if not remaining:
+                setattr(line, op, False)
+                continue
+            selected = next((s for s in remaining if (s.size, s.quality) == base.default_for(op)), remaining[0])
+            line.defaults[op] = ImageDefault(size=selected.size, quality=selected.quality)
+    line.max_count = min(base.max_count, line.max_count)
+    line.max_references = min(base.max_references, line.max_references)
+    return line.model_dump(mode="json")
+
+
 ImageConfig.model_rebuild()

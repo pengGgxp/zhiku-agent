@@ -32,13 +32,21 @@ import {
 import { PublicModelDialog } from "./public-model-dialog";
 import { supplierReturnPath } from "./public-model-catalog";
 import "./admin-models.css";
+import { emptyThinking, emptyImageConfig, type ThinkingConfig, type ImageConfig } from "../../app/model-types";
+import { ThinkingConfigFields, thinkingConfigError } from "../../app/thinking-config-fields";
+import { SupplierImageConfig } from "../suppliers/supplier-image-config";
+import { imageConfigError } from "../suppliers/supplier-mapping";
+import "../suppliers/supplier-admin.css";
+import "../../app/billing.css";
 
-type Draft = { name: string; modelKey: string; capabilities: ModelCapability[]; parameters: ParameterDraft };
+type Draft = { name: string; modelKey: string; capabilities: ModelCapability[]; parameters: ParameterDraft;
+  thinking?: ThinkingConfig | null; image?: ImageConfig | null };
 
 const blank: Draft = { name: "", modelKey: "", capabilities: [], parameters: parameterDraft() };
 
 function fromModel(model: CatalogModel): Draft {
   return { name: model.name, modelKey: model.model_key, capabilities: [...model.capabilities],
+    thinking: model.technical_parameters.thinking, image: model.technical_parameters.image_config,
     parameters: parameterDraft(model.technical_parameters) };
 }
 
@@ -91,10 +99,18 @@ export function ModelSettingsBoard({ id }: { id: string }) {
   }, [id, isNew, initialKey, reloadKey]);
 
   const dirty = JSON.stringify(draft) !== JSON.stringify(original);
+  const chat = draft.capabilities.includes("chat");
+  const generate = draft.capabilities.includes("image_generation");
+  const edit = draft.capabilities.includes("image_edit");
   useAdminChanges(dirty, busy);
 
   const invalid = useMemo(() => {
     if (!draft.name.trim()) return "请填写模型名称";
+    if (chat && draft.thinking && thinkingConfigError(draft.thinking, true)) return thinkingConfigError(draft.thinking, true);
+    if ((generate || edit) && draft.image) {
+      if ((generate && !draft.image.generate) || (edit && !draft.image.edit)) return "请为已选图片能力启用对应操作";
+      if (imageConfigError(draft.image)) return imageConfigError(draft.image);
+    }
     if (isNew && modelKeyError(draft.modelKey.trim())) return modelKeyError(draft.modelKey.trim());
     return parameterPayload(draft.parameters, original.parameters).error ?? "";
   }, [draft, original, isNew]);
@@ -115,8 +131,11 @@ export function ModelSettingsBoard({ id }: { id: string }) {
     setBusy(true); setError(""); setConflict(false); setReceipt("");
     try {
       const { values } = parameterPayload(draft.parameters, original.parameters);
+      const settings = { ...values,
+        ...(draft.thinking !== original.thinking || (!chat && original.thinking) ? { thinking: chat ? draft.thinking : null } : {}),
+        ...(draft.image !== original.image || (!(generate || edit) && original.image) ? { image_config: generate || edit ? draft.image : null } : {}) };
       const body = { name: draft.name.trim(), capabilities: draft.capabilities,
-        ...(values && Object.keys(values).length ? { technical_parameters: values } : {}) };
+        ...(Object.keys(settings).length ? { technical_parameters: settings } : {}) };
       if (isNew) {
         const created = await createModel({ ...body, model_key: draft.modelKey.trim() });
         router.replace(supplierReturnPath(returnTo, created.id) ?? detailPath(created.id, ""));
@@ -184,6 +203,28 @@ export function ModelSettingsBoard({ id }: { id: string }) {
         </div>
       </section>
 
+      {chat && <section className="unified-section">
+        <div className="unified-section-heading"><h2>思考设置</h2><p>自动继承的线路使用这里的可选档位和默认值。</p></div>
+        <fieldset disabled={busy} className="provider-form-fields">
+          <ThinkingConfigFields value={draft.thinking ?? emptyThinking} allowProviderDefault
+            verified={(model?.canonical_model_id || draft.modelKey) === "openai/gpt-6.3-astra" ? {
+              ...emptyThinking, adapter: "openai", kind: "effort", options: ["low", "medium", "high", "xhigh", "max"]
+                .map((id, i) => ({ id, value: id, label: ["低", "中", "高", "超高", "最高"][i] })) } : undefined}
+            suggestedAdapter={/gemini/i.test(draft.modelKey) ? "gemini" : /claude/i.test(draft.modelKey) ? "anthropic"
+              : /deepseek/i.test(draft.modelKey) ? "deepseek" : "openai"}
+            onChange={(thinking) => setDraft({ ...draft, thinking: thinking.kind === "unconfigured" ? null : thinking,
+              parameters: { ...draft.parameters, supports_reasoning: thinking.kind === "unsupported" ? "false"
+                : thinking.kind === "unconfigured" ? "" : "true" } })} />
+        </fieldset>
+      </section>}
+      {(generate || edit) && <section className="unified-section">
+        <div className="unified-section-heading"><h2>图片规格与质量</h2><p>新线路默认继承，已有手动线路仅使用双方支持的规格。</p></div>
+        <SupplierImageConfig value={draft.image ?? emptyImageConfig} disabled={busy} isNew={isNew && draft.image !== null}
+          generate={generate} edit={edit} identifiers={[model?.canonical_model_id || draft.modelKey]}
+          change={(image) => setDraft((current) => ({ ...current, image }))} />
+        {draft.image && <button type="button" className="secondary" disabled={busy}
+          onClick={() => setDraft({ ...draft, image: null })}>清除标准规格</button>}
+      </section>}
       <section className="unified-section" aria-labelledby="model-parameters-heading">
         <div className="unified-section-heading model-parameter-heading">
           <h2 id="model-parameters-heading">模型参数</h2>
@@ -202,7 +243,7 @@ export function ModelSettingsBoard({ id }: { id: string }) {
               onChange={(event) => setDraft({ ...draft, parameters: { ...draft.parameters, [key]: event.target.value } })} />
           </label>)}
           {booleanParameterKeys.map((key) => <label className="unified-field" key={key}>{booleanParameters[key]}
-            <select value={draft.parameters[key]} disabled={busy}
+            <select value={draft.parameters[key]} disabled={busy || (key === "supports_reasoning" && chat && !!draft.thinking)}
               onChange={(event) => setDraft({ ...draft, parameters: { ...draft.parameters, [key]: event.target.value } })}>
               <option value="">未知</option><option value="true">支持</option><option value="false">不支持</option>
             </select>

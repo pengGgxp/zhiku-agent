@@ -503,8 +503,9 @@ def _merge(current, proposed, manual, allow_manual):
 
 
 def _valid(parameters):
+    from app.model_catalog.parameters import CatalogParameters
     try:
-        TechnicalParameters.model_validate(parameters)
+        CatalogParameters.model_validate(parameters)
     except ValidationError:
         return False
     return True
