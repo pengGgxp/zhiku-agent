@@ -219,8 +219,51 @@ gh run download "$run_id" \
 
 Upload `release-$release_version/zhiku-$release_version.tar.gz` and its
 `.sha256` file to a new `/opt/zhiku/incoming/$release_version/` directory.
-Log into the server and run the release entrypoint. It reads the image
-digests from the verified package and pulls the release images from GHCR.
+
+#### 生产发布前：通过华为云 SWR 预拉取镜像
+
+**先同步并验证，再执行 `deploy-release`。** 正式流水线仍发布到 GHCR，
+不会自动同步 SWR。生产优先使用 `GHCR → Skopeo（GitHub Actions）→ 华为云 SWR → 生产服务器`。
+Skopeo 是复制工具，不是仓库。运维电脑只传发布包和校验文件，不下载或上传镜像。
+
+1. 从校验通过的发布包中读取 `release.json`，核对 `version`、`commit` 和 `images`。
+   按摘要逐项同步：`rag-backend` → `zhiku-api`（API 和 Worker 共用同一摘要时只复制一次），
+   `rag-web` → `zhiku-web`。若服务或摘要发生变化，先确认全部映射，不沿用旧版本摘要。
+2. 在云端运行以下 Bash 片段。使用现有 Actions Secrets `SWR_USERNAME` 和 `SWR_PASSWORD`
+   通过 `docker/login-action` 登录 `swr.cn-south-1.myhuaweicloud.com`，不要输出凭据。
+   `source_ref` 为清单中完整的 `仓库@sha256:…`，`target` 为上述目标仓库名，`version` 含 `v` 前缀。
+
+   ```bash
+   set -euo pipefail
+   digest=${source_ref##*@}
+   [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+   dest="swr.cn-south-1.myhuaweicloud.com/str1ct/${target}:${version}"
+   timeout 300 skopeo copy --retry-times 2 --preserve-digests "docker://$source_ref" "docker://$dest"
+   test "$(skopeo inspect --format '{{.Digest}}' "docker://$dest")" = "$digest"
+   ```
+
+3. 确认每个同步任务都成功。在生产机按相同的 `source_ref` 和 `target` 逐个执行下面的命令。
+   当前生产 Docker 使用 containerd 的 `moby` 命名空间。为同一份内容添加清单引用，
+   不修改发布包。缺少清单引用时部署脚本会尝试直连 GHCR，因此校验失败必须停止。
+
+   ```bash
+   set -euo pipefail
+   digest=${source_ref##*@}
+   [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+   mirror="swr.cn-south-1.myhuaweicloud.com/str1ct/${target}@${digest}"
+   docker pull "$mirror"
+   if ! docker image inspect "$source_ref" >/dev/null 2>&1; then
+     sudo ctr -n moby images tag "$mirror" "$source_ref"
+   fi
+   test "$(docker image inspect -f '{{.Id}}' "$source_ref")" = "$(docker image inspect -f '{{.Id}}' "$mirror")"
+   test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$source_ref")" = "$release_commit"
+   ```
+
+4. 超时、取消、摘要不一致或拉取失败时保持旧版在线，只重试失败项。不要改用本机传镜像。
+   `v0.1.55` 前端同步曾在 `docker push` 阶段超时，改用 [Skopeo 云端复制](https://github.com/pengGgxp/zhiku-agent/actions/runs/51060912652) 后成功。
+   该次任务仅针对旧版前端，不可直接重跑用于新版本。
+
+#### Execute the verified release
 
 ```sh
 # Server preflight and controlled release.
