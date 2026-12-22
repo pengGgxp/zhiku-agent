@@ -34,7 +34,7 @@ def kind(filename, content_type):
     if suffix == ".pptx":
         return "pptx"
     if content_type.startswith("text/") or suffix in {
-        ".md", ".json", ".xml", ".svg", ".js", ".jsx", ".ts", ".tsx", ".py", ".yaml", ".yml", ".toml", ".sh", ".css", ".html",
+        ".md", ".markdown", ".txt", ".json", ".xml", ".svg", ".js", ".jsx", ".ts", ".tsx", ".py", ".yaml", ".yml", ".toml", ".sh", ".css", ".html",
     }:
         return "text"
     return "unsupported"
