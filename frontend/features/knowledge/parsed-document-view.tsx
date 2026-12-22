@@ -3,6 +3,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { CircleAlert, FileText, Loader2 } from "lucide-react";
 import { ApiError, isTemporary, request } from "../../app/api";
+import { DocumentReader } from "../resources/document-reader";
 
 interface ParsedDocument {
   status: string;
@@ -71,7 +72,7 @@ export function ParsedDocumentView({ id, active }: { id: string; active: boolean
   if (status !== "deleted" && text?.trim()) return <div ref={reading} className="file-viewer-reading"
     onScroll={event => { if (active) scrollTop.current = event.currentTarget.scrollTop; }}>
     {content_origin === "ai_assisted" && <p className="file-viewer-note">AI 辅助生成</p>}
-    <pre className="resource-plain-text">{text}</pre>
+    <DocumentReader key={id} text={text} />
   </div>;
 
   const processing = status === "queued" || status === "processing";

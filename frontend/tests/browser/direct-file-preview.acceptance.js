@@ -90,6 +90,9 @@ async page => {
   }
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.getByRole("option", { name: "说明.md", exact: true }).dblclick();
+  await page.getByRole("heading", { name: "直连预览", exact: true }).waitFor();
+  assert(await page.locator(".document-markdown script").count() === 0, "Markdown must not execute HTML");
+  await page.getByRole("button", { name: "源码", exact: true }).click();
   assert(await page.locator(".resource-plain-text").textContent() === "# 直连预览\n<script>alert('NO')</script>\n这是一份测试文件。", "HTML must stay inert text");
   await close();
   await page.getByRole("option", { name: "旧版文件.doc", exact: true }).dblclick();
@@ -145,7 +148,7 @@ async page => {
   const skillOption = page.getByRole("option", { name: "SKILL.md" });
   await skillOption.dblclick();
   await page.getByRole("dialog", { name: "SKILL.md" }).waitFor();
-  assert((await page.locator(".resource-plain-text").textContent()).includes("文件预览验收"), "Skill file did not open as text");
+  assert((await page.locator(".document-markdown").textContent()).includes("文件预览验收"), "Skill file did not open as Markdown");
   await page.screenshot({ path: "output/playwright/issue120/skill-file.png" });
   await close();
   await page.goto(`${app}/?library=50953bcd-fd16-425c-84a5-41ee8235a5ea&view=documents`);
