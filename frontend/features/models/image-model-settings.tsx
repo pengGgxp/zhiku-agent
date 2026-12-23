@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { RefreshCw, Save } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { Plus, RefreshCw, Save, Trash2 } from "lucide-react";
 import { ApiError, request } from "../../lib/http/api";
 import { useAuth } from "../auth/session";
 import { AdminLoad, json, useAdminResource } from "../admin/admin-ui";
@@ -13,6 +13,18 @@ type Settings = { version: number; generate_model_id: string | null; edit_model_
 type Operation = "generate" | "edit";
 type ImageMapping = ModelMapping & { image_config: ImageConfig };
 type TestQuote = { model_id: string; model_name: string; size: string; quality: string; credits_per_image: string };
+type ImagePoolOption = {
+  id: string;
+  model_id: string;
+  operation: Operation;
+  display_name?: string;
+  model_name?: string;
+  description?: string | null;
+  enabled: boolean;
+  agent_selectable: boolean;
+  user_selectable: boolean;
+  is_default: boolean;
+};
 const operations = ["generate", "edit"] as const;
 const capability = { generate: "image_generation", edit: "image_edit" } as const;
 
@@ -48,6 +60,7 @@ export function ImageModelSettings({ state }: { state: (dirty: boolean, busy: bo
   const attemptKey = `rag-image-test:${session.user.id}`;
   const resource = useAdminResource<Settings>("/site/admin/image-models");
   const models = useAdminResource<ImageMapping[]>("/site/admin/model-mappings");
+  const pool = useAdminResource<{ version: number; options: ImagePoolOption[] }>("/site/admin/image-models/options");
   const [form, setForm] = useState<Settings | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -63,6 +76,11 @@ export function ImageModelSettings({ state }: { state: (dirty: boolean, busy: bo
   const [attempt, setAttempt] = useState<{ key: string; payload: string } | null>(null);
   const [restoring, setRestoring] = useState(true);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [poolOperation, setPoolOperation] = useState<Operation>("generate");
+  const [poolModel, setPoolModel] = useState("");
+  const [poolName, setPoolName] = useState("");
+  const [poolDescription, setPoolDescription] = useState("");
+  const [poolBusy, setPoolBusy] = useState(false);
   useEffect(() => {
     let disposed = false;
     setRestoring(true); setTask(null); setAttempt(null); setConfirmation(null);
@@ -128,8 +146,34 @@ export function ImageModelSettings({ state }: { state: (dirty: boolean, busy: bo
     catch (cause) { setError(cause instanceof Error ? cause.message : "测试未完成，可重试查询原请求"); }
     finally { setBusy(false); }
   }
+  async function addPoolOption(event: FormEvent) {
+    event.preventDefault();
+    if (!poolModel || poolBusy) return;
+    setPoolBusy(true); setError("");
+    try {
+      await request("/site/admin/image-models/options", json({ version: pool.data?.version ?? 0,
+        model_id: poolModel, operation: poolOperation, display_name: poolName.trim() || undefined,
+        description: poolDescription.trim() || undefined, enabled: true, agent_selectable: true, user_selectable: true }));
+      setPoolModel(""); setPoolName(""); setPoolDescription(""); await pool.reload();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "添加图片模型失败，请重试"); }
+    finally { setPoolBusy(false); }
+  }
+  async function updatePoolOption(option: ImagePoolOption, changes: Partial<ImagePoolOption>) {
+    if (poolBusy) return;
+    setPoolBusy(true); setError("");
+    try { await request(`/site/admin/image-models/options/${option.id}`, json({ version: pool.data?.version ?? 0, ...changes }, "PUT")); await pool.reload(); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "更新图片模型失败，请重试"); }
+    finally { setPoolBusy(false); }
+  }
+  async function removePoolOption(option: ImagePoolOption) {
+    if (poolBusy || !window.confirm(`移除「${option.display_name || option.model_name || option.model_id}」？`)) return;
+    setPoolBusy(true); setError("");
+    try { await request(`/site/admin/image-models/options/${option.id}`, { method: "DELETE", body: JSON.stringify({ version: pool.data?.version ?? 0 }) }); await pool.reload(); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "移除图片模型失败，请重试"); }
+    finally { setPoolBusy(false); }
+  }
   return <section className="model-form-section image-model-settings"><h2>默认图片模型</h2>
-    <AdminLoad loading={resource.loading || models.loading} error={resource.error || models.error} retry={() => { void resource.reload(); void models.reload(); }}>
+    <AdminLoad loading={resource.loading || models.loading || pool.loading} error={resource.error || models.error || pool.error} retry={() => { void resource.reload(); void models.reload(); void pool.reload(); }}>
       {form && <form onSubmit={event => { event.preventDefault(); void save(); }}>
         <fieldset disabled={busy} className="provider-form-fields"><div className="provider-form-grid">
           {operations.map(operation => <label key={operation}>{operation === "generate" ? "图片生成" : "图片编辑"}
@@ -152,6 +196,27 @@ export function ImageModelSettings({ state }: { state: (dirty: boolean, busy: bo
         {confirmed && <div className="admin-inline-confirm" role="alert"><span>将调用 {confirmed.quote.model_name}，按 {confirmed.quote.credits_per_image} 积分/张计费，生成 1 张，并使用存储与下载额度。</span>
           <button type="button" className="secondary" onClick={() => setConfirmation(null)}>取消</button><button type="button" className="primary" disabled={busy} onClick={() => void test()}>确认付费测试</button></div>}
         {task && <ImageTaskActivity key={task.task_id} initial={task} onUpdate={setTask} />}
+      </details>
+      <details className="model-advanced" open>
+        <summary>图片模型池</summary>
+        <p className="billing-muted">管理员配置可供 Agent 和用户选择的图片模型；默认模型仍由上方设置控制。</p>
+        <div className="image-model-pool-list">
+          {(pool.data?.options ?? []).map(option => <div className="image-model-pool-row" key={option.id}>
+            <div><strong>{option.display_name || option.model_name || option.model_id}</strong><span className="billing-muted">{option.operation === "generate" ? "图片生成" : "图片编辑"}{option.is_default ? " · 默认" : ""}</span>{option.description && <p>{option.description}</p>}</div>
+            <label><input type="checkbox" checked={option.enabled} disabled={poolBusy} onChange={event => void updatePoolOption(option, { enabled: event.target.checked })} />启用</label>
+            <label><input type="checkbox" checked={option.agent_selectable} disabled={poolBusy || !option.enabled} onChange={event => void updatePoolOption(option, { agent_selectable: event.target.checked })} />Agent 可选</label>
+            <label><input type="checkbox" checked={option.user_selectable} disabled={poolBusy || !option.enabled} onChange={event => void updatePoolOption(option, { user_selectable: event.target.checked })} />用户可选</label>
+            <button type="button" className="danger secondary" disabled={poolBusy} onClick={() => void removePoolOption(option)}><Trash2 size={15} />移除</button>
+          </div>)}
+          {(pool.data?.options ?? []).length === 0 && <p className="billing-muted">暂未配置图片模型池。</p>}
+        </div>
+        <form className="provider-form-grid image-model-pool-add" onSubmit={event => void addPoolOption(event)}>
+          <label>模型<select value={poolModel} disabled={poolBusy} onChange={event => setPoolModel(event.target.value)}><option value="">选择标准模型</option>{defaultOptions(models.data ?? [], poolOperation, null).map(model => <option value={model.id} key={model.id}>{model.name}</option>)}</select></label>
+          <label>操作<select value={poolOperation} disabled={poolBusy} onChange={event => setPoolOperation(event.target.value as Operation)}><option value="generate">图片生成</option><option value="edit">图片编辑</option></select></label>
+          <label>显示名称<input value={poolName} disabled={poolBusy} maxLength={80} onChange={event => setPoolName(event.target.value)} placeholder="例如：高质量写实" /></label>
+          <label>用途说明<input value={poolDescription} disabled={poolBusy} maxLength={200} onChange={event => setPoolDescription(event.target.value)} placeholder="例如：适合产品图和人物场景" /></label>
+          <button type="submit" className="secondary" disabled={poolBusy || !poolModel}><Plus size={15} />加入模型池</button>
+        </form>
       </details>
       <details className="model-advanced" onToggle={event => setReviewOpen(event.currentTarget.open)}><summary>待核对图片任务</summary>
         {reviewOpen && <ImageTaskReview />}
