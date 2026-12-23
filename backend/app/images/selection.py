@@ -1,6 +1,7 @@
 """按标准模型选择符合请求规格的图片线路。"""
 from fastapi import HTTPException
 from pydantic import ValidationError
+from sqlalchemy import select
 
 from app.model_catalog.capabilities import ImageConfig
 from app.model_catalog.routing import resolve_candidates
@@ -9,6 +10,47 @@ from .presets import find
 
 
 CAPABILITIES = {"generate": "image_generation", "edit": "image_edit"}
+
+
+def agent_model_options(db, operation):
+    """返回此操作中管理员允许 Agent 显式选择的标准模型。"""
+    from app.models import CatalogModel, ImageModelOption
+
+    rows = db.execute(
+        select(ImageModelOption, CatalogModel)
+        .join(CatalogModel, CatalogModel.id == ImageModelOption.model_id)
+        .where(ImageModelOption.operation == operation, ImageModelOption.enabled.is_(True),
+               ImageModelOption.agent_selectable.is_(True))
+        .order_by(ImageModelOption.sort_order, CatalogModel.name, CatalogModel.id)
+    ).all()
+    return [(option, model) for option, model in rows]
+
+
+def agent_model_allowed(db, operation, model_id):
+    """检查 Agent 显式模型是否仍处于管理员启用并授权的模型池内。"""
+    from app.models import ImageModelOption
+
+    return db.scalar(select(ImageModelOption.model_id).where(
+        ImageModelOption.operation == operation, ImageModelOption.model_id == model_id,
+        ImageModelOption.enabled.is_(True), ImageModelOption.agent_selectable.is_(True))) is not None
+
+
+def resolve_agent_model(db, operation, value):
+    """将 Agent 提供的标准模型 ID 或展示名称解析为 ID。"""
+    from app.models import CatalogModel, ImageModelOption
+    try:
+        from uuid import UUID
+        candidate = UUID(str(value))
+    except (TypeError, ValueError, AttributeError):
+        candidate = None
+    query = select(ImageModelOption.model_id).join(CatalogModel, CatalogModel.id == ImageModelOption.model_id).where(
+        ImageModelOption.operation == operation, ImageModelOption.enabled.is_(True),
+        ImageModelOption.agent_selectable.is_(True))
+    if candidate:
+        query = query.where(ImageModelOption.model_id == candidate)
+    else:
+        query = query.where(CatalogModel.name == str(value))
+    return db.scalar(query)
 
 
 def candidates(db, account_id, operation, model_id=None, *, platform=False):
@@ -73,8 +115,11 @@ def open_specs(options, operation):
     return result
 
 
-def request_candidates(db, account_id, payload):
+def request_candidates(db, account_id, payload, *, agent_only=False):
     """按实际请求确定首选规格及可按同一报价执行的线路。"""
+    if agent_only and payload.model_id is not None and not agent_model_allowed(
+            db, payload.operation, payload.model_id):
+        raise HTTPException(422, "所选图片模型不可用")
     options = candidates(db, account_id, payload.operation, payload.model_id)
     default_size, default_quality = options[0][1].default_for(payload.operation)
     size, quality = payload.size or default_size, payload.quality or default_quality
