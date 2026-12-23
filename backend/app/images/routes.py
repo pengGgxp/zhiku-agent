@@ -108,11 +108,24 @@ def _image_config(db, actor, operation, identifier):
 @admin_router.get("/options")
 def model_options(db=Depends(get_db), actor=Depends(site_admin)):
     row = db.get(ImageModelSettings, 1)
+    # 以标准模型为单位复用保存时的线路、继承配置和默认报价校验。
+    choices = []
+    configs = {}
+    models = select(CatalogModel).where(CatalogModel.retired_at.is_(None)).order_by(CatalogModel.name, CatalogModel.id)
+    for model in db.scalars(models):
+        for operation, capability in CAPABILITIES.items():
+            if capability not in model.capabilities:
+                continue
+            config = _image_config(db, actor, operation, model.id)
+            configs[operation, model.id] = config
+            choices.append({"operation": operation, "model_id": str(model.id), "model_name": model.name,
+                            "available": config is not None, "unavailable_reason": None if config else
+                            "无可用报价，请检查线路、图片规格和默认规格售价"})
     options = []
     query = select(ImageModelOption, CatalogModel).join(CatalogModel).order_by(
         ImageModelOption.operation, ImageModelOption.sort_order, ImageModelOption.model_id)
     for item, model in db.execute(query):
-        config = _image_config(db, actor, item.operation, item.model_id)
+        config = configs.get((item.operation, item.model_id))
         summary = None
         if config:
             size, quality = config.default_for(item.operation)
@@ -122,7 +135,7 @@ def model_options(db=Depends(get_db), actor=Depends(site_admin)):
                            for spec in config.specs if spec.operation == item.operation]}
         options.append({**ImageModelOptionInput.model_validate(item, from_attributes=True).model_dump(mode="json"),
                         "model_name": model.name, "capabilities": model.capabilities, "image_config": summary})
-    return {"version": row.version if row else 0, "options": options}
+    return {"version": row.version if row else 0, "options": options, "candidates": choices}
 
 
 @admin_router.put("/options")

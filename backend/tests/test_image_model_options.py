@@ -5,6 +5,7 @@ def test_admin_image_options(accounts, monkeypatch):
     client, _, _ = configure(accounts, monkeypatch)
     path = "/site/admin/image-models/options"
     data = client.get(path).json()
+    assert len(data.pop("candidates")) == 2
     assert data["version"] == 1
     assert {item["operation"] for item in data["options"]} == {"generate", "edit"}
     for item in data["options"]:
@@ -23,3 +24,23 @@ def test_admin_image_options(accounts, monkeypatch):
     assert not saved.json()["options"][0]["agent_selectable"]
     assert client.put(path, json=data).status_code == 409
     assert client.put("/site/admin/image-models", json={"version": 1, "edit_model_id": None}).status_code == 409
+
+
+def test_inherited_image_candidates(accounts, monkeypatch):
+    from sqlalchemy import select
+    from app.models import CatalogModel, SiteModelProvider
+
+    client, db, _ = configure(accounts, monkeypatch)
+    standard = db.scalar(select(CatalogModel).where(CatalogModel.name == "Test images"))
+    line = db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == standard.id))
+    standard.technical_parameters = {"image_config": line.image_config}
+    line.image_config = {}
+    db.commit()
+    path = "/site/admin/image-models/options"
+    choices = client.get(path).json()["candidates"]
+    assert {item["operation"] for item in choices if item["available"]} == {"generate", "edit"}
+    line.enabled = False
+    db.commit()
+    choices = client.get(path).json()["candidates"]
+    assert len(choices) == 2
+    assert all(not item["available"] and item["unavailable_reason"] for item in choices)
