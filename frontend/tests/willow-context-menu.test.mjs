@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const explorer = readFileSync(new URL("../features/resources/willow/willow-explorer.tsx", import.meta.url), "utf8");
+const menu = readFileSync(new URL("../features/resources/willow/willow-context-menu.ts", import.meta.url), "utf8");
 const menuStyle = readFileSync(new URL("../features/resources/willow/willow-menu.css", import.meta.url), "utf8");
 const pageStyle = readFileSync(new URL("../features/resources/willow/willow.css", import.meta.url), "utf8");
 // 页面标题现在由正式资源页持有：`/resource-willow` 只做一次 307 转发。
@@ -20,11 +21,11 @@ const page = readFileSync(new URL("../app/resources/page.tsx", import.meta.url),
 
 /** 取 `const menuOptions = ...` 的完整定义（到下一个顶层声明为止）。 */
 function menuOptionsSource() {
-  const start = explorer.indexOf("export const menuOptions");
+  const start = menu.indexOf("export const menuOptions");
   assert.ok(start >= 0, "找不到 menuOptions 定义");
-  const end = explorer.indexOf("\n};", start);
+  const end = menu.indexOf("\n};", start);
   assert.ok(end > start, "menuOptions 定义不完整");
-  return explorer.slice(start, end + 3);
+  return menu.slice(start, end + 3);
 }
 
 /** 取某一个 mode 分支的返回内容，避免跨模式误判。 */
@@ -54,10 +55,10 @@ test("空白区右键提供新建文件夹与新建文件，并保留粘贴", ()
 });
 
 test("空白区的两个新建项接入本页新建对话框，不使用 SVAR 内建命名弹窗", () => {
-  const start = explorer.indexOf("export function createMenuOptions(");
+  const start = menu.indexOf("export function createMenuOptions(");
   assert.ok(start >= 0, "缺少 createMenuOptions");
-  const end = explorer.indexOf("\n}", start);
-  const factory = explorer.slice(start, end + 2);
+  const end = menu.indexOf("\n}", start);
+  const factory = menu.slice(start, end + 2);
   assert.match(factory, /if \(mode === "body"\)/, "body 模式必须补 handler");
   assert.match(factory, /option\.id !== "new-folder"/, "新建文件夹要挂 handler");
   assert.match(factory, /option\.id !== "new-file"/, "新建文件要挂 handler");
@@ -103,10 +104,10 @@ test("保留真实可用的其它动作与快捷键：F2 重命名、Delete 删�
 test("F2 不是 SVAR 内置键，必须由菜单项的 handler 承接", () => {
   // store 的 hotkeys() 只内置 ctrl+c / ctrl+x / ctrl+v / delete 与它写死的 ctrl+r、ctrl+d，
   // F2 会落到 `_.handler?.(...)`；没有 handler 的话快捷键按下去没有任何反应。
-  const start = explorer.indexOf("export function createMenuOptions(");
+  const start = menu.indexOf("export function createMenuOptions(");
   assert.ok(start >= 0, "缺少 createMenuOptions");
-  const end = explorer.indexOf("\n}", start);
-  const factory = explorer.slice(start, end);
+  const end = menu.indexOf("\n}", start);
+  const factory = menu.slice(start, end);
   assert.match(factory, /option\.id !== "rename"/, "只给重命名项挂 handler");
   assert.match(factory, /handler: \(/, "重命名项必须有 handler");
   assert.match(factory, /rename\(/, "handler 必须调用本页的重命名对话框");

@@ -1,0 +1,61 @@
+/**
+ * 界面文案统一用中文。
+ *
+ * SVAR 自带 `cn` 包是机翻（“添新”“伯爵”“成立”），这里按官方 `en` 包的键逐条覆盖；
+ * 键必须与 `@svar-ui/filemanager-locales/locales/en.js` 和 grid / uploader 包一致，
+ * 漏键会直接回落到英文原文，因此宁可写全，不按“当前用到”裁剪。
+ */
+export const words = {
+  filemanager: {
+    "My files": "我的资源",
+    "Add New": "新建",
+    Ok: "确定",
+    Cancel: "取消",
+    "Delete files": "删除文件",
+    Files: "文件",
+    Folder: "文件夹",
+    "Back to parent folder": "返回上一级",
+    Information: "信息",
+    Found: "找到",
+    "Are you sure you want to delete these items:": "确认删除以下项目：",
+    "Enter file name": "输入文件名",
+    "Enter folder name": "输入文件夹名",
+    Result: "结果",
+    Search: "搜索",
+    "Search results in": "搜索范围",
+    "Add new file": "新建文件",
+    "Add new folder": "新建文件夹",
+    "Upload file": "上传文件",
+    Size: "大小",
+    Name: "名称",
+    Type: "类型",
+    Date: "修改时间",
+    Rename: "重命名",
+    Cut: "剪切",
+    Delete: "删除",
+    Copy: "复制",
+    Paste: "粘贴",
+    Download: "下载",
+    Count: "数量",
+    folder: "文件夹",
+    folders: "文件夹",
+    file: "文件",
+    files: "文件",
+    "Multiple files": "多个文件",
+    multiple: "多个",
+    Preview: "预览",
+    of: "共",
+    used: "已用",
+    "Select file or folder to view details": "选择一个文件或文件夹查看详情",
+    "Looks like nothing is here": "这里还没有内容",
+    "Unknown file": "未知文件",
+    "A miniature file preview": "文件预览",
+    "New folder": "新建文件夹",
+    "New file": "新建文件",
+  },
+  grid: { selected: "已选中" },
+  uploader: {
+    "Drop files here or": "把文件拖到这里，或",
+    "select files": "选择文件",
+  },
+};

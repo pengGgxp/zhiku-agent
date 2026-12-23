@@ -19,12 +19,12 @@ const page = readFileSync(new URL("../app/resources/page.tsx", import.meta.url),
 const redirect = readFileSync(new URL("../app/resource-willow/route.ts", import.meta.url), "utf8");
 
 /** 取某个函数/常量的源码片段（到下一个顶层声明为止）。 */
-function block(start, endMarker = "\n}") {
-  const index = explorer.indexOf(start);
+function block(start, endMarker = "\n}", source = explorer) {
+  const index = source.indexOf(start);
   assert.ok(index >= 0, `找不到 ${start}`);
-  const end = explorer.indexOf(endMarker, index);
+  const end = source.indexOf(endMarker, index);
   assert.ok(end > index, `${start} 的定义不完整`);
-  return explorer.slice(index, end + endMarker.length);
+  return source.slice(index, end + endMarker.length);
 }
 
 test("WillowExplorer 通过可选 select 进入选择器模式，页面不传", () => {
@@ -64,7 +64,8 @@ test("选择器不提供新建/上传/重命名/删除，页面保留全部动�
 });
 
 test("选择器的右键菜单只留下载", () => {
-  const picker = block("export const pickerMenuOptions", "\n};");
+  const menu = readFileSync(new URL("../features/resources/willow/willow-context-menu.ts", import.meta.url), "utf8");
+  const picker = block("export const pickerMenuOptions", "\n};", menu);
   assert.match(picker, /mode === "file"/, "只有文件给菜单项");
   assert.match(picker, /id: "download"/, "保留下载");
   for (const id of ["rename", "delete", "copy", "move", "paste", "new-folder", "new-file"]) {
