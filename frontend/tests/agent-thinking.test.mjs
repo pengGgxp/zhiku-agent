@@ -10,7 +10,7 @@ import { resolveAgentExtensions } from "../features/chat/agent-extensions.ts";
 const options = ["low", "medium", "high", "xhigh", "max"].map(id => ({ id, label: id, detail: "" }));
 const astra = { kind: "effort", source: "inherited", version: 41, default_option_id: null, options };
 const manual = { ...astra, source: "manual", default_option_id: "medium" };
-const workspace = readFileSync(new URL("../app/chat-workspace.tsx", import.meta.url), "utf8");
+const workspace = readFileSync(new URL("../features/chat/chat-workspace.tsx", import.meta.url), "utf8");
 const picker = readFileSync(new URL("../features/models/request-model-picker.tsx", import.meta.url), "utf8");
 const selectionSource = workspace.match(/^function chatModelSelection\([^]*?^\}/m)?.[0];
 assert.ok(selectionSource, "请求参数使用工作区现有序列化函数");

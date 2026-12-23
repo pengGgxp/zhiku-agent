@@ -3,17 +3,17 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronRight, CircleAlert, CircleDashed, CornerDownLeft, ExternalLink, FileText, Loader2, Search, Sparkles, Square } from "lucide-react";
 import { ShimmeringText } from "@animate-ui/react/primitives/texts/shimmering";
-import { AnimatePresence, Motion } from "../components/ui/motion";
-import { ApiError, request } from "../lib/http/api";
+import { AnimatePresence, Motion } from "../../components/ui/motion";
+import { ApiError, request } from "../../lib/http/api";
 import Link from "next/link";
-import { latestImageTask } from "../features/images/image-task-state";
-import { ImageTaskActivity, type ImageTaskResult } from "../features/images/image-task-result";
-import { PreviewResultAction, type Preview } from "../features/cloud-computer/cloud-preview";
+import { latestImageTask } from "../images/image-task-state";
+import { ImageTaskActivity, type ImageTaskResult } from "../images/image-task-result";
+import { PreviewResultAction, type Preview } from "../cloud-computer/cloud-preview";
 import { processHeadline } from "./conversation-display";
-import type { WorkspaceFileReference } from "../features/resources/workspace-file-link";
+import type { WorkspaceFileReference } from "../resources/workspace-file-link";
 import { useMessageFiles } from "./conversation-files";
-import { McpConnectionProposal } from "../features/chat/mcp-connection-proposal";
-import { PluginProposal } from "../features/chat/plugin-proposal";
+import { McpConnectionProposal } from "./mcp-connection-proposal";
+import { PluginProposal } from "./plugin-proposal";
 
 export type SavedDocument = {
   save_id: string; document_id: string; knowledge_base_id: string; filename: string;

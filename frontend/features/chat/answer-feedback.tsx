@@ -2,8 +2,8 @@
 
 import { FormEvent, useState } from "react";
 import { Loader2, ThumbsDown, ThumbsUp } from "lucide-react";
-import { request } from "../lib/http/api";
-import { Modal } from "../components/ui/modal";
+import { request } from "../../lib/http/api";
+import { Modal } from "../../components/ui/modal";
 
 export type Feedback = {
   id: string;

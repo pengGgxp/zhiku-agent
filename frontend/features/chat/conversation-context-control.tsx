@@ -2,8 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Check, CircleAlert, CircleGauge, Loader2, Minimize2, RefreshCw, X } from "lucide-react";
-import { Dialog } from "../components/ui/dialog";
-import { Tooltip } from "../components/ui/tooltip";
+import { Dialog } from "../../components/ui/dialog";
+import { Tooltip } from "../../components/ui/tooltip";
 
 export type ConversationContextState = {
   estimatedInputTokens: number | null;

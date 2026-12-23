@@ -53,8 +53,8 @@ test("设备上传、拖放、粘贴及资源选择共用 MIME、数量和大小
 });
 
 test("发送和补充请求提交明确 PDF 模式；历史用服务端标记，音频只走授权下载", () => {
-  const workspace = readFileSync(new URL("../app/chat-workspace.tsx", import.meta.url), "utf8");
-  const attachments = readFileSync(new URL("../app/chat-attachments.tsx", import.meta.url), "utf8");
+  const workspace = readFileSync(new URL("../features/chat/chat-workspace.tsx", import.meta.url), "utf8");
+  const attachments = readFileSync(new URL("../features/chat/chat-attachments.tsx", import.meta.url), "utf8");
   assert.match(workspace, /attachment_modes: media\.modes/);
   assert.match(workspace, /attachment_modes: draftMedia\.modes/);
   assert.match(workspace, /addAttachmentFiles\(Array\.from\(event\.dataTransfer\.files\)\)/);

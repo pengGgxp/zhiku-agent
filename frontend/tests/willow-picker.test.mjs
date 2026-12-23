@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const explorer = readFileSync(new URL("../features/resources/willow/willow-explorer.tsx", import.meta.url), "utf8");
-const attachments = readFileSync(new URL("../app/chat-attachments.tsx", import.meta.url), "utf8");
+const attachments = readFileSync(new URL("../features/chat/chat-attachments.tsx", import.meta.url), "utf8");
 const page = readFileSync(new URL("../app/resources/page.tsx", import.meta.url), "utf8");
 const redirect = readFileSync(new URL("../app/resource-willow/route.ts", import.meta.url), "utf8");
 
@@ -76,15 +76,15 @@ test("选择器的右键菜单只留下载", () => {
 });
 
 test("聊天附件改用新选择器，回调签名保持一致", () => {
-  assert.match(attachments, /import \{ WillowExplorer \} from "\.\.\/features\/resources\/willow\/willow-explorer"/,
+  assert.match(attachments, /import \{ WillowExplorer \} from "\.\.\/resources\/willow\/willow-explorer"/,
     "附件面板使用新选择器");
-  assert.doesNotMatch(attachments, /from "\.\/resource-library"/, "不再引入旧资源库组件");
+  assert.doesNotMatch(attachments, /from "[^"]*\/resource-library"/, "不再引入旧资源库组件");
   assert.match(attachments, /<WillowExplorer select=\{async item => \{ await select\(item\); setOpen\(false\); setLibrary\(false\); \}\} \/>/,
     "选择成功后关闭弹窗，与旧行为一致");
   // 附件仍按资源 ID 去重与建立引用，签名必须还能收到完整 ResourceFile。
   assert.match(attachments, /select: \(item: ResourceFile\) => Promise<void>/, "回调签名保持");
   // 选择结果仍走同一套附件建立流程（按资源 ID 去重 + POST /resources/{id}/attachment）。
-  const workspace = readFileSync(new URL("../app/chat-workspace.tsx", import.meta.url), "utf8");
+  const workspace = readFileSync(new URL("../features/chat/chat-workspace.tsx", import.meta.url), "utf8");
   assert.match(workspace, /attachments\.selectResource\(item,/, "调用方仍按资源条目处理");
   assert.match(attachments, /`\/resources\/\$\{item\.id\}\/attachment`/, "仍按资源 ID 建立附件引用");
 });

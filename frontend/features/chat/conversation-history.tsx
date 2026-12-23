@@ -4,12 +4,12 @@ import { useEffect, useRef, useState } from "react";
 import { Highlight, HighlightItem } from "@animate-ui/react/primitives/effects/highlight";
 import { spring } from "@animate-ui/react/utils/motion";
 import { CalendarDays, Check, Library, Loader2, MoreHorizontal, Paperclip, Pencil, Pin, Search, Trash2, X } from "lucide-react";
-import { request } from "../lib/http/api";
-import { Modal } from "../components/ui/modal";
-import { Tooltip } from "../components/ui/tooltip";
-import { Motion, springPress } from "../components/ui/motion";
-import { SelectionHighlight, SelectionHighlightItem } from "../components/ui/selection-list";
-import { FilterMenu } from "../components/ui/filter-menu";
+import { request } from "../../lib/http/api";
+import { Modal } from "../../components/ui/modal";
+import { Tooltip } from "../../components/ui/tooltip";
+import { Motion, springPress } from "../../components/ui/motion";
+import { SelectionHighlight, SelectionHighlightItem } from "../../components/ui/selection-list";
+import { FilterMenu } from "../../components/ui/filter-menu";
 import "./conversation-management.css";
 
 export type HistoryItem = {

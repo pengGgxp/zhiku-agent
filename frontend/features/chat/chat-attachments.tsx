@@ -2,26 +2,26 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Download, FileAudio, FileImage, FileText, Files, Loader2, Paperclip, RotateCw, X } from "lucide-react";
-import { downloadFile, request } from "../lib/http/api";
-import { Tooltip } from "../components/ui/tooltip";
-import { Motion, springPress } from "../components/ui/motion";
-import { Modal } from "../components/ui/modal";
-import { WillowExplorer } from "../features/resources/willow/willow-explorer";
-import type { ResourceFile } from "../features/resources/willow/willow-api";
-import { ResourceNotice } from "../features/resources/resource-notice";
-import { FilePreview, InlineFileImage } from "../features/resources/resource-preview";
+import { downloadFile, request } from "../../lib/http/api";
+import { Tooltip } from "../../components/ui/tooltip";
+import { Motion, springPress } from "../../components/ui/motion";
+import { Modal } from "../../components/ui/modal";
+import { WillowExplorer } from "../resources/willow/willow-explorer";
+import type { ResourceFile } from "../resources/willow/willow-api";
+import { ResourceNotice } from "../resources/resource-notice";
+import { FilePreview, InlineFileImage } from "../resources/resource-preview";
 import { audioExtensions, documentExtensions, imageExtensions } from "./attachment-formats";
 import { mediaKind, pdfModeLabel, supportsMedia, validateMediaBatch,
-  type ChatAttachment, type MediaModel, type PdfInputMode } from "../features/chat/agent-media";
-import { useAuth } from "../features/auth/session";
+  type ChatAttachment, type MediaModel, type PdfInputMode } from "./agent-media";
+import { useAuth } from "../auth/session";
 // 资源选择器与正式资源页共用同一个组件。组件自身不带样式，页面那边是逐页
 // import 的；聊天弹窗里也要引入，否则选择器进来是一堆没有布局的原生列表。
 import "@svar-ui/react-filemanager/all.css";
-import "../features/resources/willow/willow.css";
-import "../features/resources/willow/willow-menu.css";
+import "../resources/willow/willow.css";
+import "../resources/willow/willow-menu.css";
 import "./chat-attachments.css";
 
-export type { ChatAttachment } from "../features/chat/agent-media";
+export type { ChatAttachment } from "./agent-media";
 type DraftAttachment = {
   key: string; file: File; attachment?: ChatAttachment; status: "uploading" | "ready" | "failed"; error?: string;
   existing?: boolean;

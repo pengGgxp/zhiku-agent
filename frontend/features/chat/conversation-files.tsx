@@ -2,14 +2,14 @@
 
 import { createContext, useCallback, useContext, useId, useState, type ReactNode } from "react";
 import { Download, FileText, Loader2 } from "lucide-react";
-import { downloadFile } from "../lib/http/api";
-import { useAuth } from "../features/auth/session";
-import { InlineFileImage } from "../features/resources/resource-preview";
-import { Tooltip } from "../components/ui/tooltip";
+import { downloadFile } from "../../lib/http/api";
+import { useAuth } from "../auth/session";
+import { InlineFileImage } from "../resources/resource-preview";
+import { Tooltip } from "../../components/ui/tooltip";
 import { activityFiles, activityItem, type ToolEvent } from "./conversation-display";
-import { latestImageTask } from "../features/images/image-task-state";
-import type { ImageTaskResult } from "../features/images/image-task-result";
-import { plainLinkClick, useResourceFilePreview } from "../features/resources/resource-file-link";
+import { latestImageTask } from "../images/image-task-state";
+import type { ImageTaskResult } from "../images/image-task-result";
+import { plainLinkClick, useResourceFilePreview } from "../resources/resource-file-link";
 import "./conversation-files.css";
 
 type FileContextValue = ReturnType<typeof useResourceFilePreview> & {

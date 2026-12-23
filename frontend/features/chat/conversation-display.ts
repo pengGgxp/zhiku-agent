@@ -1,7 +1,7 @@
 import type { ConversationActivityItem, KnowledgeBaseResult, SavedDocument } from "./conversation-activity";
-import type { ImageTaskResult } from "../features/images/image-task-result";
-import type { Preview } from "../features/cloud-computer/cloud-preview";
-import type { WorkspaceFileReference } from "../features/resources/workspace-file-link";
+import type { ImageTaskResult } from "../images/image-task-result";
+import type { Preview } from "../cloud-computer/cloud-preview";
+import type { WorkspaceFileReference } from "../resources/workspace-file-link";
 import type { ChatAttachment } from "./chat-attachments";
 import type { MentionDocument, MentionKnowledgeBase, MentionResource } from "./document-mention-menu";
 

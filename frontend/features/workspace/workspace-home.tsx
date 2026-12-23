@@ -1,22 +1,22 @@
 "use client";
 
 import Link from "next/link";
-import { ChatWorkspace } from "./chat-workspace";
-import { Modal } from "../components/ui/modal";
-import { FilePreview } from "../features/resources/resource-preview";
-import { request } from "../lib/http/api";
-import { useAuth } from "../features/auth/session";
-import { RetrievalPanel } from "../features/knowledge/retrieval/retrieval-panel";
-import { useUiStore } from "../features/workspace/ui-store";
-import { WorkspaceNavigation, WorkspaceShell } from "../features/workspace/workspace-shell";
-import { KnowledgeNavigation } from "../features/knowledge/knowledge-navigation";
-import { WorkspaceHeader, WorkspaceSkeleton } from "../features/workspace/workspace-header";
-import { useDocumentUploads } from "../features/knowledge/uploads/document-uploads";
-import { documentIssue, documentRetryLabel, viewFromParams, workspaceScreen } from "../features/workspace/workspace-types";
-import { bytes as formatBytes } from "../features/resources/storage-types";
-import { DocumentTableSkeleton } from "../features/knowledge/document-table-skeleton";
-import { ParsedDocumentView } from "../features/knowledge/parsed-document-view";
-import { cacheDocuments, cacheLibraries, readCachedDocuments, readCachedLibraries } from "../features/knowledge/workspace-cache";
+import { ChatWorkspace } from "../chat/chat-workspace";
+import { Modal } from "../../components/ui/modal";
+import { FilePreview } from "../resources/resource-preview";
+import { request } from "../../lib/http/api";
+import { useAuth } from "../auth/session";
+import { RetrievalPanel } from "../knowledge/retrieval/retrieval-panel";
+import { useUiStore } from "./ui-store";
+import { WorkspaceNavigation, WorkspaceShell } from "./workspace-shell";
+import { KnowledgeNavigation } from "../knowledge/knowledge-navigation";
+import { WorkspaceHeader, WorkspaceSkeleton } from "./workspace-header";
+import { useDocumentUploads } from "../knowledge/uploads/document-uploads";
+import { documentIssue, documentRetryLabel, viewFromParams, workspaceScreen } from "./workspace-types";
+import { bytes as formatBytes } from "../resources/storage-types";
+import { DocumentTableSkeleton } from "../knowledge/document-table-skeleton";
+import { ParsedDocumentView } from "../knowledge/parsed-document-view";
+import { cacheDocuments, cacheLibraries, readCachedDocuments, readCachedLibraries } from "../knowledge/workspace-cache";
 import type {
   Health,
   KnowledgeBase,
@@ -24,15 +24,15 @@ import type {
   Preview,
   SourceDocument,
   WorkspaceScreen,
-} from "../features/workspace/workspace-types";
+} from "./workspace-types";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { AnimatePresence } from "motion/react";
-import { Motion, springPress, springToast } from "../components/ui/motion";
+import { Motion, springPress, springToast } from "../../components/ui/motion";
 import { transition as motionTransition } from "@animate-ui/react/utils/motion";
-import { FilterMenu } from "../components/ui/filter-menu";
-import { SearchInput } from "../components/ui/search-input";
-import { SelectionHighlight, SelectionHighlightItem, moveSelectionFocus } from "../components/ui/selection-list";
-import { Tooltip } from "../components/ui/tooltip";
+import { FilterMenu } from "../../components/ui/filter-menu";
+import { SearchInput } from "../../components/ui/search-input";
+import { SelectionHighlight, SelectionHighlightItem, moveSelectionFocus } from "../../components/ui/selection-list";
+import { Tooltip } from "../../components/ui/tooltip";
 import { spring } from "@animate-ui/react/utils/motion";
 import { FormEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
