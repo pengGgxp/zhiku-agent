@@ -215,6 +215,37 @@ def test_rerank_runs_after_scope_cap_and_preserves_fallback(isolated_retrieval_c
         assert snapshot.status == "usage_missing"
 
 
+@pytest.mark.parametrize("case", ["claimed", "resume", "replaced", "deleted", "uncertain"])
+def test_interrupted_rebuild_respects_claim_and_revision(isolated_retrieval_client, monkeypatch, case):
+    from contextlib import nullcontext
+    from uuid import uuid4
+    from app.knowledge.ingestion import recovery
+
+    _, db, account_id = isolated_retrieval_client
+    document = add_document(db, add_library(db, account_id), "preserve ready index")
+    document.original_revision = uuid4()
+    db.flush()
+    job = IngestionJob(document_id=document.id, state=JobState.RUNNING, phase="indexing",
+                       original_hash=document.content_hash, original_revision=document.original_revision,
+                       embedding_rebuild=True, embedding_submitting=case == "uncertain", submission_pending=False)
+    db.add(job)
+    db.flush()
+    if case == "replaced":
+        document.original_revision = uuid4()
+    elif case == "deleted":
+        document.status = DocumentStatus.DELETED
+    db.commit()
+    monkeypatch.setattr(recovery, "worker_claim", lambda *_: nullcontext(case != "claimed"))
+    recovery.recover_interrupted_ingestion(db)
+    recovery.recover_interrupted_ingestion(db)
+    assert job.state == {"claimed": JobState.RUNNING, "resume": JobState.QUEUED,
+                         "uncertain": JobState.FAILED}.get(case, JobState.CANCELLED)
+    assert job.submission_pending == (case == "resume")
+    assert document.status == (DocumentStatus.DELETED if case == "deleted" else DocumentStatus.READY)
+    if case == "uncertain":
+        assert job.failure["code"] == "needs_reconciliation"
+
+
 def test_reindex_failed_commit_never_publishes(isolated_retrieval_client, monkeypatch):
     client, db, account_id = isolated_retrieval_client
     document = add_document(db, add_library(db, account_id), "not committed")

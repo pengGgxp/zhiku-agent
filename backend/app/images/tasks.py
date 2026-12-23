@@ -333,6 +333,8 @@ def run(identifier, factory=None, *, agent_tool_execution_id=None, check_active=
                 images, request_id, usage = execute_with_fallback(transports, invoke)
             # 结算和取消都先锁定任务，再锁定账户。
             row = db.get(ImageTask, identifier, with_for_update=True, populate_existing=True)
+            if not row or row.settled or row.status not in ("running", "uncertain"):
+                return
             row.upstream_request_id, row.usage = request_id or None, usage
             # 先持久化已校验图片，再尝试交付到对象存储。
             # 私有加密暂存会在资源提交时移除。
@@ -344,15 +346,20 @@ def run(identifier, factory=None, *, agent_tool_execution_id=None, check_active=
             notify(row, on_progress)
         except ImageRejected as exc:
             db.rollback()
-            row = db.get(ImageTask, identifier, with_for_update=True)
+            row = db.get(ImageTask, identifier, with_for_update=True, populate_existing=True)
+            if not row or row.settled or row.status not in ("running", "uncertain"):
+                return
             settle(db, row, 0)
             row.status, row.error = ("cancelled", None) if row.cancel_requested else ("failed", str(exc))
             db.commit()
             return
         except Exception as exc:
-            logger.warning("Image task result uncertain: task=%s error_type=%s", identifier, type(exc).__name__)
             db.rollback()
-            row = db.get(ImageTask, identifier, with_for_update=True)
+            row = db.get(ImageTask, identifier, with_for_update=True, populate_existing=True)
+            # 结算可能已提交。保留加密暂存供恢复任务交付，不覆盖已核对的终态。
+            if not row or row.settled or row.status not in ("running", "uncertain"):
+                return
+            logger.warning("Image task result uncertain: task=%s error_type=%s", identifier, type(exc).__name__)
             if isinstance(exc, ImageUncertain) and exc.request_id:
                 row.upstream_request_id = exc.request_id
             row.status, row.error = "uncertain", "图片生成结果尚未确认，请联系管理员核对，勿重复生成"
@@ -414,15 +421,17 @@ def _save_outputs(identifier, factory):
             row.error = "未返回可保存的图片，未扣除生成积分" if not outputs else None
             db.commit()
         except Exception as exc:
-            logger.warning("Image delivery failed: task=%s error_type=%s", identifier, type(exc).__name__)
             db.rollback()
+            # 回执丢失时文件可能已被正式引用，只有确认交付未完成才允许补偿。
+            row = db.get(ImageTask, identifier, with_for_update=True, populate_existing=True)
+            if not row or row.status not in ("saving", "save_failed"):
+                return
+            logger.warning("Image delivery failed: task=%s error_type=%s", identifier, type(exc).__name__)
             for key in uploaded:
                 try:
                     delete_object(key)
                 except Exception:
                     pass
-            row = db.get(ImageTask, identifier, with_for_update=True)
-            if row.status in ("saving", "save_failed"):
-                row.status, row.error = "save_failed", "图片已生成但尚未保存，请恢复权限或空间后重试保存，无需再次生成"
+            row.status, row.error = "save_failed", "图片已生成但尚未保存，请恢复权限或空间后重试保存，无需再次生成"
             db.commit()
             return
