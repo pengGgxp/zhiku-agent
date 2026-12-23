@@ -1,6 +1,8 @@
 name: SWR v0.1.57
 
 on:
+  push:
+    branches: [ops/swr-v057]
   workflow_dispatch:
 
 permissions: {}
