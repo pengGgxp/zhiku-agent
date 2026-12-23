@@ -1,5 +1,7 @@
 "use client";
 
+import { mergeHeldText, prepareTurn, type HeldInput } from "./chat-draft";
+import { usePendingInputs } from "./use-pending-inputs";
 import { applyMessageEvent, recoveryStatus, upsert } from "./message-stream";
 import { AnswerMarkdown } from "./answer-markdown";
 import type { Citation, Trace, Message } from "./message-types";
@@ -52,7 +54,7 @@ import { RequestModelPicker } from "../models/request-model-picker";
 import { ExtensionPicker } from "../extensions/extension-picker";
 import { ExtensionSlashMenu, type SlashMenuHandle } from "../extensions/extension-slash-menu";
 import type { ExtensionSelection } from "../extensions/extension-data";
-import { DocumentMentionMenu, type MentionMenuHandle, type MentionReference } from "./document-mention-menu";
+import { DocumentMentionMenu, type MentionMenuHandle } from "./document-mention-menu";
 import { ConversationActivity } from "./conversation-activity";
 import { MessageFileProvider, MessageFiles } from "./conversation-files";
 import { PreviewSurface, type Preview as CloudPreview } from "../cloud-computer/cloud-preview";
@@ -136,8 +138,6 @@ type Generation = {
   requestId: string;
   epoch: number;
 };
-type HeldInput = { id: string; text: string; turn?: string; immediate?: boolean;
-  attachments?: ChatAttachment[]; mentions?: DraftMention[]; error?: string };
 
 function questionText(text: string, mentions: PositionedMention[]) {
   if (!text) return null;
@@ -329,23 +329,8 @@ export function ChatWorkspace({
   const draftRouteKey = draftPrefix + (conversationId ?? (libraryId ? `new-library:${libraryId}` : "new"));
   const draftLibrary = libraryId ? libraries.find(item => item.id === libraryId && item.status !== "archived") : undefined;
   const libraryEntryBlocked = !!libraryId && (libraryLoading || libraryError || !draftLibrary);
-  const [heldScope, setHeldScope] = useState("");
-  const [held, setHeld] = useState<HeldInput[]>([]);
   const inputScope = conversation ? `${draftPrefix}${conversation.id}:pending` : `${draftRouteKey}:pending`;
-  const heldInputs = heldScope === inputScope ? held : [];
-  useEffect(() => {
-    let items: HeldInput[] = [];
-    try { items = JSON.parse(sessionStorage.getItem(inputScope) ?? "[]"); } catch { /* Recover the empty list. */ }
-    setHeld(Array.isArray(items) ? items : []);
-    setHeldScope(inputScope);
-  }, [inputScope]);
-  useEffect(() => {
-    if (heldScope !== inputScope) return;
-    try {
-      if (held.length) sessionStorage.setItem(inputScope, JSON.stringify(held));
-      else sessionStorage.removeItem(inputScope);
-    } catch { /* Storage is optional. */ }
-  }, [held, heldScope, inputScope]);
+  const { heldScope, held, heldInputs, setHeld } = usePendingInputs(inputScope);
   const draftKey = useRef(draftRouteKey);
   const librarySeed = useRef<string | null>(null);
   const draftReady = useRef(false);
@@ -359,16 +344,7 @@ export function ChatWorkspace({
     attachments: attachments.ready.filter(item => !!item.resource_id), scroll: scrollArea.current?.scrollTop ?? 0, follow: follow.current };
   function restoreHeld(entries: HeldInput[], prepend = false) {
     const draft = liveDraft.current;
-    const ordered = prepend ? [...entries, draft] : [draft, ...entries];
-    let text = "";
-    const mentions: DraftMention[] = [];
-    for (const input of ordered) {
-      if (!input.text) continue;
-      if (text) text += "\n\n";
-      const offset = text.length;
-      text += input.text;
-      mentions.push(...(input.mentions ?? []).map(item => ({ ...item, start: item.start + offset, end: item.end + offset })));
-    }
+    const { text, mentions } = mergeHeldText(draft, entries, prepend);
     liveDraft.current = { ...draft, text, mentions };
     setQuestion(text);
     setDocumentMentions(mentions);
@@ -897,15 +873,8 @@ export function ChatWorkspace({
     setPhase("处理中");
     setBrowserReconnecting(false);
     const currentEpoch = epoch.current;
-    const query = input.trim();
-    const leading = input.length - input.trimStart().length;
-    const turnDraftMentions = turnMentionsDraft.map(item => ({ ...item,
-      start: item.start - leading, end: item.end - leading }));
-    const turnMentions = [...turnDraftMentions].sort((a, b) => a.start - b.start)
-      .map(({ start: _start, end: _end, ...item }) => item);
-    const turnDocumentMentions = turnMentions.filter((item): item is Extract<MentionReference, { kind: "document" }> => item.kind === "document");
-    const turnKnowledgeBaseMentions = turnMentions.filter((item): item is Extract<MentionReference, { kind: "knowledge_base" }> => item.kind === "knowledge_base");
-    const turnResourceMentions = turnMentions.filter((item): item is Extract<MentionReference, { kind: "resource" }> => item.kind === "resource");
+    const { query, turnDraftMentions, turnDocumentMentions, turnKnowledgeBaseMentions, turnResourceMentions } =
+      prepareTurn(input, turnMentionsDraft);
     const controller = new AbortController();
     let current = conversation;
     let active: Generation | null = null;
