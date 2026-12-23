@@ -3,6 +3,13 @@ export type WorkspaceFileReference = {
   revision?: string; availability?: "available" | "missing" | "pending"; url?: string;
 };
 
+export function answerFileLink(href: string | undefined, origin?: string) {
+  // Markdown may encode an invisible prefix before the resource path.
+  const candidate = href?.replace(/^(?:(https?:\/\/[^/?#]+)?\/)?(?:\u200b|%e2%80%8b)+(?=\/resources\?)/i, "$1");
+  const id = workspaceFileId(candidate, origin);
+  return id ? { id, href: `/resources?file=${id}` } : null;
+}
+
 export function workspaceFileId(href: string | undefined, origin?: string): string | null {
   if (!href || (!href.startsWith("/") && !origin)) return null;
   try {
