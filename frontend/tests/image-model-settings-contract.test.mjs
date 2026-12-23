@@ -20,13 +20,14 @@ const generation = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const editing = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const reference = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 
-function harness() {
+function harness(optionsList = []) {
   // 运行真实组件事件处理器，替身只提供 hooks、API 传输和 JSX 树，不模拟业务规则。
   let settings = { version: 1, generate_model_id: null, edit_model_id: null };
   let cursor = 0;
   let effects = [];
   const states = [];
   const calls = [];
+  const reloads = [];
   const storage = new Map();
   const queue = [];
   const mapping = (id, model_id, op, available = true) => ({ id, model_id, model_name: op === "generate" ? "标准生成" : "标准编辑",
@@ -53,6 +54,12 @@ function harness() {
     "../../lib/http/api": { ApiError, async request(path, options) {
       const body = options?.body === undefined ? undefined : JSON.parse(options.body);
       calls.push({ path, body, method: options?.method ?? "GET" });
+      if (path === poolPath && options?.method === "PUT") {
+        assert.equal(body.version, settings.version);
+        settings = { ...settings, version: settings.version + 1 };
+        optionsList = body.options;
+        return { version: settings.version, options: optionsList };
+      }
       if (path === settingsPath && options?.method === "PUT") {
         assert.equal(body.version, settings.version);
         settings = { ...settings, ...body, version: settings.version + 1 };
@@ -63,17 +70,18 @@ function harness() {
       if (reply instanceof Error) throw reply;
       return reply;
     } },
-      "../admin/admin-ui": { AdminLoad: Symbol(), json: (body, method = "POST") => ({ body: JSON.stringify(body), method }),
+    "../admin/admin-ui": { AdminLoad: Symbol(), json: (body, method = "POST") => ({ body: JSON.stringify(body), method }),
       useAdminResource: path => {
         assert.ok([settingsPath, poolPath, "/site/admin/model-mappings"].includes(path), path);
-        return { data: path === settingsPath ? settings : path === poolPath ? { version: 1, options: [] } : mappings,
-          reload: async () => {}, loading: false, error: "" };
+        return { data: path === settingsPath ? settings : path === poolPath ? { version: settings.version, options: optionsList.map(item =>
+          ({ ...item, model_name: "标准模型", capabilities: ["image_edit"], image_config: { max_count: 2 } })) } : mappings,
+          reload: async () => { reloads.push(path); }, loading: false, error: "" };
       } },
     "../images/image-task-result": { ImageTaskActivity: Symbol() },
   };
   const exports = {};
   runInNewContext(code, { exports, require: id => { assert.ok(deps[id], id); return deps[id]; }, crypto,
-    sessionStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) } });
+    window: { confirm: () => true }, sessionStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) } });
   const onState = () => {};
   const render = () => {
     let tree;
@@ -84,7 +92,7 @@ function harness() {
     } while (effects.length);
     return tree;
   };
-  return { calls, queue, render, storage, ApiError, setSettings: data => { settings = data; } };
+  return { calls, reloads, queue, render, storage, ApiError, setSettings: data => { settings = data; } };
 }
 
 function find(node, type) {
@@ -119,6 +127,34 @@ test("生成、编辑按标准模型去重并分别保存或清空，不提交�
   [generate, edit] = find(h.render(), "select");
   assert.equal(generate.props.value, "");
   assert.equal(edit.props.value, editing);
+});
+
+test("模型池整池 PUT 只改删对应操作与模型，过滤只读字段，并与默认设置共用版本", async () => {
+  const first = { operation: "edit", model_id: generation, description: "保留说明", sort_order: 7,
+    enabled: true, agent_selectable: true, user_selectable: false };
+  const second = { ...first, model_id: editing, sort_order: 12 };
+  const added = { ...first, operation: "generate", sort_order: 0, description: "海报", user_selectable: true };
+  const h = harness([first, second]);
+  const rows = () => find(h.render(), "div").filter(node => node.props.className === "image-model-pool-row");
+  const add = () => find(h.render(), "form")[1];
+  choose(find(add(), "select")[0], generation);
+  choose(find(add(), "input")[0], " 海报 ");
+  assert.equal(find(h.render(), "fieldset")[0].props.disabled, true);
+  add().props.onSubmit({ preventDefault() {} }); await tick();
+  const put = (version, options) => ({ path: poolPath, method: "PUT", body: { version, options } });
+  assert.deepEqual(h.calls[0], put(1, [first, second, added]));
+  find(rows()[0], "input")[1].props.onChange({ target: { checked: false } }); await tick();
+  assert.deepEqual(h.calls[1], put(2, [{ ...first, agent_selectable: false }, second, added]));
+  find(rows()[0], "button")[0].props.onClick(); await tick();
+  assert.deepEqual(h.calls[2], put(3, [second, added]));
+  choose(find(h.render(), "select")[0], generation);
+  assert.equal(find(rows()[0], "input")[0].props.disabled, true);
+  find(rows()[0], "button")[0].props.onClick();
+  await save(h);
+  assert.deepEqual(h.calls[3], { path: settingsPath, method: "PUT", body: { version: 4, generate_model_id: generation } });
+  assert.equal(find(rows()[1], "button")[0].props.disabled, true);
+  assert.equal(find(rows()[1], "input")[0].props.disabled, true);
+  assert.deepEqual(h.reloads, Array(4).fill([settingsPath, poolPath]).flat());
 });
 
 test("生成与编辑先读报价，明确确认后才提交默认路由；重试先查原请求", async () => {
