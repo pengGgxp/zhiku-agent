@@ -1,8 +1,9 @@
 "use client";
 
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import { Fragment, FormEvent, useCallback, useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from "react";
+import { AnswerMarkdown } from "./answer-markdown";
+import type { Citation, Trace, Message, WebSource } from "./message-types";
+import { mentionRanges, mentionToken, pruneMentions, storedMentions, type DraftMention, type PositionedMention } from "./message-mentions";
+import { Fragment, FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   ArrowDown,
@@ -41,7 +42,7 @@ import { WorkspaceInspector, WorkspaceNavigation, useWorkspaceInspector } from "
 import * as Tabs from "../../components/ui/tabs";
 import { WorkspaceHeader, WorkspaceSkeleton } from "../workspace/workspace-header";
 import { useUiStore } from "../workspace/ui-store";
-import { AnswerFeedback, type Feedback } from "./answer-feedback";
+import { AnswerFeedback } from "./answer-feedback";
 import { RETRIEVAL_MODES, TraceInspector } from "../knowledge/retrieval/retrieval-panel";
 import { AnimatePresence, Motion, springChoice, springPress, springToast } from "../../components/ui/motion";
 import "./chat.css";
@@ -50,15 +51,12 @@ import { RequestModelPicker } from "../models/request-model-picker";
 import { ExtensionPicker } from "../extensions/extension-picker";
 import { ExtensionSlashMenu, type SlashMenuHandle } from "../extensions/extension-slash-menu";
 import type { ExtensionSelection } from "../extensions/extension-data";
-import { DocumentMentionMenu, type MentionDocument, type MentionKnowledgeBase, type MentionResource, type MentionMenuHandle, type MentionReference } from "./document-mention-menu";
+import { DocumentMentionMenu, type MentionMenuHandle, type MentionReference } from "./document-mention-menu";
 import { ConversationActivity } from "./conversation-activity";
-import { MessageFileProvider, MessageFiles, useMessageFiles } from "./conversation-files";
-import { workspaceFileId } from "../resources/workspace-file-link";
-import { plainLinkClick } from "../resources/resource-file-link";
+import { MessageFileProvider, MessageFiles } from "./conversation-files";
 import { PreviewSurface, type Preview as CloudPreview } from "../cloud-computer/cloud-preview";
 import { CloudComputerProvider } from "../cloud-computer/cloud-computer-context";
 import { ConversationThinking } from "./conversation-thinking";
-import { citationMarkers } from "./citation-markers";
 import { Tooltip } from "../../components/ui/tooltip";
 import { ConversationContextControl, type ConversationContextState } from "./conversation-context-control";
 import { acceptContextState } from "./conversation-context-state";
@@ -75,49 +73,6 @@ type Library = {
   description?: string | null;
   document_count: number;
   status: string;
-};
-type Citation = {
-  content_origin?: string;
-  chunk_id: string;
-  filename: string;
-  text: string;
-  char_start: number;
-  char_end: number;
-  heading_path?: string | null;
-  page_number?: number | null;
-  version_number?: number | null;
-  knowledge_base_name: string;
-  knowledge_base_id: string;
-};
-type Trace = {
-  id: string;
-  knowledge_base_name: string;
-  knowledge_base_id: string;
-};
-type WebSource = { source_id: string; type: "web"; title: string; url: string; fetched_at: string; site_name?: string | null; call_ids?: string[] };
-type Message = {
-  id: string;
-  sequence: number;
-  role: "user" | "assistant";
-  content: string;
-  created_at?: string;
-  attachments?: ChatAttachment[];
-  document_mentions?: MentionDocument[];
-  knowledge_base_mentions?: MentionKnowledgeBase[];
-  resource_mentions?: MentionResource[];
-  status: string;
-  request_id?: string | null;
-  citations: Citation[];
-  web_sources?: WebSource[];
-  traces: Trace[];
-  tool_events?: ToolEvent[];
-  display_blocks?: DisplayBlock[];
-  refused: boolean;
-  error_detail?: string | null;
-  feedback?: Feedback | null;
-  model_id?: string | null;
-  model_name?: string | null;
-  thinking?: { label: string; option_id: string | null; config_version: number; kind: string } | null;
 };
 type ModelOptions = PublicModelList;
 function hasSelectedExtensions(selection?: ExtensionSelection | null) {
@@ -203,59 +158,6 @@ function upsert(messages: Message[], message: Message) {
     (a, b) => a.sequence - b.sequence,
   );
 }
-type DraftMention = MentionReference & { start: number; end: number };
-type PositionedMention = MentionReference & { start?: number; end?: number };
-function storedMentions(message: Pick<Message, "document_mentions" | "knowledge_base_mentions" | "resource_mentions">): PositionedMention[] {
-  return [
-    ...(message.knowledge_base_mentions ?? []).map(item => ({ ...item, kind: "knowledge_base" as const })),
-    ...(message.document_mentions ?? []).map(item => ({ ...item, kind: "document" as const })),
-    ...(message.resource_mentions ?? []).map(item => ({ ...item, kind: "resource" as const })),
-  ];
-}
-function mentionToken(item: MentionReference) {
-  return item.kind === "knowledge_base" ? `@知识库/${item.name}`
-    : item.kind === "resource" ? `@资源/${item.path}`
-    : `@${item.filename}（${item.knowledge_base_name ?? "知识库"}）`;
-}
-function mentionTokens(item: MentionReference) {
-  return item.kind !== "document" ? [mentionToken(item)]
-    : [...new Set([mentionToken(item), `@${item.filename}`])];
-}
-function mentionRanges(text: string, mentions: PositionedMention[]) {
-  if (mentions.length && mentions.every(item => item.start !== undefined && item.end !== undefined)) {
-    const parts: { text: string; mention?: MentionReference }[] = [];
-    let cursor = 0;
-    for (const mention of [...mentions].sort((a, b) => a.start! - b.start!)) {
-      if (mention.start! > cursor) parts.push({ text: text.slice(cursor, mention.start) });
-      parts.push({ text: text.slice(mention.start, mention.end), mention });
-      cursor = mention.end!;
-    }
-    parts.push({ text: text.slice(cursor) });
-    return parts;
-  }
-  const remaining = [...mentions];
-  const parts: { text: string; mention?: MentionReference }[] = [];
-  let cursor = 0;
-  while (cursor < text.length) {
-    let found: { index: number; mention: MentionReference; marker: string } | undefined;
-    for (const mention of remaining) {
-      for (const marker of mentionTokens(mention)) {
-        const index = text.indexOf(marker, cursor);
-        if (index >= 0 && (!found || index < found.index
-            || (index === found.index && marker.length > found.marker.length))) {
-          found = { index, mention, marker };
-        }
-      }
-    }
-    if (!found) break;
-    if (found.index > cursor) parts.push({ text: text.slice(cursor, found.index) });
-    parts.push({ text: found.marker, mention: found.mention });
-    cursor = found.index + found.marker.length;
-    remaining.splice(remaining.indexOf(found.mention), 1);
-  }
-  if (cursor < text.length || !parts.length) parts.push({ text: text.slice(cursor) });
-  return parts;
-}
 function questionText(text: string, mentions: PositionedMention[]) {
   if (!text) return null;
   return <p className="chat-question">{mentionRanges(text, mentions).map((part, index) => part.mention
@@ -264,75 +166,6 @@ function questionText(text: string, mentions: PositionedMention[]) {
         : part.mention.kind === "resource" ? `资源文件 · ${part.mention.path}`
         : `${part.mention.filename} · ${part.mention.knowledge_base_name ?? "知识库"}`}>{part.text}</span>
     : <Fragment key={index}>{part.text}</Fragment>)}</p>;
-}
-function pruneMentions(previous: string, text: string, caret: number, mentions: DraftMention[]) {
-  if (previous === text) return mentions;
-  let start = 0;
-  while (start < Math.min(previous.length, text.length, caret) && previous[start] === text[start]) start++;
-  let suffix = 0;
-  while (suffix < Math.min(previous.length - start, text.length - start)
-    && previous[previous.length - suffix - 1] === text[text.length - suffix - 1]) suffix++;
-  const oldEnd = previous.length - suffix;
-  const shift = text.length - previous.length;
-  return mentions.flatMap(mention => {
-    if (mention.end <= start) return [mention];
-    if (mention.start >= oldEnd) return [{ ...mention, start: mention.start + shift, end: mention.end + shift }];
-    return [];
-  }).filter(mention => mentionTokens(mention).some(token =>
-    text.slice(mention.start, mention.end) === token));
-}
-function AnswerMarkdown({
-  message,
-  onCitation,
-  text,
-}: {
-  message: Message;
-  onCitation: (item: Citation) => void;
-  text?: string;
-}) {
-  const footnotePrefix = `footnote-${useId()}-`;
-  const files = useMessageFiles();
-  return (
-    <div className="answer-text">
-      <ReactMarkdown
-        skipHtml
-        remarkRehypeOptions={{ clobberPrefix: footnotePrefix, footnoteLabel: "注释", footnoteBackLabel: "返回正文" }}
-        remarkPlugins={[remarkGfm, citationMarkers([...message.citations, ...(message.web_sources ?? [])])]}
-        components={{
-          table: ({ children }) => <div className="answer-table-scroll" role="region" aria-label="回答表格" tabIndex={0}><table>{children}</table></div>,
-          img: ({ alt }) => <span>{alt}</span>,
-          a: ({ href, children, node: _node, ...props }) => {
-            const fileId = workspaceFileId(href, typeof window !== "undefined" ? window.location.origin : undefined);
-            if (fileId && files) return <a {...props} href={href} aria-busy={files.busyId === fileId}
-              data-file-preview-trigger={`${footnotePrefix}file-${_node?.position?.start.offset ?? fileId}`}
-              onClick={event => { if (plainLinkClick(event)) { event.preventDefault(); void files.open(fileId, event.currentTarget); } }}>{children}</a>;
-            const web = message.web_sources?.find(item => href === `#source-${item.source_id}`);
-            if (web) return <a className="inline-citation" href={web.url} target="_blank" rel="noopener noreferrer" title={`查看网页：${web.title}`}>{children}</a>;
-            const citation = message.citations.find(
-              (item) => href === `#source-${item.chunk_id}`,
-            );
-            if (!citation && href?.startsWith("#")) return <a {...props} href={href}>{children}</a>;
-            return citation ? (
-              <button
-                className="inline-citation"
-                title={`查看来源：${citation.filename}`}
-                aria-label={`查看来源：${citation.filename}`}
-                onClick={() => onCitation(citation)}
-              >
-                {children}
-              </button>
-            ) : (
-              <a href={href} target="_blank" rel="noreferrer">
-                {children}
-              </a>
-            );
-          },
-        }}
-      >
-        {text ?? message.content}
-      </ReactMarkdown>
-    </div>
-  );
 }
 
 export function ChatWorkspace({
