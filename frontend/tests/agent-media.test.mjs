@@ -3,6 +3,16 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { acceptsAttachments, mediaKind, modelMediaLabel, pdfModeLabel, planAttachments, validateMediaBatch } from "../features/chat/agent-media.ts";
 
+test("视频以工作区附件发送，不要求原生视频或音频输入", () => {
+  const model = { available: true, supports_attachments: true, input_modalities: [] };
+  for (const ext of ["MP4", "m4v", "mov", "webm", "mkv", "avi"]) {
+    const name = `片段.${ext}`;
+    assert.equal(mediaKind(name), "video");
+    assert.equal(validateMediaBatch([{ name, size: 1024 }], [], model), "");
+    assert.equal(planAttachments([{ id: "1", filename: name, kind: "video" }], model).error, "");
+  }
+});
+
 const model = (...input_modalities) => ({ available: true, input_modalities });
 const profiles = (...modalities) => ({ ...model("text"), input_modality_options: modalities.map(input_modalities => ({ input_modalities })) });
 const image = { id: "image", filename: "image.png", size_bytes: 10, content_type: "image/png", kind: "image" };

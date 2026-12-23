@@ -78,7 +78,7 @@ def _create_upload(file, db, access, *, source, directory):
     suffix = Path(filename).suffix.lower()
     if (not filename or len(filename) > 255 or "/" in filename or "\\" in filename
             or any(ord(c) < 32 for c in filename) or suffix not in ATTACHMENT_SUFFIXES):
-        raise HTTPException(415, "请选择 PNG、JPEG、WebP、PDF、WAV、MP3、TXT、Markdown、CSV、Word 或 Excel 文件")
+        raise HTTPException(415, "请选择 PNG、JPEG、WebP、PDF、WAV、MP3、MP4、M4V、MOV、WebM、MKV、AVI、TXT、Markdown、CSV、Word 或 Excel 文件")
     from app.files.quotas import lock_workspace
     lock_workspace(db, access.user_id)
     # 按用户串行校验暂存配额。
@@ -293,6 +293,9 @@ def user_content(text, attachments, manifest=None, *, legacy_at=None):
         content_type = saved.get("content_type", row.content_type)
         mode = saved.get("input_mode")
         reference = f"资源 ID：{getattr(row, 'resource_file_id', None) or row.id}，执行路径：{getattr(row, 'resource_path', None) or row.filename}"
+        if row.kind == "video":
+            parts.append({"type": "text", "text": f"附件视频：{row.filename}；{reference}"})
+            continue
         if row.kind == "image" or content_type in IMAGE_TYPES.values():
             kind, label = "chat_image", "图片"
         elif row.kind == "audio" or content_type in AUDIO_TYPES.values():

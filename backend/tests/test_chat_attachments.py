@@ -47,6 +47,22 @@ def upload(http, filename="note.txt", data=b"Private attached facts"):
     return http.post("/chat/attachments", files={"file": (filename, data, "application/octet-stream")})
 
 
+def test_video_upload_is_a_workspace_reference(accounts, objects):
+    (owner, _, _), db = accounts
+    register(owner)
+    assert upload(owner, "bad.mp4", b"not a video").status_code == 415
+    data = b"\x00\x00\x00\x14ftypisom\x00\x00\x00\x00isom"
+    response = upload(owner, "片段.MP4", data)
+    assert response.status_code == 201, response.text
+    item = response.json()
+    assert item["kind"] == "video" and item["content_type"] == "video/mp4"
+    assert owner.get(f"/chat/attachments/{item['id']}/content").content == data
+    row = db.get(ChatAttachment, UUID(item["id"]))
+    parts = attachments.user_content("分析", [row])
+    assert len(parts) == 2 and parts[1]["type"] == "text"
+    assert row.resource_path in parts[1]["text"] and item["resource_id"] in parts[1]["text"]
+
+
 def test_attachment_ownership_expiry_and_deletion(accounts, objects):
     (owner, outsider, anonymous), db = accounts
     register(owner)

@@ -16,10 +16,12 @@ MAX_AUDIO_SECONDS = 20 * 60
 DOCUMENT_SUFFIXES = {".pdf", ".txt", ".md", ".csv", ".docx", ".xlsx"}
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 AUDIO_TYPES = {".wav": "audio/wav", ".mp3": "audio/mpeg"}
+VIDEO_TYPES = {".mp4": "video/mp4", ".m4v": "video/x-m4v", ".mov": "video/quicktime",
+               ".webm": "video/webm", ".mkv": "video/x-matroska", ".avi": "video/x-msvideo"}
 DOCUMENT_TYPES = {".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown", ".csv": "text/csv",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
-ATTACHMENT_SUFFIXES = DOCUMENT_SUFFIXES | IMAGE_TYPES.keys() | AUDIO_TYPES.keys()
+ATTACHMENT_SUFFIXES = DOCUMENT_SUFFIXES | IMAGE_TYPES.keys() | AUDIO_TYPES.keys() | VIDEO_TYPES.keys()
 
 
 def _mp3_seconds(data):
@@ -159,6 +161,17 @@ def attachment_metadata(data, filename):
         if not width or not height or width * height > 40_000_000:
             raise HTTPException(413, "图片尺寸过大，请缩小后重试")
         return {"content_type": IMAGE_TYPES[suffix], "kind": "image", "width": width, "height": height,
+                "text_content": None}
+    if suffix in VIDEO_TYPES:
+        if suffix in {".mkv", ".webm"}:
+            valid = data.startswith(b"\x1a\x45\xdf\xa3")
+        elif suffix == ".avi":
+            valid = data.startswith(b"RIFF") and data[8:12] == b"AVI "
+        else:
+            valid = data[4:8] in {b"ftyp", b"moov", b"mdat", b"wide", b"free"}
+        if not valid:
+            raise HTTPException(415, "视频格式与文件扩展名不符，请检查文件")
+        return {"content_type": VIDEO_TYPES[suffix], "kind": "video", "width": None, "height": None,
                 "text_content": None}
     if suffix in AUDIO_TYPES:
         _audio_seconds(data, suffix)

@@ -3,12 +3,12 @@ import type { ChatInputModality, ChatInputProfile, PublicModel } from "../../lib
 export type MediaModel = Pick<PublicModel, "available" | "input_modalities" | "supports_attachments" | "input_modality_options" | "supports_tools">;
 export type PdfInputMode = "native_pdf" | "parsed_text";
 export type ChatAttachment = {
-  id: string; filename: string; size_bytes: number; content_type: string; kind: "image" | "document" | "audio";
+  id: string; filename: string; size_bytes: number; content_type: string; kind: "image" | "document" | "audio" | "video";
   resource_id?: string; version?: number; available?: boolean;
   text_fallback_available?: boolean; input_mode?: PdfInputMode;
 };
 
-type MediaKind = "image" | "pdf" | "audio" | "document";
+type MediaKind = ChatAttachment["kind"] | "pdf";
 type FileInfo = { name: string; contentType?: string; size: number };
 
 /** 使用与本次请求的 option ID 完全一致的线路集合，不用默认档补缺。 */
@@ -22,6 +22,7 @@ export function mediaForThinking<T extends MediaModel & Pick<PublicModel, "input
 }
 
 export function mediaKind(name: string, type = ""): MediaKind | null {
+  if (/\.(mp4|m4v|mov|webm|mkv|avi)$/i.test(name)) return "video";
   if (/\.(png|jpe?g|webp)$/i.test(name) || /^(image\/png|image\/jpeg|image\/webp)$/.test(type)) return "image";
   if (/\.pdf$/i.test(name) || type === "application/pdf") return "pdf";
   if (/\.(wav|mp3)$/i.test(name) || /^(audio\/(wav|wave|x-wav|vnd\.wave|mpeg|mp3|x-mp3))$/.test(type)) return "audio";
@@ -79,7 +80,7 @@ export function validateMediaBatch(incoming: FileInfo[], existing: { size: numbe
   if (existing.length + incoming.length > 6) return "每次最多添加 6 个附件";
   for (const file of incoming) {
     const kind = mediaKind(file.name, file.contentType);
-    if (!kind) return "请选择 PNG、JPEG、WebP、PDF、WAV、MP3、TXT、Markdown、CSV、Word 或 Excel 文件。";
+    if (!kind) return "请选择 PNG、JPEG、WebP、PDF、WAV、MP3、MP4、M4V、MOV、WebM、MKV、AVI、TXT、Markdown、CSV、Word 或 Excel 文件。";
     const blocked = mediaBlockReason(kind, model);
     if (blocked) return blocked;
     if (file.size > (kind === "image" ? 10 : 20) * 1024 * 1024) return "图片不能超过 10 MiB，其他附件不能超过 20 MiB。";
