@@ -358,7 +358,8 @@ test("协议矩阵区分图片理解、原生 PDF 和音频，只按规范 ID �
 
 test("已保存线路显示服务端输入能力，不把旧图片开关或生图配置当作对话输入", () => {
   const source = (relative) => readFileSync(new URL(relative, import.meta.url), "utf8");
-  const models = source("../features/models/providers/supplier-models.tsx");
+  const models = source("../features/models/providers/supplier-models.tsx") +
+    source("../features/models/providers/supplier-mapping-dialog.tsx");
   assert.match(models, /chatInputsText\(mapping\.effective_technical_parameters\?\.input_modalities\)/);
   assert.match(models, /inputsUnchanged \? saved\?\.input_modalities/);
   assert.match(models, /保存后预计支持的对话输入/);
@@ -524,7 +525,8 @@ test("供应商侧文案把内部状态翻译成管理员可执行的说明", ()
 });
 test("删除文案不把历史引用说成永久无法删除，也不解释内部实现", () => {
   const connectionForm = readFileSync(new URL("../features/models/providers/supplier-connection-form.tsx", import.meta.url), "utf8");
-  const models = readFileSync(new URL("../features/models/providers/supplier-models.tsx", import.meta.url), "utf8");
+  const models = readFileSync(new URL("../features/models/providers/supplier-models.tsx", import.meta.url), "utf8") +
+    readFileSync(new URL("../features/models/providers/supplier-removal-dialog.tsx", import.meta.url), "utf8");
   const copy = `${connectionForm}\n${models}`;
   // 已终止的图片/思考记录不再拦截移除，不能再说供应商永远删不掉。
   assert.equal(copy.includes("仍被历史任务引用"), false);
@@ -551,7 +553,7 @@ test("移除影响说明不夸大后果，也不承诺自动接管", () => {
   }
   assert.match(impactEffect("legacy_prices"), /不会被改动/);
   // legacy_prices 属于「处理」而非「解除」：确认文案不能承诺解除它。
-  const modelsSource = readFileSync(new URL("../features/models/providers/supplier-models.tsx", import.meta.url), "utf8");
+  const modelsSource = readFileSync(new URL("../features/models/providers/supplier-removal-dialog.tsx", import.meta.url), "utf8");
   assert.equal(modelsSource.includes("我确认解除以上"), false);
   assert.ok(modelsSource.includes("移除会一并处理"));
   // 未知代码不给具体承诺。
