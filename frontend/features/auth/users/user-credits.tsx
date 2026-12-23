@@ -2,11 +2,11 @@
 
 import { useState } from "react";
 import { Coins } from "lucide-react";
-import { Dialog } from "../../components/ui/dialog";
-import { ApiError, request } from "../../lib/http/api";
-import { validCredits } from "../../lib/credit-format";
-import { useAdminChanges } from "../admin/admin-changes";
-import { AdminLoad, date, json, number, useAdminResource, type Credits } from "../admin/admin-ui";
+import { Dialog } from "../../../components/ui/dialog";
+import { ApiError, request } from "../../../lib/http/api";
+import { validCredits } from "../../../lib/credit-format";
+import { useAdminChanges } from "../../admin/admin-changes";
+import { AdminLoad, date, json, number, useAdminResource, type Credits } from "../../admin/admin-ui";
 
 type Adjustment = {
   id: string;

@@ -14,9 +14,9 @@ import { useAdminChanges } from "../admin/admin-changes";
 import { PolicyTable } from "../billing/policy-table";
 import { Dialog } from "../../components/ui/dialog";
 import { formatCredits } from "../../lib/credit-format";
-import { testSearch, fetchSearchSettings, saveSearchSettings } from "./resources-api";
-import { emptyFeedback, errorFeedback, isDirty, type Feedback } from "./resources-form-state";
-import type { SearchSettings } from "./resources-types";
+import { testSearch, fetchSearchSettings, saveSearchSettings } from "../admin/resources/resources-api";
+import { emptyFeedback, errorFeedback, isDirty, type Feedback } from "../admin/resources/resources-form-state";
+import type { SearchSettings } from "../admin/resources/resources-types";
 import "../billing/billing.css";
 
 /** 联网搜索内容区；页面装配由 app/admin/search/page.tsx 负责。 */

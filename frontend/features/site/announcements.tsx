@@ -16,8 +16,8 @@ import { Check, Megaphone, Save, Loader2, Eye } from "lucide-react";
 import { ApiError } from "../../lib/http/api";
 import { useAdminChanges } from "../admin/admin-changes";
 import { AdminHeading, AdminLoad, date, useAdminResource } from "../admin/admin-ui";
-import { saveSiteSettings, type SiteSettings } from "./api";
-import "./admin-people.css";
+import { saveSiteSettings, type SiteSettings } from "../auth/users/api";
+import "../auth/users/admin-people.css";
 
 /** 公告草稿：不包含服务端维护的版本与时间字段。 */
 type AnnouncementDraft = {

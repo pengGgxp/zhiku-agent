@@ -4,9 +4,9 @@
  * `app/api.ts` 的 `request`，由其统一处理超时、鉴权、错误码与冲突（409）回执。
  */
 
-import { request } from "../../lib/http/api";
-import { json } from "../admin/admin-ui";
-import { policyPayload } from "../models/model-types";
+import { request } from "../../../lib/http/api";
+import { json } from "../admin-ui";
+import { policyPayload } from "../../models/model-types";
 import type {
   CloudComputerCheckResult, CloudComputerSettings, PackageReview, SearchSettings,
   SearchTestResult, Skill, SkillFile, SkillPage, StorageConnection, StorageConnections,

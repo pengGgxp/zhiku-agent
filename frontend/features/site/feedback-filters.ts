@@ -6,7 +6,7 @@
 // 只保留后端接受的有效筛选，供请求 URL 与导航 URL 共用，
 // 避免默认项、旧链接和分页把无效参数带到接口。
 
-import { FEEDBACK_CATEGORIES, FEEDBACK_STATUSES } from "./api";
+import { FEEDBACK_CATEGORIES, FEEDBACK_STATUSES } from "../auth/users/api";
 
 /** 反馈筛选；字段为空表示不筛选。 */
 export type FeedbackFilter = {

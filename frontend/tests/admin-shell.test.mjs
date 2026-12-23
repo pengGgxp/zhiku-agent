@@ -22,7 +22,7 @@ const {
   normalizePathname,
   resolveActiveGroup,
   resolveActiveHref,
-} = await import("../features/admin-shell/navigation.ts");
+} = await import("../features/admin/navigation.ts");
 
 test.after(() => hooks.deregister());
 

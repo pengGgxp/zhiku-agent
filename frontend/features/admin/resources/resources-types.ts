@@ -4,8 +4,8 @@
  * 避免各页面各自重复声明导致口径漂移。字段与后端真实接口一一对应，不臆造字段。
  */
 
-import type { Page } from "../admin/admin-ui";
-import type { Policy } from "../models/model-types";
+import type { Page } from "../admin-ui";
+import type { Policy } from "../../models/model-types";
 
 /** 联网搜索配置（`GET/PUT /site/admin/search`）。计价规则沿用统一模型计价维度。 */
 export type SearchSettings = {
@@ -76,4 +76,4 @@ export type CloudComputerSettings = {
 /** 云电脑连接检查结果。 */
 export type CloudComputerCheckResult = { connected: boolean; template_verified: boolean };
 
-export type { Page } from "../admin/admin-ui";
+export type { Page } from "../admin-ui";

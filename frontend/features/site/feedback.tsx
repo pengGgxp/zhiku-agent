@@ -21,14 +21,14 @@ import {
   FEEDBACK_STATUSES,
   saveFeedback,
   type AdminFeedback,
-} from "./api";
+} from "../auth/users/api";
 import {
   buildFeedbackQuery,
   normalizeFeedbackFilter,
   readFeedbackFilter,
   type FeedbackFilter,
 } from "./feedback-filters";
-import "./admin-people.css";
+import "../auth/users/admin-people.css";
 
 const categoryLabel = (value: string) =>
   FEEDBACK_CATEGORIES.find((item) => item.value === value)?.label ?? value;
@@ -40,7 +40,7 @@ export function AdminFeedbackContent() {
   const router = useRouter();
   // 规范化筛选：剔除 "all"、空值与旧链接中的非法值，只保留后端接受的有效参数。
   const filter = readFeedbackFilter(params.toString());
-  const resource = useAdminResource<import("./api").AdminFeedbackPage>(
+  const resource = useAdminResource<import("../auth/users/api").AdminFeedbackPage>(
     `/site/admin/suggestions?${buildFeedbackQuery(filter)}`,
   );
   const [selected, setSelected] = useState<string | null>(null);

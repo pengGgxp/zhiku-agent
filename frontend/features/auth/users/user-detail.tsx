@@ -15,16 +15,16 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { ArrowLeft, LogOut, Mail, ShieldBan, ShieldCheck } from "lucide-react";
-import { Dialog } from "../../components/ui/dialog";
-import { useAdminChanges } from "../admin/admin-changes";
+import { Dialog } from "../../../components/ui/dialog";
+import { useAdminChanges } from "../../admin/admin-changes";
 import { UserCredits } from "./user-credits";
-import { StoragePanel } from "../resources/storage-panel";
+import { StoragePanel } from "../../resources/storage-panel";
 import {
   AdminHeading,
   AdminLoad,
   date,
   useAdminResource,
-} from "../admin/admin-ui";
+} from "../../admin/admin-ui";
 import {
   defaultModelOptionsPath,
   saveUserModelPolicy,

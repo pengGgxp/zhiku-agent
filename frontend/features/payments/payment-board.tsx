@@ -20,8 +20,8 @@ import { useAdminChanges } from "../admin/admin-changes";
 import { Dialog } from "../../components/ui/dialog";
 import * as Tabs from "../../components/ui/tabs";
 import { RechargeSettings } from "./recharge-settings";
-import { ConfirmActions } from "./system-feedback";
-import "./system.css";
+import { ConfirmActions } from "../admin/system/system-feedback";
+import "../admin/system/system.css";
 import "../billing/billing.css";
 
 type Package = { id: string; name: string; amount_fen: number; credits: number };

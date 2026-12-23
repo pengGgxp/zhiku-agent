@@ -13,8 +13,8 @@ import { Check, Gift, Loader2, MessageSquare, Save } from "lucide-react";
 import { ApiError } from "../../lib/http/api";
 import { useAdminChanges } from "../admin/admin-changes";
 import { AdminHeading, AdminLoad, useAdminResource } from "../admin/admin-ui";
-import { saveSiteSettings, type SiteSettings } from "./api";
-import "./admin-people.css";
+import { saveSiteSettings, type SiteSettings } from "../auth/users/api";
+import "../auth/users/admin-people.css";
 
 /** 站点设置草稿：赠送积分以字符串承载用户输入，保存时转为数字。 */
 type SettingsDraft = {

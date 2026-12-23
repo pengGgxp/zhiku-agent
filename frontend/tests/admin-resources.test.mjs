@@ -17,12 +17,16 @@ const hooks = registerHooks({
 });
 
 // 解析钩子必须在模块链接前生效，因此这里用动态导入。
-const { isDirty, errorFeedback, emptyFeedback } = await import("../features/admin-resources/resources-form-state.ts");
+const { isDirty, errorFeedback, emptyFeedback } = await import("../features/admin/resources/resources-form-state.ts");
 const { ApiError } = await import("../lib/http/api.ts");
 
 test.after(() => hooks.deregister());
 
-const feature = (name) => readFileSync(new URL(`../features/admin-resources/${name}`, import.meta.url), "utf8");
+const feature = (name) => {
+  const folder = name.startsWith('skill') ? 'extensions/skills' : name.startsWith('cloud') ? 'cloud-computer'
+    : name.startsWith('search') ? 'search' : name.startsWith('storage') ? 'resources/storage' : 'admin/resources';
+  return readFileSync(new URL(`../features/${folder}/${name}`, import.meta.url), "utf8");
+};
 const app = (rel) => readFileSync(new URL(`../app/admin/${rel}`, import.meta.url), "utf8");
 
 test("草稿脏判定基于整体结构比较，未改动时不报脏", () => {
@@ -46,7 +50,7 @@ test("失败回执区分冲突与普通错误，保留原因文案", () => {
   assert.equal(feedback.error, "配置已更新");
 });
 
-test("四个页面只装配业务组件，业务实现位于 features/admin-resources", () => {
+test("四个页面只装配业务组件，业务实现位于各自的功能目录", () => {
   assert.ok(app("search/page.tsx").includes("SearchBoard"));
   assert.ok(app("skills/page.tsx").includes("SkillsBoard"));
   assert.ok(app("storage/page.tsx").includes("StorageConnectionBoard"));

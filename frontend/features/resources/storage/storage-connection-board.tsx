@@ -8,13 +8,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Check, HardDrive, Loader2, PlugZap, Save } from "lucide-react";import * as Tabs from "../../components/ui/tabs";
-import { AdminLoad, useAdminResource } from "../admin/admin-ui";
-import { useAdminChanges } from "../admin/admin-changes";
-import { fetchStorageConnections, saveStorageConnection, testStorageConnection } from "./resources-api";
-import { emptyFeedback, errorFeedback, isDirty, type Feedback } from "./resources-form-state";
-import type { StorageConnection, StorageConnections } from "./resources-types";
-import "../billing/billing.css";
+import { Check, HardDrive, Loader2, PlugZap, Save } from "lucide-react";import * as Tabs from "../../../components/ui/tabs";
+import { AdminLoad, useAdminResource } from "../../admin/admin-ui";
+import { useAdminChanges } from "../../admin/admin-changes";
+import { fetchStorageConnections, saveStorageConnection, testStorageConnection } from "../../admin/resources/resources-api";
+import { emptyFeedback, errorFeedback, isDirty, type Feedback } from "../../admin/resources/resources-form-state";
+import type { StorageConnection, StorageConnections } from "../../admin/resources/resources-types";
+import "../../billing/billing.css";
 
 const initial = { bucket: "", region: "ap-guangzhou", secret_id: "", secret_key: "", clear_credentials: false };
 

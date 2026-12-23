@@ -17,10 +17,10 @@ import { Check, ExternalLink, Mail, MessageCircle, RefreshCw, ShieldCheck } from
 import * as Tabs from "../../components/ui/tabs";
 import { Dialog } from "../../components/ui/dialog";
 import { request } from "../../lib/http/api";
-import { useAuth } from "../auth/session";
+import { useAuth } from "./session";
 import { useAdminChanges } from "../admin/admin-changes";
-import { ConfirmActions } from "./system-feedback";
-import "./system.css";
+import { ConfirmActions } from "../admin/system/system-feedback";
+import "../admin/system/system.css";
 import "./site-auth.css";
 
 type SMTP = { enabled: boolean; host: string; port: number; tls_mode: "ssl" | "starttls" | "plain"; username: string; from_address: string; from_name: string; has_password: boolean };

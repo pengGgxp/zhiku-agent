@@ -22,11 +22,14 @@ const {
   hasAnySystemFilter,
   readSystemFilters,
   SYSTEM_FILTER_KEYS,
-} = await import("../features/admin-system/system-filters.ts");
+} = await import("../features/admin/system/system-filters.ts");
 
 test.after(() => hooks.deregister());
 
-const feature = (name) => readFileSync(new URL(`../features/admin-system/${name}`, import.meta.url), "utf8");
+const feature = (name) => {
+  const folder = /^(payment|recharge)/.test(name) ? 'payments' : name.startsWith('site-auth') ? 'auth' : 'admin/system';
+  return readFileSync(new URL(`../features/${folder}/${name}`, import.meta.url), "utf8");
+};
 
 test("审计筛选只携带界面实际给出的值，空值不写入", () => {
   assert.deepEqual(readSystemFilters(new URLSearchParams()), {

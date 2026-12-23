@@ -7,7 +7,7 @@
 "use client";
 import { useMemo, useState } from "react";
 import { Archive, FileCode2, FileText, FileWarning, Image as ImageIcon, Trash2 } from "lucide-react";
-import type { PackageReview, SkillFile } from "./resources-types";
+import type { PackageReview, SkillFile } from "../../admin/resources/resources-types";
 
 /** 控制字符区间，用于判断文本是否可预览。 */
 const CONTROL_CHARS = new RegExp("[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f]");
