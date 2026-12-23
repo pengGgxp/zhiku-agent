@@ -1083,7 +1083,7 @@ export function ChatWorkspace({
                 <Motion.article
                   id={`chat-message-${message.id}`}
                   className={`chat-message ${message.role}${highlightedMessage === message.id ? " message-search-target" : ""}`}
-                  aria-label={message.role === "user" ? "你的问题" : "有谱回答"}
+                  aria-label={message.role === "user" ? "你的问题" : "知库回答"}
                   initial={{ opacity: 0, y: 10, filter: "blur(4px)" }}
                   animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
                   transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
@@ -1094,7 +1094,7 @@ export function ChatWorkspace({
                     ) : (
                       <>
                         <img src="/icon.svg" width={16} height={16} alt="" />
-                        有谱
+                        知库
                       </>
                     )}
                     {message.refused && (

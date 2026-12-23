@@ -7,9 +7,8 @@ import { Suspense, type ReactNode } from "react";
 import { SettingsNavigation } from "../features/settings/settings-navigation";
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://fastyoupu.com"),
-  title: "有谱 · 让每一次提问，都有上文。",
-  description: "让每一次提问，都有上文。",
+  title: "知库 · 把资料变成有据可查的工作成果",
+  description: "把你的资料，变成有据可查的工作成果。",
   referrer: "no-referrer",
 };
 

@@ -65,7 +65,7 @@ jobs:
             context: frontend
             dockerfile: frontend/Dockerfile
             cache_scope: release-web
-            build_args: NEXT_PUBLIC_API_URL=https://fastyoupu.com/api
+            build_args: NEXT_PUBLIC_API_URL=https://syfc.moonlitstarway.top/api
     env:
       VERSION: ${{ needs.verify.outputs.version }}
       SHA: ${{ needs.verify.outputs.sha }}

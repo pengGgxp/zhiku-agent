@@ -52,14 +52,14 @@ def legacy_database():
                     upgrade("0079_personal_account_ownership", "0080_user_resources",
                             "0081_direct_account_ownership", "0082_knowledge_originals",
                             "0083_skill_preset_initializations")
-                    if to_head:
-                        # 保留旧库种子与账号迁移步骤；调用当前清理逻辑前补齐当前结构。
-                        config = Config()
-                        config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
-                        scripts = ScriptDirectory.from_config(config)
-                        with Operations.context(context):
-                            for script in reversed(list(scripts.iterate_revisions("head", "0083_skill_presets"))):
-                                script.module.upgrade()
+                    # 保留测试分支原有的插件迁移覆盖；账号清理使用当前完整结构。
+                    target = "head" if to_head else "0087_workspace_plugins"
+                    config = Config()
+                    config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
+                    scripts = ScriptDirectory.from_config(config)
+                    with Operations.context(context):
+                        for script in reversed(list(scripts.iterate_revisions(target, "0083_skill_presets"))):
+                            script.module.upgrade()
                 try:
                     yield db, migrate
                 finally:

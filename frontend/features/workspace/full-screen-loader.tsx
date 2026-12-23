@@ -46,7 +46,7 @@ export function FullScreenLoader({
       >
         <span className="full-screen-loader-brand">
           <span className="brand-mark"><img src="/icon.svg" alt="" /></span>
-          <span>有谱</span>
+          <span>知库</span>
         </span>
 
         {error ? (

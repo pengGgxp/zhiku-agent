@@ -50,8 +50,8 @@ export function WorkspaceSidebar({ screen, pane, navigationTargetRef, onNavigate
     <aside className={`workspace-sidebar${pane ? "" : " workspace-sidebar-rail-only"}`}
       aria-label="工作空间导航">
       <div className="workspace-navigation-rail">
-        <Tooltip content="有谱" side="right">
-          <Link className="workspace-rail-brand" href="/" aria-label="有谱，进入对话" onClick={onNavigate}>
+        <Tooltip content="知库" side="right">
+          <Link className="workspace-rail-brand" href="/" aria-label="知库，进入对话" onClick={onNavigate}>
             <span className="brand-mark"><img src="/icon.svg" alt="" /></span>
           </Link>
         </Tooltip>

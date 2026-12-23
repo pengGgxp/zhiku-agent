@@ -4,7 +4,7 @@
 server {
     listen 80;
     listen [::]:80;
-    server_name fastyoupu.com www.fastyoupu.com syfc.moonlitstarway.top;
+    server_name syfc.moonlitstarway.top;
     access_log off;
     # Allow Base64/JSON overhead for a 200 MiB Skill; API limits decoded bytes.
     client_max_body_size 268m;
@@ -15,40 +15,20 @@ server {
         default_type text/plain;
         try_files $uri =404;
     }
-    location / { return 308 https://fastyoupu.com$request_uri; }
+    location / { return 301 https://$host$request_uri; }
 }
 
 server {
     listen 443 ssl;
     listen [::]:443 ssl;
     server_name syfc.moonlitstarway.top;
-    ssl_certificate /etc/letsencrypt/live/syfc.moonlitstarway.top/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/syfc.moonlitstarway.top/privkey.pem;
-    access_log off;
-    return 308 https://fastyoupu.com$request_uri;
-}
-
-server {
-    listen 443 ssl;
-    listen [::]:443 ssl;
-    server_name www.fastyoupu.com;
-    ssl_certificate /etc/letsencrypt/live/fastyoupu.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/fastyoupu.com/privkey.pem;
-    access_log off;
-    return 308 https://fastyoupu.com$request_uri;
-}
-
-server {
-    listen 443 ssl;
-    listen [::]:443 ssl;
-    server_name fastyoupu.com;
     access_log off;
     # Allow Base64/JSON overhead for a 200 MiB Skill; API limits decoded bytes.
     client_max_body_size 268m;
     client_body_timeout 600s;
     proxy_cache off;
-    ssl_certificate /etc/letsencrypt/live/fastyoupu.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/fastyoupu.com/privkey.pem;
+    ssl_certificate /etc/letsencrypt/live/syfc.moonlitstarway.top/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/syfc.moonlitstarway.top/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_session_timeout 1d;
     ssl_session_cache shared:SSL:10m;
