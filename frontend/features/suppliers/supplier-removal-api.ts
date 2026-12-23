@@ -3,7 +3,7 @@
 // 与 lib/unified-models 的同步预览同构：先 POST 预览拿 preview_token，
 // 再在 DELETE 里带回令牌。后端只在无影响且无阻断时允许省略令牌。
 
-import { request } from "../../app/api";
+import { request } from "../../lib/http/api";
 import type { RemovalPreview } from "./supplier-removal";
 
 // 后端在 /site/admin/model-mappings 与 /site/admin/llm-providers 两套路由上

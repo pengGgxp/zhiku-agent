@@ -10,14 +10,14 @@ import {
   ShieldCheck,
   UserRound,
 } from "lucide-react";
-import { request } from "../api";
+import { request } from "../../lib/http/api";
 import {
   AuthOptions,
   Session,
   useAuth,
-} from "../auth";
+} from "../../features/auth/session";
 import { BillingPanel } from "../billing-panel";
-import { StoragePanel } from "../storage-panel";
+import { StoragePanel } from "../../features/resources/storage-panel";
 import { sectionFromPath } from "./settings-routes";
 import { useSettingsForm } from "./standalone-settings";
 type AuditLog = {

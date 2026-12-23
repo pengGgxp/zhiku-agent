@@ -48,8 +48,8 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useAuth } from "../auth";
-import { AdminChangesBoundary } from "./admin-changes";
+import { useAuth } from "../../features/auth/session";
+import { AdminChangesBoundary } from "../../features/admin/admin-changes";
 import {
   ADMIN_NAV_GROUPS,
   resolveActiveGroup,

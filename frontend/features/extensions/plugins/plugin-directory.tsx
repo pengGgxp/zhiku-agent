@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { ChevronRight, Package } from "lucide-react";
-import { request } from "../../../app/api";
+import { request } from "../../../lib/http/api";
 import { ExtensionResults, ExtensionToolbar } from "../extension-list/list-controls";
 import type { ExtensionFilters } from "../extension-list/list-state";
 import { useExtensionList } from "../extension-list/use-extension-list";

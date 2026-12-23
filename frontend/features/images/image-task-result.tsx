@@ -2,8 +2,8 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { Download, FolderOpen, Loader2, RotateCcw, Square } from "lucide-react";
-import { ApiError, downloadFile, request } from "./api";
-import { json } from "./admin/admin-ui";
+import { ApiError, downloadFile, request } from "../../lib/http/api";
+import { json } from "../admin/admin-ui";
 import { GeneratedImagePreview } from "./generated-image-preview";
 import { latestImageTask } from "./image-task-state";
 import "./image-tasks.css";

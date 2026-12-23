@@ -13,9 +13,9 @@
 
 import { useEffect, useState } from "react";
 import { Check, Megaphone, Save, Loader2, Eye } from "lucide-react";
-import { ApiError } from "../../app/api";
-import { useAdminChanges } from "../../app/admin/admin-changes";
-import { AdminHeading, AdminLoad, date, useAdminResource } from "../../app/admin/admin-ui";
+import { ApiError } from "../../lib/http/api";
+import { useAdminChanges } from "../admin/admin-changes";
+import { AdminHeading, AdminLoad, date, useAdminResource } from "../admin/admin-ui";
 import { saveSiteSettings, type SiteSettings } from "./api";
 import "./admin-people.css";
 

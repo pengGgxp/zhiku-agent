@@ -2,10 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Loader2, Plus, RefreshCw } from "lucide-react";
-import { Dialog } from "../components/ui/dialog";
-import { request } from "./api";
-import { useAuth } from "./auth";
-import { formatCredits } from "./credit-format";
+import { Dialog } from "../../components/ui/dialog";
+import { request } from "../../lib/http/api";
+import { useAuth } from "../auth/session";
+import { formatCredits } from "../../lib/credit-format";
 import { bytes, GiB, type StorageAllowances, type StoragePackage } from "./storage-types";
 import "./storage-packages.css";
 

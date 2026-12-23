@@ -14,10 +14,10 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, Check, Loader2 } from "lucide-react";
-import { ApiError } from "../../app/api";
+import { ApiError } from "../../lib/http/api";
 import { createModel, getModel, updateModel, type CatalogModel } from "../../lib/unified-models";
-import { AdminHeading, AdminLoad } from "../../app/admin/admin-ui";
-import { useAdminChanges } from "../../app/admin/admin-changes";
+import { AdminHeading, AdminLoad } from "../admin/admin-ui";
+import { useAdminChanges } from "../admin/admin-changes";
 import {
   MODEL_CAPABILITIES,
   capabilityHints,
@@ -32,12 +32,12 @@ import {
 import { PublicModelDialog } from "./public-model-dialog";
 import { supplierReturnPath } from "./public-model-catalog";
 import "./admin-models.css";
-import { emptyThinking, emptyImageConfig, type ThinkingConfig, type ImageConfig } from "../../app/model-types";
-import { ThinkingConfigFields, thinkingConfigError } from "../../app/thinking-config-fields";
+import { emptyThinking, emptyImageConfig, type ThinkingConfig, type ImageConfig } from "../models/model-types";
+import { ThinkingConfigFields, thinkingConfigError } from "../models/thinking-config-fields";
 import { SupplierImageConfig } from "../suppliers/supplier-image-config";
 import { imageConfigError } from "../suppliers/supplier-mapping";
 import "../suppliers/supplier-admin.css";
-import "../../app/billing.css";
+import "../billing/billing.css";
 
 type Draft = { name: string; modelKey: string; capabilities: ModelCapability[]; parameters: ParameterDraft;
   thinking?: ThinkingConfig | null; image?: ImageConfig | null };

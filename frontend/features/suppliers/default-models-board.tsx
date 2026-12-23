@@ -12,10 +12,10 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Check, Loader2, Star } from "lucide-react";
-import { AdminHeading, AdminLoad, useAdminResource } from "../../app/admin/admin-ui";
-import { useAdminChanges } from "../../app/admin/admin-changes";
-import { ImageModelSettings } from "../../app/image-model-settings";
-import { SearchDefaultsBoard } from "../../app/admin/unified-models/search-defaults";
+import { AdminHeading, AdminLoad, useAdminResource } from "../admin/admin-ui";
+import { useAdminChanges } from "../admin/admin-changes";
+import { ImageModelSettings } from "../models/image-model-settings";
+import { SearchDefaultsBoard } from "../models/search-defaults";
 import {
   isVersionConflict,
   listMappings,

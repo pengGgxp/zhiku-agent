@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronRight, Loader2, Puzzle, Sparkles, Wrench } from "lucide-react";
 import { Dialog } from "../../components/ui/dialog";
 import { Tooltip } from "../../components/ui/tooltip";
-import type { ExtensionSelection } from "./extension-data";
+import type { ExtensionSelection } from "../../features/extensions/extension-data";
 import { useExtensionCatalog } from "./extension-catalog";
 import "./extensions.css";
 

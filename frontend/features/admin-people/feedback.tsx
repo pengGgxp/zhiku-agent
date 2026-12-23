@@ -12,9 +12,9 @@
 
 import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ApiError } from "../../app/api";
+import { ApiError } from "../../lib/http/api";
 import { Dialog } from "../../components/ui/dialog";
-import { AdminHeading, AdminLoad, date, Pagination, useAdminResource } from "../../app/admin/admin-ui";
+import { AdminHeading, AdminLoad, date, Pagination, useAdminResource } from "../admin/admin-ui";
 import { SearchInput } from "../../components/ui/search-input";
 import {
   FEEDBACK_CATEGORIES,

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { draftImageConfig, emptyImageConfig } from "../app/model-types.ts";
+import { draftImageConfig, emptyImageConfig } from "../features/models/model-types.ts";
 
 test("legacy empty image configuration produces a complete disabled draft", () => {
   for (const value of [undefined, null, {}]) {

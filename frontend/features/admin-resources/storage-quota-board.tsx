@@ -9,13 +9,13 @@
 
 import { useEffect, useState } from "react";
 import { Calculator, Check, Loader2, Plus, Save, Trash2 } from "lucide-react";
-import { request } from "../../app/api";
-import { PricingCalculator } from "../../app/pricing-calculator";
-import { GiB, MiB, type StorageQuota } from "../../app/storage-types";
-import { AdminLoad, json, useAdminResource } from "../../app/admin/admin-ui";
-import { useAdminChanges } from "../../app/admin/admin-changes";
+import { request } from "../../lib/http/api";
+import { PricingCalculator } from "../billing/pricing-calculator";
+import { GiB, MiB, type StorageQuota } from "../resources/storage-types";
+import { AdminLoad, json, useAdminResource } from "../admin/admin-ui";
+import { useAdminChanges } from "../admin/admin-changes";
 import { emptyFeedback, errorFeedback, isDirty, type Feedback } from "./resources-form-state";
-import "../../app/storage-packages.css";
+import "../resources/storage-packages.css";
 
 /** 额度与套餐内容区；页面装配由 app/admin/storage/page.tsx 负责。
  *

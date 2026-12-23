@@ -17,9 +17,9 @@ import { useEffect, useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import * as Tabs from "../../components/ui/tabs";
 import { Dialog } from "../../components/ui/dialog";
-import { useAdminResource } from "../../app/admin/admin-ui";
+import { useAdminResource } from "../admin/admin-ui";
 import { useId } from "react";
-import type { ImageConfig } from "../../app/model-types";
+import type { ImageConfig } from "../models/model-types";
 import {
   applyImagePreset, detachImagePreset, matchImagePreset, operationLabels, presetApplySummary,
   presetMismatchError, presetMismatches, protocolLabels, qualityCostNote, qualityLabelOf, sizeLabelOf,

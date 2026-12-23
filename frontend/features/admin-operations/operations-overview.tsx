@@ -10,7 +10,7 @@
 
 import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
-import { AdminHeading, AdminLoad, number, useAdminResource } from "../../app/admin/admin-ui";
+import { AdminHeading, AdminLoad, number, useAdminResource } from "../admin/admin-ui";
 import type { ConfigurationStatus, ModelUsageSummary, OverviewData, OverviewTodo } from "./operations-types";
 import "./operations.css";
 

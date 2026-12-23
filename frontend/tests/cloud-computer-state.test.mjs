@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { CloudComputerStore, previewReady } from "../app/cloud-computer-state.ts";
-import { formatCredits } from "../app/credit-format.ts";
+import { formatCredits } from "../lib/credit-format.ts";
 
 const computer = (id = "a", patch = {}) => ({
   id, computer_id: id, name: `任务 ${id}`, conversation_id: "original-chat",

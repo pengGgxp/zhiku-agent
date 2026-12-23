@@ -1,12 +1,12 @@
 "use client";
 
-import { ThinkingConfigFields } from "../../app/thinking-config-fields";
-import type { ChatProtocol, ThinkingConfig } from "../../app/model-types";
+import { ThinkingConfigFields } from "../models/thinking-config-fields";
+import type { ChatProtocol, ThinkingConfig } from "../models/model-types";
 import type { SupplierMapping } from "./supplier-types";
 import {
   automaticThinking, manualThinking, thinkingAdapters, thinkingDraftOf, thinkingSummary, thinkingWrite, type ThinkingDraft,
 } from "./supplier-thinking";
-import "../../app/billing.css";
+import "../billing/billing.css";
 
 export function SupplierThinkingConfig({ mapping, value, protocol, restricted, verified, toolsUnavailable, change }: {
   mapping: SupplierMapping | null;

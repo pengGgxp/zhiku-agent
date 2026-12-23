@@ -18,7 +18,7 @@ import { useEffect, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
-import { request } from "../../../api";
+import { request } from "../../../../lib/http/api";
 
 type Mapping = {
   id: string;

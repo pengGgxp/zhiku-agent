@@ -4,9 +4,9 @@ import { useId, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { Dialog } from "../components/ui/dialog";
 import * as Tabs from "../components/ui/tabs";
-import { useAdminResource } from "./admin/admin-ui";
-import { validCredits } from "./credit-format";
-import type { ImageConfig } from "./model-types";
+import { useAdminResource } from "../features/admin/admin-ui";
+import { validCredits } from "../lib/credit-format";
+import type { ImageConfig } from "../features/models/model-types";
 import "./image-config-fields.css";
 
 type Operation = "generate" | "edit";

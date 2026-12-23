@@ -1,5 +1,5 @@
 /* 模型中心（task-96）的页内样式：详情框架、概览区、供应线路区与列表导入区。
-   列表与表单共用的类名仍在 `app/admin/unified-models/unified-models.css`，
+   列表与表单共用的类名仍在 `features/models/unified-models.css`，
    这里只放本任务新增的区块，避免与既有样式重复。 */
 
 /* —— 详情框架（标题 + 五分区导航，模型详情唯一来源） —— */

@@ -1,6 +1,6 @@
 /** 后台概览、模型用量与消费记录的真实接口调用。全部为只读 GET。 */
 
-import { request } from "../../app/api";
+import { request } from "../../lib/http/api";
 import type {
   ConsumptionList, ConsumptionRow, OverviewData, OverviewTodo, RangeQuery,
   UsageEventPage, UsageEventRow, ModelUsageList, ModelUsageRow,

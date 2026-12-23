@@ -11,10 +11,10 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Plus, Search } from "lucide-react";
-import { AdminHeading, AdminLoad, date, Pagination } from "../../app/admin/admin-ui";
+import { AdminHeading, AdminLoad, date, Pagination } from "../admin/admin-ui";
 import { fetchSkills } from "./resources-api";
 import type { SkillPage } from "./resources-types";
-import "../../app/admin/platform-content.css";
+import "../admin/platform-content.css";
 
 /** 挂载 Skill 列表查询；筛选变化时重新读取。 */
 function useSkills(query: string) {

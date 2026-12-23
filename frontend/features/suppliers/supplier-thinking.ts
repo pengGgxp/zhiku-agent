@@ -1,4 +1,4 @@
-import { emptyThinking, type ChatProtocol, type ThinkingConfig } from "../../app/model-types";
+import { emptyThinking, type ChatProtocol, type ThinkingConfig } from "../models/model-types";
 import type { SupplierMapping } from "./supplier-types";
 
 export type ThinkingSource = "manual" | "inherited" | "provider_default" | "unconfigured" | "restricted";

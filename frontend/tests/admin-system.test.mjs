@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import test from "node:test";
 
-// app/api.ts 在构建期要求 NEXT_PUBLIC_API_URL；测试只验证参数转换，不发真实请求。
+// lib/http/api.ts 在构建期要求 NEXT_PUBLIC_API_URL；测试只验证参数转换，不发真实请求。
 process.env.NEXT_PUBLIC_API_URL ||= "http://127.0.0.1:1";
 
 // 源文件按 Next 约定省略扩展名；这里只为原生 Node 测试补齐解析。

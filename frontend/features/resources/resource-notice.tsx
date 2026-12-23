@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useAuth } from "./auth";
+import { useAuth } from "../auth/session";
 
 export function ResourceNotice() {
   const { session } = useAuth();

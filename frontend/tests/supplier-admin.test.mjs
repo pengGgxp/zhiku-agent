@@ -39,7 +39,7 @@ const { catalogBindingHref, duplicateUpstream } = await import("../features/supp
 const { chatInputsText, isAstraChatCompletions, lineChatProtocol, previewChatInputs } = await import("../features/suppliers/supplier-inputs.ts");
 const { automaticThinking, changedThinkingError, manualThinking, thinkingAdapters, thinkingDraftOf, thinkingSummary } =
   await import("../features/suppliers/supplier-thinking.ts");
-const { emptyThinking } = await import("../app/model-types.ts");
+const { emptyThinking } = await import("../features/models/model-types.ts");
 const {
   blockerAction,
   blockerLabel,

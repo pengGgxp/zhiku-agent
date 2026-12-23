@@ -11,7 +11,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowUpRight } from "lucide-react";
-import { AdminHeading, AdminLoad, Pagination } from "../../app/admin/admin-ui";
+import { AdminHeading, AdminLoad, Pagination } from "../admin/admin-ui";
 import { useUrlFilters } from "./operations-filter-hook";
 import { fetchModelUsage } from "./operations-api";
 import type { ModelUsageList, ModelUsageSummary, RangeQuery } from "./operations-types";

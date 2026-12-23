@@ -2,11 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, Download, File, FileText, ImageIcon, Loader2, Maximize, Minus, Plus, RotateCcw } from "lucide-react";
-import { downloadFile } from "./api";
-import { Modal } from "./modal";
-import { DocumentReader } from "../features/resources/document-reader";
-import * as Tabs from "../components/ui/tabs";
-import { Tooltip } from "../components/ui/tooltip";
+import { downloadFile } from "../../lib/http/api";
+import { Modal } from "../../components/ui/modal";
+import { DocumentReader } from "./document-reader";
+import * as Tabs from "../../components/ui/tabs";
+import { Tooltip } from "../../components/ui/tooltip";
 import { FileReaderSession, fileDownload, fileIdentity, type FileReference } from "./file-preview-access";
 import { pdfPreviewError } from "./pdf-preview-error";
 import type { ResourceFile } from "./resource-library";

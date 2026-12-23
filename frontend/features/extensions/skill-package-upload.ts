@@ -1,5 +1,5 @@
 import { BlobReader, BlobWriter, ZipWriter } from "@zip.js/zip.js";
-import { request } from "../api";
+import { request } from "../../lib/http/api";
 
 const json = (body: unknown) => ({
   method: "POST",

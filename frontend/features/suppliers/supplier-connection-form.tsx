@@ -11,9 +11,9 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Check, Loader2, PlugZap, Save, Trash2 } from "lucide-react";
-import { ApiError } from "../../app/api";
-import { AdminHeading, AdminLoad, useAdminResource } from "../../app/admin/admin-ui";
-import { useAdminChanges } from "../../app/admin/admin-changes";
+import { ApiError } from "../../lib/http/api";
+import { AdminHeading, AdminLoad, useAdminResource } from "../admin/admin-ui";
+import { useAdminChanges } from "../admin/admin-changes";
 import { Dialog } from "../../components/ui/dialog";
 import {
   createConnection,

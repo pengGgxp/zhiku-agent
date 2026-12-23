@@ -2,18 +2,18 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Download, FileAudio, FileImage, FileText, Files, Loader2, Paperclip, RotateCw, X } from "lucide-react";
-import { downloadFile, request } from "./api";
+import { downloadFile, request } from "../lib/http/api";
 import { Tooltip } from "../components/ui/tooltip";
 import { Motion, springPress } from "../components/ui/motion";
-import { Modal } from "./modal";
+import { Modal } from "../components/ui/modal";
 import { WillowExplorer } from "../features/resources/willow/willow-explorer";
 import type { ResourceFile } from "../features/resources/willow/willow-api";
-import { ResourceNotice } from "./resource-notice";
-import { FilePreview, InlineFileImage } from "./resource-preview";
+import { ResourceNotice } from "../features/resources/resource-notice";
+import { FilePreview, InlineFileImage } from "../features/resources/resource-preview";
 import { audioExtensions, documentExtensions, imageExtensions } from "./attachment-formats";
 import { mediaKind, pdfModeLabel, supportsMedia, validateMediaBatch,
   type ChatAttachment, type MediaModel, type PdfInputMode } from "../features/chat/agent-media";
-import { useAuth } from "./auth";
+import { useAuth } from "../features/auth/session";
 // 资源选择器与正式资源页共用同一个组件。组件自身不带样式，页面那边是逐页
 // import 的；聊天弹窗里也要引入，否则选择器进来是一堆没有布局的原生列表。
 import "@svar-ui/react-filemanager/all.css";

@@ -6,7 +6,7 @@
 // 做一次适配：把标准模型的对话各段映射成可计算的 Policy，再把结果还原成十进制字符串草稿。
 // 它不发起任何写入——回填后仍需「预览影响」并确认才会保存，与单一编辑器的流程一致。
 
-import { PricingCalculator } from "../../app/pricing-calculator";
+import { PricingCalculator } from "../billing/pricing-calculator";
 import type { ModelPrice } from "../../lib/unified-models/types";
 import type { ChatSegmentKey } from "../models/unified-types";
 import { chatCalculatorPolicy, decimalText, validCalculatedPrice } from "./cost-calculator-mapping";

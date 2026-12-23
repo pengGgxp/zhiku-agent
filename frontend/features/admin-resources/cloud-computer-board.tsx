@@ -9,13 +9,13 @@
 
 import { useEffect, useState } from "react";
 import { Check, Loader2, Plug, Save } from "lucide-react";
-import { AdminHeading, AdminLoad, useAdminResource } from "../../app/admin/admin-ui";
-import { useAdminChanges } from "../../app/admin/admin-changes";
+import { AdminHeading, AdminLoad, useAdminResource } from "../admin/admin-ui";
+import { useAdminChanges } from "../admin/admin-changes";
 import { Dialog } from "../../components/ui/dialog";
 import { checkCloudComputer, fetchCloudComputerSettings, saveCloudComputerSettings } from "./resources-api";
 import { emptyFeedback, errorFeedback, isDirty, type Feedback } from "./resources-form-state";
 import type { CloudComputerSettings } from "./resources-types";
-import "../../app/billing.css";
+import "../billing/billing.css";
 
 /** 云电脑内容区；页面装配由 app/admin/cloud-computer/page.tsx 负责。 */
 export function CloudComputerBoard() {

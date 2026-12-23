@@ -10,7 +10,7 @@ import { useMemo } from "react";
 import type {
   KnowledgeBase,
   WorkspaceScreen,
-} from "./workspace-types";
+} from "../features/workspace/workspace-types";
 
 export function KnowledgeNavigation({
   screen,

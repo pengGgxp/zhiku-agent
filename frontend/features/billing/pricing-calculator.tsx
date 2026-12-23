@@ -2,11 +2,11 @@
 
 import { useEffect, useState } from "react";
 import { ArrowDownToLine, CircleAlert, Loader2, RefreshCw } from "lucide-react";
-import { Dialog } from "../components/ui/dialog";
-import { request } from "./api";
-import { json, useAdminResource } from "./admin/admin-ui";
-import { policyLabels, type Policy } from "./model-types";
-import { formatCredits } from "./credit-format";
+import { Dialog } from "../../components/ui/dialog";
+import { request } from "../../lib/http/api";
+import { json, useAdminResource } from "../admin/admin-ui";
+import { policyLabels, type Policy } from "../models/model-types";
+import { formatCredits } from "../../lib/credit-format";
 
 type Package = { id: string; name: string; amount_fen: number; credits: number; credits_per_yuan: string };
 type Context = { ready: boolean; reference_package: Package | null; reason: string | null };

@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { Cable, Check, ChevronRight, CircleAlert, CircleCheck, Loader2, X } from "lucide-react";
-import { ApiError, request } from "../../app/api";
+import { ApiError, request } from "../../lib/http/api";
 import {
   MCP_CONNECTION_LIST_HREF,
   mcpProposalCredentials,

@@ -4,10 +4,10 @@ import { createContext, useContext, useEffect, useRef, useState, type CSSPropert
 import { createPortal } from "react-dom";
 import { Dialog } from "../components/ui/dialog";
 import { WorkspaceSidebar, type WorkspaceContextPane } from "./workspace-sidebar";
-import { useUiStore } from "./ui-store";
-import type { WorkspaceScreen } from "./workspace-types";
+import { useUiStore } from "../features/workspace/ui-store";
+import type { WorkspaceScreen } from "../features/workspace/workspace-types";
 import { usePathname } from "next/navigation";
-import { SiteAnnouncementProvider } from "./site-announcement";
+import { SiteAnnouncementProvider } from "../features/workspace/site-announcement";
 import { SuggestionProvider } from "./suggestion";
 
 // 面板由壳体按 screen 显式声明：只有声明上下文面板的页面才多出一列。

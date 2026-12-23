@@ -2,10 +2,10 @@
 
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Megaphone, X } from "lucide-react";
-import { Dialog } from "../components/ui/dialog";
-import { Tooltip } from "../components/ui/tooltip";
-import { request } from "./api";
-import { useAuth } from "./auth";
+import { Dialog } from "../../components/ui/dialog";
+import { Tooltip } from "../../components/ui/tooltip";
+import { request } from "../../lib/http/api";
+import { useAuth } from "../auth/session";
 
 type Announcement = { revision: number; title: string; body: string; updated_at: string | null };
 type State = { announcement: Announcement | null; dismissed: boolean; dismiss: () => void; open: () => void };

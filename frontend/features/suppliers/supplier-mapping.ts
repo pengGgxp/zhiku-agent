@@ -6,8 +6,8 @@
 // - 图片：协议、启用的生成/编辑、规格矩阵与默认规格（后端要求默认规格已开放）；
 // - 向量：空间版本与维度，两者缺一后端都会把该能力判为未配置。
 
-import type { ChatProtocol, ImageConfig } from "../../app/model-types";
-import { emptyImageConfig } from "../../app/model-types";
+import type { ChatProtocol, ImageConfig } from "../models/model-types";
+import { emptyImageConfig } from "../models/model-types";
 import { validMultiplier } from "../models/unified-types";
 import type { SupplierMapping } from "./supplier-types";
 import type { ModelTechnicalParameters } from "../../lib/unified-models";

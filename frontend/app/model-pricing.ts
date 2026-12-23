@@ -5,7 +5,7 @@
 // - 供应商连接有一个默认倍率，映射（上游模型别名）可设置覆盖倍率；
 // - 覆盖倍率直接替代默认倍率，两者不相乘；清空覆盖即恢复继承。
 
-import type { Policy } from "./model-types";
+import type { Policy } from "../features/models/model-types";
 
 /** 模型定价维护的三种模型能力，顺序即界面展示顺序。 */
 export const pricingCapabilities = [

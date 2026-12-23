@@ -1,12 +1,12 @@
 "use client";
 
 import { useState } from "react";
-import { ThinkingConfigFields, thinkingConfigError } from "./thinking-config-fields";
-import { emptyThinking, emptyImageConfig, type ChatProtocol, type ImageConfig, type SharedModelOption, type ThinkingConfig } from "./model-types";
-import { useAdminResource } from "./admin/admin-ui";
-import { validCredits } from "./credit-format";
+import { ThinkingConfigFields, thinkingConfigError } from "../features/models/thinking-config-fields";
+import { emptyThinking, emptyImageConfig, type ChatProtocol, type ImageConfig, type SharedModelOption, type ThinkingConfig } from "../features/models/model-types";
+import { useAdminResource } from "../features/admin/admin-ui";
+import { validCredits } from "../lib/credit-format";
 import { ImageConfigFields } from "./image-config-fields";
-import "./image-tasks.css";
+import "../features/images/image-tasks.css";
 
 export type ModelDraft = {
   name: string; model: string; thinking: ThinkingConfig; context_capacity: number | null;

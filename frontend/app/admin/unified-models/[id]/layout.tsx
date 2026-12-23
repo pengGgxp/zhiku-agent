@@ -7,7 +7,7 @@
 
 import { UnifiedModelDetailFrame } from "../../../../features/admin-models/detail-frame";
 import type { ReactNode } from "react";
-import "../unified-models.css";
+import "../../../../features/models/unified-models.css";
 
 export default function UnifiedModelLayout({ children }: { children: ReactNode }) {
   return <UnifiedModelDetailFrame>{children}</UnifiedModelDetailFrame>;

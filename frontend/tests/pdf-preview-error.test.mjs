@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { pdfPreviewError } from "../app/pdf-preview-error.ts";
+import { pdfPreviewError } from "../features/resources/pdf-preview-error.ts";
 
 test("password failures give an opening-password action and preserve download guidance", () => {
   for (const code of [1, 2]) {

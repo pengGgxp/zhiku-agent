@@ -4,7 +4,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { Check, RefreshCw } from "lucide-react";
 import { LayoutGroup } from "motion/react";
 import { useMotionTokens, useShouldReduceMotion } from "@animate-ui/react/utils/motion";
-import { WorkspaceSkeleton } from "../../../app/workspace-header";
+import { WorkspaceSkeleton } from "../../workspace/workspace-header";
 import { Motion, springPress } from "../../../components/ui/motion";
 import { SearchInput } from "../../../components/ui/search-input";
 import { Tooltip } from "../../../components/ui/tooltip";

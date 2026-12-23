@@ -1,11 +1,9 @@
 "use client";
 
 import {
-  createContext,
   FormEvent,
   ReactNode,
   useCallback,
-  useContext,
   useEffect,
   useRef,
   useState,
@@ -21,7 +19,7 @@ import {
   ShieldCheck,
   UserRound,
 } from "lucide-react";
-import { request, setCsrfToken } from "./api";
+import { request, setCsrfToken } from "../lib/http/api";
 import { Dialog } from "../components/ui/dialog";
 import { FullScreenLoader } from "../features/workspace/full-screen-loader";
 import { Highlight, HighlightItem } from "@animate-ui/react/primitives/effects/highlight";
@@ -32,42 +30,10 @@ import { AuthFrame } from "./auth-frame";
 import "./auth.css";
 import { useSettingsNavigation } from "./settings/settings-navigation";
 import { DocumentUploadProvider } from "./document-uploads";
-import { clearPreviewCache } from "./resource-preview-cache";
+import { clearPreviewCache } from "../features/resources/resource-preview-cache";
 
-export type AuthOptions = {
-  oauth_name: string | null;
-  password_reset: boolean;
-  setup_available: boolean;
-  first_run: boolean;
-  email_code?: boolean;
-  wechat?: boolean;
-  require_verified_email?: boolean;
-};
-export type Session = {
-  user: {
-    id: string;
-    name: string;
-    email: string;
-    has_password: boolean;
-    oauth_linked: boolean;
-    email_verified?: boolean;
-    wechat_linked?: boolean;
-    is_site_admin?: boolean;
-  };
-  csrf_token: string;
-};
-type Auth = {
-  session: Session;
-  options: AuthOptions;
-  refreshSession: () => Promise<Session>;
-  logout: () => void;
-};
-const AuthContext = createContext<Auth | null>(null);
-export function useAuth() {
-  const auth = useContext(AuthContext);
-  if (!auth) throw new Error("Missing authenticated account");
-  return auth;
-}
+import { AuthContext, useAuth, type AuthOptions, type Session } from "../features/auth/session";
+
 const json = (body: unknown, method = "POST") => ({
   method,
   headers: { "Content-Type": "application/json" },

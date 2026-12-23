@@ -14,15 +14,15 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Check, ExternalLink, Save } from "lucide-react";
-import { ApiError, request } from "../../app/api";
-import { AdminHeading, AdminLoad, json, useAdminResource } from "../../app/admin/admin-ui";
-import { useAdminChanges } from "../../app/admin/admin-changes";
+import { ApiError, request } from "../../lib/http/api";
+import { AdminHeading, AdminLoad, json, useAdminResource } from "../admin/admin-ui";
+import { useAdminChanges } from "../admin/admin-changes";
 import { Dialog } from "../../components/ui/dialog";
 import * as Tabs from "../../components/ui/tabs";
 import { RechargeSettings } from "./recharge-settings";
 import { ConfirmActions } from "./system-feedback";
 import "./system.css";
-import "../../app/billing.css";
+import "../billing/billing.css";
 
 type Package = { id: string; name: string; amount_fen: number; credits: number };
 type PaymentMethod = { code: string; label: string };

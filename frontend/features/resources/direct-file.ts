@@ -1,7 +1,7 @@
 "use client";
 
-import { request } from "../../app/api";
-import type { ResourceFile } from "../../app/resource-library";
+import { request } from "../../lib/http/api";
+import type { ResourceFile } from "./resource-library";
 
 /**
  * 直列浏览的文件条目没有台账 ID，只在需要显式编辑或改名时按路径登记。

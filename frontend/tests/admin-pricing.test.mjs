@@ -344,7 +344,7 @@ test("客户端原样透传详情与预览的售价成本对照", async (t) => {
   globalThis.window = { location: { protocol: "http:" }, setTimeout, clearTimeout, dispatchEvent() {} };
   t.after(() => hooks.deregister());
   const api = await import("../lib/unified-models/index.ts");
-  const { setCsrfToken } = await import("../app/api.ts");
+  const { setCsrfToken } = await import("../lib/http/api.ts");
   setCsrfToken("fixture-csrf");
 
   const catalog = "/site/admin/unified-models";

@@ -2,10 +2,10 @@
 
 import { useState } from "react";
 import { Check, Eye, FlaskConical, Loader2 } from "lucide-react";
-import { request } from "./api";
-import { json } from "./admin/admin-ui";
-import { thinkingConfigError } from "./thinking-config-fields";
-import type { ThinkingConfig } from "./model-types";
+import { request } from "../lib/http/api";
+import { json } from "../features/admin/admin-ui";
+import { thinkingConfigError } from "../features/models/thinking-config-fields";
+import type { ThinkingConfig } from "../features/models/model-types";
 
 type TestResult = {
   version: number; thinking_version: number; completed: boolean; error: string | null;

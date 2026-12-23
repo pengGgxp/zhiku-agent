@@ -75,7 +75,7 @@ test("提交重试复用标准模型及请求 ID，流重连只续读事件而�
     if (previousApiUrl === undefined) delete process.env.NEXT_PUBLIC_API_URL;
     else process.env.NEXT_PUBLIC_API_URL = previousApiUrl;
   });
-  const { streamRequest } = await import("../app/api.ts");
+  const { streamRequest } = await import("../lib/http/api.ts");
   const calls = [];
   const events = [];
   const payload = { request_id: "8cf3f8a4-ce2c-4614-99d4-039a799d7469", query: "你好",

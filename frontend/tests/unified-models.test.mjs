@@ -43,7 +43,7 @@ test("统一模型客户端保留版本、金额、确认和供应商变更回�
   } });
   t.after(() => hooks.deregister());
   const api = await import("../lib/unified-models/index.ts");
-  const { setCsrfToken } = await import("../app/api.ts");
+  const { setCsrfToken } = await import("../lib/http/api.ts");
   setCsrfToken("fixture-csrf");
 
   const rate = (unit, credits_per_unit) => ({ unit, unit_size: 1, credits_per_unit, enabled: true });

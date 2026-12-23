@@ -3,7 +3,7 @@
 import { useEffect, useId, useState } from "react";
 import { Brain, ChevronRight, Loader2, RefreshCw } from "lucide-react";
 import { ShimmeringText } from "@animate-ui/react/primitives/texts/shimmering";
-import { request } from "./api";
+import { request } from "../lib/http/api";
 import type { DisplayBlock } from "./conversation-display";
 
 export function ConversationThinking({ block, conversationId, messageId, messageStatus }: {

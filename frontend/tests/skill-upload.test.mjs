@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { MAX_SKILL_BYTES, skillUploadError } from "../app/extensions/skill-upload.ts";
+import { MAX_SKILL_BYTES, skillUploadError } from "../features/extensions/skill-upload.ts";
 
 test("Skill uploads accept 200 MiB and reject one extra byte", () => {
   assert.equal(MAX_SKILL_BYTES, 200 * 1024 * 1024);

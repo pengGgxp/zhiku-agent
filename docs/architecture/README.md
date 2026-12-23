@@ -36,8 +36,8 @@ python -B -m unittest discover -s scripts/architecture -v
 
 | 变化场景 | 归属、入口与禁止事项 | 需要证明的行为 |
 |---|---|---|
-| 登录后上传、切换用户 | 页面负责组合 Provider，身份模块拥有会话；上传拥有任务、分片、轮询和本地进度，不能由本地记录授予文件权限。现状 [认证装配](../../frontend/app/auth.tsx) 与 [上传](../../frontend/app/document-uploads.tsx) 互引，下期分离 | 切页保持任务；换账号不展示前一账号任务；断网后查询真实状态，不重复创建 |
-| 模型与管理界面 | 页面组合业务控件，lib 提供传输；错误展示、价格含义和能力选择归业务。现有 [API](../../frontend/app/api.ts) 与管理组件仍在 app，迁移前保留调用语义 | 区分鉴权失败、限流和暂时失败；模型配置保存后重新读取，不自行推导账务结果 |
+| 登录后上传、切换用户 | [认证装配](../../frontend/app/auth.tsx) 按用户 ID 挂载上传 Provider；[上传](../../frontend/app/document-uploads.tsx) 从[会话契约](../../frontend/features/auth/session.tsx)读取身份，拥有任务、分片、轮询和本地进度，不能由本地记录授予文件权限 | 切页保持任务；换账号不展示前一账号任务；断网后查询真实状态，不重复创建 |
+| 模型与管理界面 | 页面组合业务控件，[请求客户端](../../frontend/lib/http/api.ts) 统一传输，后台共享控件与变更守卫归 features/admin，模型类型归 features/models | 区分鉴权失败、限流和暂时失败；模型配置保存后重新读取，不自行推导账务结果 |
 | 知识库入库与检索 | 授权后由 knowledge 管理上传、文档版本及任务状态；[完成上传](../../backend/app/knowledge/ingestion/uploads.py) 提交后投递，Worker 经既有任务名执行，维护任务恢复待处理记录。前端不决定最终入库状态 | 复核 [上传恢复测试](../../backend/tests/test_cos_uploads.py)；断投、重投、崩溃后不重复入库；越权或删除后不可检索，引用可回原版本，无证据拒答 |
 | 模型调用与结算 | model_catalog 拥有能力、线路和配置版本，model_runtime 执行调用，billing 拥有计价快照、预留和账本。新图像路径通过 `settle_catalog_usage` 结算；[旧图片任务](../../backend/app/images/tasks.py) 的冻结报价不能随迁移重算。`_entry` 仅 flush，不替用例提交 | 人工追踪调用者提交与回滚；同一任务重复执行、失败回滚、报价更新后恢复均不得二次扣费或丢失预留 |
 | 支付回调、后台变更 | payments 决定订单状态，billing 记账；admin/router 仅装配，不替代域内授权与事务。账本、订单不能由页面或后台装配直接写入 | 复核重复回调、并发与部分失败时订单和积分一致，区分站点与工作区权限 |

@@ -3,15 +3,15 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FileText, FolderOpen, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
-import { ExtensionResults, ExtensionToolbar } from "../../features/extensions/extension-list/list-controls";
-import { skillDetailHref, type ExtensionFilters } from "../../features/extensions/extension-list/list-state";
+import { ExtensionResults, ExtensionToolbar } from "./extension-list/list-controls";
+import { skillDetailHref, type ExtensionFilters } from "./extension-list/list-state";
 import { Motion, springPress } from "../../components/ui/motion";
 import { moveSelectionFocus, SelectionHighlight, SelectionHighlightItem } from "../../components/ui/selection-list";
 import { Tooltip } from "../../components/ui/tooltip";
-import { useExtensionList } from "../../features/extensions/extension-list/use-extension-list";
+import { useExtensionList } from "./extension-list/use-extension-list";
 import { filterSkills, skillDirectory, skillDisplayName, skillKey, skillManifestPath, skillNeedsRepair, type SkillManifest } from "./skill-catalog";
-import { request } from "../api";
-import { Modal } from "../modal";
+import { request } from "../../lib/http/api";
+import { Modal } from "../../components/ui/modal";
 
 const loadSkills = (signal: AbortSignal) => request<SkillManifest[]>("/agent/skills", { signal, cache: "no-store" });
 

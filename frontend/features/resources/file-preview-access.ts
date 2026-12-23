@@ -1,6 +1,6 @@
 "use client";
 
-import { API_URL, ApiError, request } from "./api";
+import { API_URL, ApiError, request } from "../../lib/http/api";
 import { cachedPreview, clearPreviewCache } from "./resource-preview-cache";
 
 /**

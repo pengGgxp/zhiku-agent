@@ -13,7 +13,7 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import { AdminHeading, AdminLoad, Pagination, type Page, useAdminResource } from "../../app/admin/admin-ui";
+import { AdminHeading, AdminLoad, Pagination, type Page, useAdminResource } from "../admin/admin-ui";
 import { SearchInput } from "../../components/ui/search-input";
 import type { AdminUserFilter } from "./api";
 import "./admin-people.css";

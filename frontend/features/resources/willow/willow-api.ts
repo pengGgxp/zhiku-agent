@@ -1,6 +1,6 @@
 // SVAR Willow 独立预览使用的资源库数据通道。
 // 这里只调用既有真实接口，不引入离线队列、伪进度或第二套删除语义。
-import { ApiError, downloadFile as downloadFileAction, request } from "../../../app/api";
+import { ApiError, downloadFile as downloadFileAction, request } from "../../../lib/http/api";
 
 /** 直列浏览条目：目录与文件共用一个 kind 判别字段。 */
 export type DirectItem = {

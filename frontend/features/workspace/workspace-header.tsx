@@ -2,8 +2,8 @@
 
 import type { ReactNode } from "react";
 import { Menu, PanelLeft } from "lucide-react";
-import { Tooltip } from "../components/ui/tooltip";
-import { Skeleton, SkeletonText } from "../components/ui/skeleton";
+import { Tooltip } from "../../components/ui/tooltip";
+import { Skeleton, SkeletonText } from "../../components/ui/skeleton";
 import { useUiStore } from "./ui-store";
 import { SiteAnnouncementBanner } from "./site-announcement";
 

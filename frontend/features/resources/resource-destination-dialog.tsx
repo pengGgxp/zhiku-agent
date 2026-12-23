@@ -2,8 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, ChevronRight, Folder } from "lucide-react";
-import { request } from "../../app/api";
-import { Modal } from "../../app/modal";
+import { request } from "../../lib/http/api";
+import { Modal } from "../../components/ui/modal";
 import { moveSelectionFocus } from "../../components/ui/selection-list";
 import {
   DESTINATION_AUTO_PAGES,

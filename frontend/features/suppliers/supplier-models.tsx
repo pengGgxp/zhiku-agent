@@ -14,9 +14,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, ArrowRight, Download, Loader2, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { ApiError } from "../../app/api";
-import { AdminHeading, AdminLoad, useAdminResource } from "../../app/admin/admin-ui";
-import { useAdminChanges } from "../../app/admin/admin-changes";
+import { ApiError } from "../../lib/http/api";
+import { AdminHeading, AdminLoad, useAdminResource } from "../admin/admin-ui";
+import { useAdminChanges } from "../admin/admin-changes";
 import { Dialog } from "../../components/ui/dialog";
 import {
   applySupplierModels,
@@ -75,13 +75,13 @@ import {
   readbackOf,
   type MappingDraft,
 } from "./supplier-mapping";
-import { emptyImageConfig } from "../../app/model-types";
+import { emptyImageConfig } from "../models/model-types";
 import { SupplierImageConfig } from "./supplier-image-config";
 import { SupplierThinkingConfig } from "./supplier-thinking-config";
 import { automaticThinking, changedThinkingError, thinkingDraftOf, thinkingSummary, thinkingWrite } from "./supplier-thinking";
-import { thinkingConfigError } from "../../app/thinking-config-fields";
+import { thinkingConfigError } from "../models/thinking-config-fields";
 import { chatInputsText, isAstraChatCompletions, lineChatProtocol, previewChatInputs } from "./supplier-inputs";
-import type { ChatProtocol } from "../../app/model-types";
+import type { ChatProtocol } from "../models/model-types";
 import {
   FLAG_FIELDS, MODALITY_FIELDS, TOKEN_FIELDS, limitDraftOf, limitText, parseLimits, previewLineLimits, resolveLineLimits,
   type LineLimitDraft,

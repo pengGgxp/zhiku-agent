@@ -5,7 +5,7 @@
 // 数据访问统一走 `frontend/lib/unified-models`，本文件不重复定义接口 DTO。
 
 import type { ModelConnection, ModelMapping } from "../../lib/unified-models/types";
-import type { ImageConfig, ThinkingConfig } from "../../app/model-types";
+import type { ImageConfig, ThinkingConfig } from "../models/model-types";
 import type { ThinkingSource } from "./supplier-thinking";
 
 /** 连接协议的中文名，按能力分组；与后端 ConnectionProtocol 一一对应。 */

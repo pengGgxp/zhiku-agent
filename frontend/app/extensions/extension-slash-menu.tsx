@@ -3,7 +3,7 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type Keyb
 import { Check, FileText, Loader2, Minimize2, Plug, RefreshCw } from "lucide-react";
 import { SelectionHighlight, SelectionHighlightItem, SelectionMenuMotion } from "../../components/ui/selection-list";
 import { useExtensionCatalog } from "./extension-catalog";
-import type { ExtensionSelection } from "./extension-data";
+import type { ExtensionSelection } from "../../features/extensions/extension-data";
 import "./extensions.css";
 
 type Option = { id: string; kind: "skill" | "mcp" | "command"; name: string; description: string };

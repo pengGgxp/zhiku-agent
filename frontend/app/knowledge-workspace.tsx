@@ -2,18 +2,18 @@
 
 import Link from "next/link";
 import { ChatWorkspace } from "./chat-workspace";
-import { Modal } from "./modal";
-import { FilePreview } from "./resource-preview";
-import { request } from "./api";
-import { useAuth } from "./auth";
+import { Modal } from "../components/ui/modal";
+import { FilePreview } from "../features/resources/resource-preview";
+import { request } from "../lib/http/api";
+import { useAuth } from "../features/auth/session";
 import { RetrievalPanel } from "./retrieval-panel";
-import { useUiStore } from "./ui-store";
+import { useUiStore } from "../features/workspace/ui-store";
 import { WorkspaceNavigation, WorkspaceShell } from "./workspace-shell";
 import { KnowledgeNavigation } from "./knowledge-navigation";
-import { WorkspaceHeader, WorkspaceSkeleton } from "./workspace-header";
+import { WorkspaceHeader, WorkspaceSkeleton } from "../features/workspace/workspace-header";
 import { useDocumentUploads } from "./document-uploads";
-import { documentIssue, documentRetryLabel, viewFromParams, workspaceScreen } from "./workspace-types";
-import { bytes as formatBytes } from "./storage-types";
+import { documentIssue, documentRetryLabel, viewFromParams, workspaceScreen } from "../features/workspace/workspace-types";
+import { bytes as formatBytes } from "../features/resources/storage-types";
 import { DocumentTableSkeleton } from "../features/knowledge/document-table-skeleton";
 import { ParsedDocumentView } from "../features/knowledge/parsed-document-view";
 import { cacheDocuments, cacheLibraries, readCachedDocuments, readCachedLibraries } from "../features/knowledge/workspace-cache";
@@ -24,7 +24,7 @@ import type {
   Preview,
   SourceDocument,
   WorkspaceScreen,
-} from "./workspace-types";
+} from "../features/workspace/workspace-types";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { AnimatePresence } from "motion/react";
 import { Motion, springPress, springToast } from "../components/ui/motion";

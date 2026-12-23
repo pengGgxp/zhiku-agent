@@ -10,9 +10,9 @@
 
 import { useEffect, useState } from "react";
 import { Check, Gift, Loader2, MessageSquare, Save } from "lucide-react";
-import { ApiError } from "../../app/api";
-import { useAdminChanges } from "../../app/admin/admin-changes";
-import { AdminHeading, AdminLoad, useAdminResource } from "../../app/admin/admin-ui";
+import { ApiError } from "../../lib/http/api";
+import { useAdminChanges } from "../admin/admin-changes";
+import { AdminHeading, AdminLoad, useAdminResource } from "../admin/admin-ui";
 import { saveSiteSettings, type SiteSettings } from "./api";
 import "./admin-people.css";
 

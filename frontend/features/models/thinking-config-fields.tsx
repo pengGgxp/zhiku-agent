@@ -1,7 +1,7 @@
 "use client";
 
 import { ChevronDown, Plus, SlidersHorizontal, Trash2 } from "lucide-react";
-import { Tooltip } from "../components/ui/tooltip";
+import { Tooltip } from "../../components/ui/tooltip";
 import { emptyThinking, type ThinkingConfig } from "./model-types";
 
 const levels = {

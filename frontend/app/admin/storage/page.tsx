@@ -5,7 +5,7 @@
 import { useState } from "react";
 import { HardDrive, PlugZap } from "lucide-react";
 import * as Tabs from "../../../components/ui/tabs";
-import { AdminHeading } from "../admin-ui";
+import { AdminHeading } from "../../../features/admin/admin-ui";
 import { StorageConnectionBoard } from "../../../features/admin-resources/storage-connection-board";
 import { StorageQuotaBoard } from "../../../features/admin-resources/storage-quota-board";
 

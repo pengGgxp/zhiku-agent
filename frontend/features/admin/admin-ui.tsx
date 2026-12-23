@@ -8,8 +8,8 @@ import {
   type ReactNode,
 } from "react";
 import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
-import { ApiError, request } from "../api";
-import { formatCredits } from "../credit-format";
+import { ApiError, request } from "../../lib/http/api";
+import { formatCredits } from "../../lib/credit-format";
 
 export type Page<T> = {
   items: T[];

@@ -1,8 +1,8 @@
 "use client";
 
 import { useId, useState } from "react";
-import { useAuth } from "./auth";
-import { FilePreview, InlineFileImage } from "./resource-preview";
+import { useAuth } from "../auth/session";
+import { FilePreview, InlineFileImage } from "../resources/resource-preview";
 
 export function GeneratedImagePreview({ id, name }: { id: string; name: string }) {
   const { session } = useAuth();

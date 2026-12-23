@@ -1,8 +1,8 @@
 "use client";
 import { useEffect, useState } from "react";
-import { ApiError, request } from "../api";
-import { useAuth } from "../auth";
-import type { MCPConnection } from "./extension-data";
+import { ApiError, request } from "../../lib/http/api";
+import { useAuth } from "../../features/auth/session";
+import type { MCPConnection } from "../../features/extensions/extension-data";
 
 type SkillSummary = { id: string; name: string; description: string; enabled: boolean };
 /**

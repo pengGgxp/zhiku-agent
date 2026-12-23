@@ -9,12 +9,12 @@
 
 import { useEffect, useState } from "react";
 import { Check, HardDrive, Loader2, PlugZap, Save } from "lucide-react";import * as Tabs from "../../components/ui/tabs";
-import { AdminLoad, useAdminResource } from "../../app/admin/admin-ui";
-import { useAdminChanges } from "../../app/admin/admin-changes";
+import { AdminLoad, useAdminResource } from "../admin/admin-ui";
+import { useAdminChanges } from "../admin/admin-changes";
 import { fetchStorageConnections, saveStorageConnection, testStorageConnection } from "./resources-api";
 import { emptyFeedback, errorFeedback, isDirty, type Feedback } from "./resources-form-state";
 import type { StorageConnection, StorageConnections } from "./resources-types";
-import "../../app/billing.css";
+import "../billing/billing.css";
 
 const initial = { bucket: "", region: "ap-guangzhou", secret_id: "", secret_key: "", clear_credentials: false };
 

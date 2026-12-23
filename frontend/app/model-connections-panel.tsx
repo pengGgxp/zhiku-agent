@@ -2,17 +2,17 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ImageModelSettings } from "./image-model-settings";
+import { ImageModelSettings } from "../features/models/image-model-settings";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, ArrowRight, Check, ChevronDown, Download, Layers, Loader2, Plus, PlugZap, Save, Search, Star, X } from "lucide-react";
 import { Tooltip } from "../components/ui/tooltip";
 import * as Tabs from "../components/ui/tabs";
-import { ApiError, request } from "./api";
-import { AdminHeading, AdminLoad, json, useAdminResource } from "./admin/admin-ui";
-import { useAdminChanges } from "./admin/admin-changes";
-import { availabilityLabel, type ChatProtocol, type ModelProvider, type SharedModelOption } from "./model-types";
+import { ApiError, request } from "../lib/http/api";
+import { AdminHeading, AdminLoad, json, useAdminResource } from "../features/admin/admin-ui";
+import { useAdminChanges } from "../features/admin/admin-changes";
+import { availabilityLabel, type ChatProtocol, type ModelProvider, type SharedModelOption } from "../features/models/model-types";
 import { ModelConfigFields, draftModel, modelError, modelPayload, type ModelDraft } from "./model-config-fields";
-import "./billing.css";
+import "../features/billing/billing.css";
 
 export type ModelConnection = {
   id: string; name: string; platform: string; base_url: string; timeout_seconds: number;

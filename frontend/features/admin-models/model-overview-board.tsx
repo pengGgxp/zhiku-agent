@@ -13,8 +13,8 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { AlertTriangle, CircleCheck, Network } from "lucide-react";
 import { getModel, type CatalogModel } from "../../lib/unified-models";
-import { AdminLoad } from "../../app/admin/admin-ui";
-import { useAdminChanges } from "../../app/admin/admin-changes";
+import { AdminLoad } from "../admin/admin-ui";
+import { useAdminChanges } from "../admin/admin-changes";
 import { capabilityLabels, compactDecimal } from "../models/unified-types";
 import {
   orderLines,

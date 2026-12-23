@@ -7,7 +7,7 @@
  * 这里抽取可脱离 React 直接单测的纯逻辑，页面组件只负责渲染与绑定。
  */
 
-import { ApiError } from "../../app/api";
+import { ApiError } from "../../lib/http/api";
 
 /** 一条用户可见的操作回执。 */
 export type Feedback = {

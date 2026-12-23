@@ -1,4 +1,4 @@
-import { ApiError, request } from "../../../app/api";
+import { ApiError, request } from "../../../lib/http/api";
 import { pluginUuid, readPluginPreview, readPluginUninstall, type Plugin, type PluginPreview, type PluginUninstall } from "./plugin-state";
 
 export const PLUGINS_API = "/agent/plugins";

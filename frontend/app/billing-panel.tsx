@@ -3,10 +3,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowUpRight, ChevronLeft, ChevronRight, CreditCard, Info, Loader2, RefreshCw } from "lucide-react";
-import { request } from "./api";
-import { formatCredits } from "./credit-format";
+import { request } from "../lib/http/api";
+import { formatCredits } from "../lib/credit-format";
 import { CloudComputerUsage } from "./cloud-computer-usage";
-import "./billing.css";
+import "../features/billing/billing.css";
 
 export type CreditUsage = {
   balance: number;

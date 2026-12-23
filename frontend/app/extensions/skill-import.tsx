@@ -1,19 +1,19 @@
 "use client";
 import Link from "next/link";
 import "./extensions.css";
-import "../resource-library.css";
+import "../../features/resources/resource-library.css";
 import { useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { Check, FolderUp, Loader2, Upload, X } from "lucide-react";
-import { request } from "../api";
-import { useAuth } from "../auth";
-import { ResourceNotice } from "../resource-notice";
-import { ResourcePreview } from "../resource-preview";
-import type { ResourceFile } from "../resource-library";
-import { useExtensionResource } from "./extension-data";
-import { skillUploadError } from "./skill-upload";
-import { uploadSkillPackage, zipSkillFolder, type SkillPackagePreview } from "./skill-package-upload";
-import { SkillPackagePicker } from "./skill-package-picker";
+import { request } from "../../lib/http/api";
+import { useAuth } from "../../features/auth/session";
+import { ResourceNotice } from "../../features/resources/resource-notice";
+import { ResourcePreview } from "../../features/resources/resource-preview";
+import type { ResourceFile } from "../../features/resources/resource-library";
+import { useExtensionResource } from "../../features/extensions/extension-data";
+import { skillUploadError } from "../../features/extensions/skill-upload";
+import { uploadSkillPackage, zipSkillFolder, type SkillPackagePreview } from "../../features/extensions/skill-package-upload";
+import { SkillPackagePicker } from "../../features/extensions/skill-package-picker";
 
 export function SkillImport({ id }: { id?: string }) {
   const { session } = useAuth();

@@ -17,15 +17,15 @@ import {
   listPublicModels,
   updateSearchModelDefaults,
   type SearchModelDefaults,
-} from "../../../lib/unified-models";
-import { AdminHeading, AdminLoad } from "../admin-ui";
-import { useAdminChanges } from "../admin-changes";
+} from "../../lib/unified-models";
+import { AdminHeading, AdminLoad } from "../admin/admin-ui";
+import { useAdminChanges } from "../admin/admin-changes";
 import {
   capabilityLabels,
   type CatalogModel,
   type ModelCapability,
   type PublicModel,
-} from "../../../features/models/unified-types";
+} from "./unified-types";
 import "./unified-models.css";
 
 /** 检索默认值的字段与能力对应关系。 */

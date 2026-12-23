@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { workspaceScreen } from "../app/workspace-types.ts";
+import { workspaceScreen } from "../features/workspace/workspace-types.ts";
 
 test("the root opens a blank chat unless the knowledge catalog is explicit", () => {
   assert.equal(workspaceScreen(new URLSearchParams()), "chat");

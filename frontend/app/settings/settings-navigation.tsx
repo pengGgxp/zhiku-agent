@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useEffect, useRef, useState, useTransition, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { useUiStore } from "../ui-store";
+import { useUiStore } from "../../features/workspace/ui-store";
 import { safeReturnTo } from "./settings-routes";
 
 type Navigation = {

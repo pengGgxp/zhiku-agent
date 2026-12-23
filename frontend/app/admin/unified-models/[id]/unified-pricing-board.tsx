@@ -38,8 +38,8 @@ import {
   type ImagePriceDrafts, type ImagePriceMode, type PricingSide,
 } from "../../../../features/admin-pricing/pricing-draft";
 import { PublicModelDialog } from "../../../../features/admin-models/public-model-dialog";
-import { AdminLoad } from "../../admin-ui";
-import { useAdminChanges } from "../../admin-changes";
+import { AdminLoad } from "../../../../features/admin/admin-ui";
+import { useAdminChanges } from "../../../../features/admin/admin-changes";
 import {
   capabilityHints,
   capabilityLabels,
@@ -61,9 +61,9 @@ import {
   type ImageCapability,
   type ModelCapability,
 } from "../../../../features/models/unified-types";
-import "../unified-models.css";
+import "../../../../features/models/unified-models.css";
 // 复用既有按成本计算弹窗与触发按钮样式，不另发明一套。
-import "../../../billing.css";
+import "../../../../features/billing/billing.css";
 
 type Draft = {
   prices: ModelPrices;

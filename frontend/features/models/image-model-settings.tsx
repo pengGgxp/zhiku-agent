@@ -2,12 +2,12 @@
 
 import { useEffect, useState } from "react";
 import { RefreshCw, Save } from "lucide-react";
-import { ApiError, request } from "./api";
-import { useAuth } from "./auth";
-import { AdminLoad, json, useAdminResource } from "./admin/admin-ui";
-import type { ModelMapping } from "../lib/unified-models";
+import { ApiError, request } from "../../lib/http/api";
+import { useAuth } from "../auth/session";
+import { AdminLoad, json, useAdminResource } from "../admin/admin-ui";
+import type { ModelMapping } from "../../lib/unified-models";
 import type { ImageConfig } from "./model-types";
-import { ImageTaskActivity, type ImageTaskResult } from "./image-task-result";
+import { ImageTaskActivity, type ImageTaskResult } from "../images/image-task-result";
 
 type Settings = { version: number; generate_model_id: string | null; edit_model_id: string | null };
 type Operation = "generate" | "edit";

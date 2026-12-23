@@ -9,15 +9,15 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Check, Globe, Loader2, Save } from "lucide-react";
-import { AdminHeading, AdminLoad, useAdminResource } from "../../app/admin/admin-ui";
-import { useAdminChanges } from "../../app/admin/admin-changes";
-import { PolicyTable } from "../../app/policy-table";
+import { AdminHeading, AdminLoad, useAdminResource } from "../admin/admin-ui";
+import { useAdminChanges } from "../admin/admin-changes";
+import { PolicyTable } from "../billing/policy-table";
 import { Dialog } from "../../components/ui/dialog";
-import { formatCredits } from "../../app/credit-format";
+import { formatCredits } from "../../lib/credit-format";
 import { testSearch, fetchSearchSettings, saveSearchSettings } from "./resources-api";
 import { emptyFeedback, errorFeedback, isDirty, type Feedback } from "./resources-form-state";
 import type { SearchSettings } from "./resources-types";
-import "../../app/billing.css";
+import "../billing/billing.css";
 
 /** 联网搜索内容区；页面装配由 app/admin/search/page.tsx 负责。 */
 export function SearchBoard() {

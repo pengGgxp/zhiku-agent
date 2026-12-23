@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useId, useRef, useState, type MouseEvent } from "react";
-import { request } from "./api";
+import { request } from "../../lib/http/api";
 import { ResourcePreview } from "./resource-preview";
 import type { ResourceFile } from "./resource-library";
 

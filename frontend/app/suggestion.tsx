@@ -3,10 +3,10 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { Check, Loader2, MessageSquare, Send, X } from "lucide-react";
 import { Dialog } from "../components/ui/dialog";
 import { Tooltip } from "../components/ui/tooltip";
-import { request } from "./api";
-import { useAuth } from "./auth";
+import { request } from "../lib/http/api";
+import { useAuth } from "../features/auth/session";
 import { Motion, springToast } from "../components/ui/motion";
-import "./admin/platform-content.css";
+import "../features/admin/platform-content.css";
 
 const Context = createContext({ open() {} });
 

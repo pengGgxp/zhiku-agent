@@ -6,7 +6,7 @@ import { Dialog } from "../components/ui/dialog";
 import { Motion, springPress } from "../components/ui/motion";
 import { SelectionHighlight, SelectionHighlightItem, moveSelectionFocus } from "../components/ui/selection-list";
 import { Tooltip } from "../components/ui/tooltip";
-import { availabilityLabel } from "./model-types";
+import { availabilityLabel } from "../features/models/model-types";
 import { modelMediaLabel, type MediaModel } from "../features/chat/agent-media";
 import { resolveAgentThinking } from "../features/chat/agent-thinking";
 

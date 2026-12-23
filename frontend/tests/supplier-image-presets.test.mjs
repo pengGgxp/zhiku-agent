@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { emptyImageConfig } from "../app/model-types.ts";
+import { emptyImageConfig } from "../features/models/model-types.ts";
 import { applyImagePreset, detachImagePreset, matchImagePreset, missingSpecs, withImageDefaults } from "../features/suppliers/supplier-image-presets.ts";
 
 const preset = { id: "gpt-image-1", revision: 1, operations: ["generate", "edit"], protocols: ["openai_images", "responses"],

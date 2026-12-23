@@ -3,7 +3,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { BookOpen, FileBox, FileText, Loader2, RefreshCw } from "lucide-react";
 import { SelectionHighlight, SelectionHighlightItem, SelectionMenuMotion } from "../components/ui/selection-list";
-import { request } from "./api";
+import { request } from "../lib/http/api";
 
 export type MentionDocument = {
   id: string;

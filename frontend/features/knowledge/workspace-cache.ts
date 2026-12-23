@@ -1,4 +1,4 @@
-import type { KnowledgeBase, SourceDocument } from "../../app/workspace-types";
+import type { KnowledgeBase, SourceDocument } from "../workspace/workspace-types";
 
 /**
  * 知识工作台的模块级 stale-while-revalidate 缓存。

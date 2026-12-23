@@ -12,8 +12,8 @@
 
 import { useEffect, useState } from "react";
 import { Check, Plus, Save, Trash2 } from "lucide-react";
-import { ApiError, request } from "../../app/api";
-import { AdminLoad, json, useAdminResource } from "../../app/admin/admin-ui";
+import { ApiError, request } from "../../lib/http/api";
+import { AdminLoad, json, useAdminResource } from "../admin/admin-ui";
 
 type Package = { id: string; name: string; amount_fen: number; credits: number };
 type Method = { id: string; label: string; provider_key: string; code: string; enabled: boolean };

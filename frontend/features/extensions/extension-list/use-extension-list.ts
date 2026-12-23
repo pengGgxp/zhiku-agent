@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, isTemporary } from "../../../app/api";
+import { ApiError, isTemporary } from "../../../lib/http/api";
 import { extensionLoadFailed, type ExtensionLoadState } from "./list-state";
 
 export function extensionAccessDenied(error: unknown) {

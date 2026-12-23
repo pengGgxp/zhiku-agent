@@ -2,7 +2,7 @@
 
 import { useLayoutEffect, useRef, useState } from "react";
 import { CircleAlert, FileText, Loader2 } from "lucide-react";
-import { ApiError, isTemporary, request } from "../../app/api";
+import { ApiError, isTemporary, request } from "../../lib/http/api";
 import { DocumentReader } from "../resources/document-reader";
 
 interface ParsedDocument {

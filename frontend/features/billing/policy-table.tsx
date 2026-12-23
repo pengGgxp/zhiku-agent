@@ -2,10 +2,10 @@
 
 import { useId, useState } from "react";
 import { Calculator, CircleAlert, Loader2, Save } from "lucide-react";
-import { Tooltip } from "../components/ui/tooltip";
-import { policyLabels, type Policy } from "./model-types";
+import { Tooltip } from "../../components/ui/tooltip";
+import { policyLabels, type Policy } from "../models/model-types";
 import { PricingCalculator } from "./pricing-calculator";
-import { validCredits } from "./credit-format";
+import { validCredits } from "../../lib/credit-format";
 
 // One price-row layout for base-price editing and effective-price previews.
 export function PolicyTable({ name, policies, busy, saving, update, save, isChanged, requirePrices = true, readOnly = false }: {

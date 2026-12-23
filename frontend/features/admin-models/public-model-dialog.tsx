@@ -2,8 +2,8 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { ApiError, request } from "../../app/api";
-import { json, Pagination, useAdminResource } from "../../app/admin/admin-ui";
+import { ApiError, request } from "../../lib/http/api";
+import { json, Pagination, useAdminResource } from "../admin/admin-ui";
 import { Dialog } from "../../components/ui/dialog";
 import { SearchInput } from "../../components/ui/search-input";
 import { MODEL_CAPABILITIES, type CatalogModel, type ModelCapability } from "../../lib/unified-models";

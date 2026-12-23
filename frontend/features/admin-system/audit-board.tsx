@@ -17,7 +17,7 @@ import {
   date,
   type Page,
   useAdminResource,
-} from "../../app/admin/admin-ui";
+} from "../admin/admin-ui";
 import { useUrlSystemFilters } from "./system-filter-hook";
 import { hasAnySystemFilter } from "./system-filters";
 

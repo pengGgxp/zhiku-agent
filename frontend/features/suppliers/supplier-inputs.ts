@@ -1,4 +1,4 @@
-import type { ChatProtocol } from "../../app/model-types";
+import type { ChatProtocol } from "../models/model-types";
 import type { ModelTechnicalParameters } from "../../lib/unified-models";
 
 const allInputs = ["text", "image", "pdf", "audio"] as const;

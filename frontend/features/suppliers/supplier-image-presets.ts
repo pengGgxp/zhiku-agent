@@ -10,7 +10,7 @@
 //   且只用第一个尺寸（有方形时优先方形）。
 // - 目录之外不存在价格；这里绝不写入售价或成本价。
 
-import type { ImageConfig } from "../../app/model-types";
+import type { ImageConfig } from "../models/model-types";
 
 export type ImageOperation = "generate" | "edit";
 

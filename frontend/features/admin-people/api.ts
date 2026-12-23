@@ -5,7 +5,7 @@
  * 界面只负责呈现与校验。写操作统一携带读到的版本号，服务端拒绝陈旧版本，
  * 避免并发覆盖。
  */
-import { request } from "../../app/api";
+import { request } from "../../lib/http/api";
 import type { AdminModelPolicy, AdminModelPolicyWrite } from "./user-model-preferences";
 
 /** 用户列表与详情共用的用户对象。 */

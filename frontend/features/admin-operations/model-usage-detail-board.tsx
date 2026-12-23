@@ -16,7 +16,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useUrlFilters } from "./operations-filter-hook";
 import { fetchUsageEvents } from "./operations-api";
 import type { RangeQuery, UsageEventPage, UsageEventRow } from "./operations-types";
-import { AdminLoad, Pagination } from "../../app/admin/admin-ui";
+import { AdminLoad, Pagination } from "../admin/admin-ui";
 import { usageCapabilityLabel } from "../models/unified-types";
 import "./operations.css";
 
