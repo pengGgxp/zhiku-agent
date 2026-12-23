@@ -5,6 +5,7 @@ import { extension, formatDate } from "../knowledge/document-metadata";
 import Link from "next/link";
 import { ChatWorkspace } from "../chat/chat-workspace";
 import { Modal } from "../../components/ui/modal";
+import { ArchiveLibraryDialog, LibraryFormDialog } from "../knowledge/library-dialogs";
 import { FilePreview } from "../resources/resource-preview";
 import { request } from "../../lib/http/api";
 import { useAuth } from "../auth/session";
@@ -46,7 +47,6 @@ import {
   FileText,
   FolderClosed,
   Layers3,
-  Loader2,
   MessageSquare,
   Plus,
   RefreshCw,
@@ -1045,133 +1045,14 @@ export default function KnowledgeWorkspace({ libraryId: libraryIdProp, view: vie
         )}
       </AnimatePresence>
       {confirmArchive && (
-        <Modal title="归档知识库" onClose={() => setConfirmArchive(false)} busy={busy}
-          initialFocusSelector=".modal-footer .secondary">
-          <div className="modal-form">
-            <p className="confirm-copy">归档后将无法上传、检索或开始新问答，可随时恢复。</p>
-            <p className="confirm-target" title={selected?.name}>{selected?.name}</p>
-            <div className="modal-footer">
-              <button type="button" className="secondary" onClick={() => setConfirmArchive(false)}>取消</button>
-              <button type="button" className="button-danger" disabled={busy}
-                onClick={() => { setConfirmArchive(false); void changeLibraryArchive("archive"); }}>
-                <Archive size={15} />归档知识库
-              </button>
-            </div>
-          </div>
-        </Modal>
+        <ArchiveLibraryDialog name={selected?.name} busy={busy} close={() => setConfirmArchive(false)}
+          archive={() => void changeLibraryArchive("archive")} />
       )}
-      {modal === "create" && (
-        <Modal title="新建知识库" onClose={() => setModal(null)} busy={busy}>
-          <form className="modal-form" onSubmit={createLibrary}>
-            <label>
-              名称
-              <input
-                autoFocus
-                required
-                maxLength={200}
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                placeholder="例如：产品文档"
-              />
-            </label>
-            <label>
-              描述<span className="optional">选填</span>
-              <textarea
-                rows={3}
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-                placeholder="知识库描述"
-              />
-            </label>
-            <label>
-              标签<span className="optional">选填，用逗号分隔</span>
-              <input
-                maxLength={500}
-                value={tagsInput}
-                onChange={(event) => setTagsInput(event.target.value)}
-                placeholder="例如：产品、技术、内部"
-              />
-            </label>
-            {modalError && (
-              <p className="form-error" role="alert">
-                {modalError}
-              </p>
-            )}
-            <div className="modal-footer">
-              <button
-                type="button"
-                className="secondary"
-                disabled={busy}
-                onClick={() => setModal(null)}
-              >
-                取消
-              </button>
-              <button
-                className="primary"
-                type="submit"
-                disabled={busy || !name.trim()}
-              >
-                {busy && <Loader2 size={15} className="spin" />}创建知识库
-              </button>
-            </div>
-          </form>
-        </Modal>
-      )}
-      {modal === "edit" && (
-        <Modal title="编辑知识库" onClose={() => setModal(null)} busy={busy}>
-          <form className="modal-form" onSubmit={updateLibrary}>
-            <label>
-              名称
-              <input
-                autoFocus
-                required
-                maxLength={200}
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-              />
-            </label>
-            <label>
-              描述<span className="optional">选填</span>
-              <textarea
-                rows={3}
-                maxLength={2000}
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-              />
-            </label>
-            <label>
-              标签<span className="optional">选填，用逗号分隔</span>
-              <input
-                maxLength={500}
-                value={tagsInput}
-                onChange={(event) => setTagsInput(event.target.value)}
-                placeholder="例如：产品、技术、内部"
-              />
-            </label>
-            {modalError && (
-              <p className="form-error" role="alert">
-                {modalError}
-              </p>
-            )}
-            <div className="modal-footer">
-              <button
-                type="button"
-                className="secondary"
-                disabled={busy}
-                onClick={() => setModal(null)}
-              >
-                取消
-              </button>
-              <button
-                className="primary"
-                type="submit"
-                disabled={busy || !name.trim()}
-              >
-                {busy && <Loader2 size={15} className="spin" />}保存修改
-              </button>
-            </div>
-          </form>
-        </Modal>
+      {(modal === "create" || modal === "edit") && (
+        <LibraryFormDialog key={modal} mode={modal} busy={busy} modalError={modalError}
+          name={name} description={description} tagsInput={tagsInput}
+          setName={setName} setDescription={setDescription} setTagsInput={setTagsInput}
+          close={() => setModal(null)} submit={modal === "create" ? createLibrary : updateLibrary} />
       )}
       {sourcePreview && <FilePreview key={`${session.user.id}:${sourcePreview.document.id}`} file={{ type: "document", id: sourcePreview.document.id, name: sourcePreview.document.filename }}
         initialPage={sourcePreview.document.id === linkedDocument ? Math.max(1, Number(params.get("page")) || 1) : 1}
