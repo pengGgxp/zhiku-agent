@@ -406,11 +406,21 @@ def materialize_tool_image(part, resource_context):
     if resource_context:
         factory, access = resource_context
         with factory() as db:
+            checked = access.revalidate(db)
             try:
-                raw = checked_tool_image(db, access.revalidate(db), part, read=True, historical=part.get("historical", False))
+                raw = checked_tool_image(db, checked, part, read=True, historical=part.get("historical", False))
             except HTTPException as exc:
                 if part.get("historical") and exc.status_code in (404, 409):
                     return None
+                # 同一轮后续命令可能清理临时图。文件层也用 404 隐藏越权访问，
+                # 仅对本人已删除的资源省略配图，不能回退到内存中的旧字节。
+                if exc.status_code == 404 and part.get("resource_id"):
+                    deleted = db.scalar(select(WorkspaceFile.id).where(
+                        WorkspaceFile.id == UUID(part["resource_id"]),
+                        WorkspaceFile.owner_user_id == checked.user_id,
+                        WorkspaceFile.deleted_at.is_not(None)))
+                    if deleted is not None:
+                        return None
                 raise LLMConfigurationError(exc.detail) from None
             if not part.get("historical"):
                 # 本次 read_image 以资源当前版本为准；同步身份字段，避免
@@ -506,7 +516,8 @@ def model_messages(messages, config, resource_context=None):
             if part.get("type") == "model_image":
                 raw = materialize_tool_image(part, resource_context)
                 if raw is None:
-                    message["content"][index] = {"type": "text", "text": HISTORY_UNAVAILABLE}
+                    notice = HISTORY_UNAVAILABLE if part.get("historical") else "工具读取的图片已删除，本轮不再附图。"
+                    message["content"][index] = {"type": "text", "text": notice}
                     continue
                 content_type = part.get("content_type")
                 url = f"data:{content_type};base64,{base64.b64encode(raw).decode('ascii')}"

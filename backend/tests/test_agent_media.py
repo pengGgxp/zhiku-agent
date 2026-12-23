@@ -165,6 +165,29 @@ def test_audio_validation_and_tool_reference_authorization(accounts, objects):
     assert base64.b64encode(changed).decode() in str(materialized)
 
 
+@pytest.mark.parametrize("inline", [True, False])
+def test_deleted_tool_image_does_not_block_followup(client, objects, inline):
+    http, db, _ = client
+    stored = upload(http, "temporary.png", PNG).json()
+    key = db.get(ChatAttachment, UUID(stored["id"])).object_key
+    context = (sessionmaker(bind=db.get_bind()), access_for(http, db))
+    config = ChatProviderConfig("http://localhost", "fake", "m", supports_images=True)
+    part = {"type": "model_image", "resource_id": stored["resource_id"], "content_type": "image/png",
+            "sha256": hashlib.sha256(PNG).hexdigest(), "size_bytes": len(PNG), "data": PNG}
+    receipt = {"role": "tool", "tool_call_id": "see", "content": '{"ok":true}'}
+    messages = [{**receipt, "_image_input": part}] if inline else [receipt, {"role": "user", "content": [part]}]
+    first = attachments.model_messages(messages, config, context)
+    assert first[0]["_image_input"]["data"] == PNG if inline else "base64," in str(first)
+    del objects[key]
+    messages.append({"role": "tool", "tool_call_id": "cleanup", "content": "done"})
+    for _ in range(2):
+        wire = attachments.model_messages(messages, config, context)
+        assert wire[0] == receipt and wire[-1] == messages[-1]
+        if not inline:
+            assert wire[1]["content"][0]["type"] == "text"
+        assert "base64," not in str(wire) and "model_image" not in str(wire)
+
+
 def test_idless_history_tool_image_does_not_require_image_capability(client, objects):
     http, db, _ = client
     old_image = {"type": "model_image", "content_type": "image/png", "data": PNG,

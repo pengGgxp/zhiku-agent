@@ -501,7 +501,7 @@ def test_single_worker_generation_visual_read_document_and_replay(accounts, monk
 
     from app.agent.context_windows import WindowStore, project
     from app.model_catalog.providers import request_chat_config
-    from app.model_runtime.client import LLMConfigurationError
+    from app.conversations.attachments import media_parts
     config = request_chat_config(db, actor.user_id, answer.catalog_model_id)
     provider = Provider(config=config)
     provider.resource_context = (sessionmaker(bind=db.get_bind()), actor)
@@ -510,8 +510,10 @@ def test_single_worker_generation_visual_read_document_and_replay(accounts, monk
     replay = project(restored, config)
     assert seen_resources == [assert_model_sees_image(provider, replay, [])]
     assert http.delete(f"/resources/{seen_resources[0]}").status_code == 204
-    with pytest.raises(LLMConfigurationError, match="不存在|删除"):
-        provider._payload(replay, tools=[], stream=True)
+    wire = provider._payload(replay, tools=[], stream=True)["messages"]
+    assert not any(part["type"] in {"image_url", "model_image", "input_image"} for part in media_parts(wire))
+    assert [m["tool_call_id"] for m in wire if m["role"] == "tool"] == [
+        m["tool_call_id"] for m in replay if m["role"] == "tool"]
     assert len(calls) == 5 and len(generations) == 1
 
 
