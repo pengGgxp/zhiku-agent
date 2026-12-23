@@ -9,7 +9,7 @@ from app.billing.amounts import amount, decimal_string, exact_charge
 from app.billing.workspace import multiplier
 from .presets import find
 from .schemas import ImageInput
-from .selection import candidates, open_specs, spec_key
+from .selection import agent_model_options, candidates, open_specs, resolve_agent_model, spec_key
 from .tasks import create, owned, run, tool_read
 
 LABELS = {"generate_image": "生成图片", "edit_image": "编辑图片"}
@@ -56,6 +56,13 @@ def tools(db, access):
         config = options[0][1]
         properties = {"prompt": {"type": "string", "maxLength": 12000},
             "count": {"type": "integer", "minimum": 1, "maximum": config.max_count}}
+        allowed_models = agent_model_options(db, operation)
+        model_values = [value for option, model in allowed_models for value in (str(option.model_id), model.name)]
+        if model_values:
+            properties["model_id"] = {"type": "string", "enum": model_values,
+                "description": "Optional standard image model ID. Options: " + json.dumps(
+                    [{"id": str(option.model_id), "name": model.name, "description": option.description}
+                     for option, model in allowed_models], ensure_ascii=False, separators=(",", ":"))}
         single_default = ""
         if len(specs) > 1 or not specs[0]["default"]:
             properties["specification"] = {"type": "string", "enum": [spec["id"] for spec in specs],
@@ -81,17 +88,24 @@ def execute(runtime, name, arguments, *, agent_tool_execution_id=None, check_act
     with runtime.factory() as db:
         access = runtime.access.revalidate(db)
         try:
-            if (name not in LABELS or not isinstance(arguments, dict) or {"operation", "model_id"} & arguments.keys()
+            if (name not in LABELS or not isinstance(arguments, dict) or "operation" in arguments
                     or not runtime.request_id or agent_tool_execution_id is None):
                 raise ValueError()
+            operation = "edit" if name == "edit_image" else "generate"
             # 保留旧参数合法调用；新规格只有一个原子值，不能与旧字段混用。
             arguments = dict(arguments)
+            requested_model = arguments.get("model_id")
+            if requested_model is not None:
+                model_id = resolve_agent_model(db, operation, requested_model)
+                if model_id is None:
+                    raise ValueError()
+                arguments["model_id"] = str(model_id)
             if "specification" in arguments:
                 key = arguments.pop("specification")
                 if not isinstance(key, str) or {"size", "quality"} & arguments.keys() or ":" not in key:
                     raise ValueError()
                 arguments["size"], arguments["quality"] = key.rsplit(":", 1)
-            payload = ImageInput.model_validate({**arguments, "operation": "edit" if name == "edit_image" else "generate"})
+            payload = ImageInput.model_validate({**arguments, "operation": operation})
             from ..agent.tool_jobs import validate_owner
             validate_owner(db, agent_tool_execution_id, access, request_id=runtime.request_id)
             task = create(db, access, payload, str(agent_tool_execution_id),

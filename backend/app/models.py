@@ -345,6 +345,21 @@ class ImageModelSettings(Base):
     version: Mapped[int] = mapped_column(Integer, default=1)
 
 
+class ImageModelOption(Base):
+    __tablename__ = "image_model_options"
+    __table_args__ = (
+        CheckConstraint("operation IN ('generate', 'edit')", name="ck_image_model_option_operation"),
+        CheckConstraint("sort_order >= 0", name="ck_image_model_option_order"),
+    )
+    operation: Mapped[str] = mapped_column(String(8), primary_key=True)
+    model_id: Mapped[UUID] = mapped_column(ForeignKey("catalog_models.id", ondelete="CASCADE"), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    description: Mapped[str] = mapped_column(String(500), default="")
+    agent_selectable: Mapped[bool] = mapped_column(Boolean, default=True)
+    user_selectable: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
 class ImageTask(Base):
     __tablename__ = "image_tasks"
     __table_args__ = (UniqueConstraint("account_id", "actor_user_id", "idempotency_key", name="uq_image_task_request"),)
