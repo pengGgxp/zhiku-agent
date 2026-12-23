@@ -5,13 +5,15 @@ import { runInNewContext } from "node:vm";
 import test from "node:test";
 
 const source = await readFile(new URL("../features/chat/chat-workspace.tsx", import.meta.url), "utf8");
+const stream = await readFile(new URL("../features/chat/message-stream.ts", import.meta.url), "utf8");
 const picker = await readFile(new URL("../features/models/request-model-picker.tsx", import.meta.url), "utf8");
 // 直接执行组件使用的纯函数，避免另建只供测试使用的平行实现。
 const names = ["chatModelOptions", "chatModelSelection", "restoreChatModel", "upsert"];
 const functions = names.map(name => {
-  const match = source.match(new RegExp(`^function ${name}\\([^]*?^\\}`, "m"));
+  const moduleSource = name === "upsert" ? stream : source;
+  const match = moduleSource.match(new RegExp(`^(?:export )?(function ${name}\\([^]*?^\\})`, "m"));
   assert.ok(match, `缺少组件实际使用的 ${name}`);
-  return match[0];
+  return match[1];
 });
 const code = stripTypeScriptTypes(functions.join("\n"));
 const helpers = runInNewContext(`${code}\n({${names.join(",")}})`);

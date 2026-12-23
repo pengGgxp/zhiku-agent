@@ -1,7 +1,8 @@
 "use client";
 
+import { applyMessageEvent, recoveryStatus, upsert } from "./message-stream";
 import { AnswerMarkdown } from "./answer-markdown";
-import type { Citation, Trace, Message, WebSource } from "./message-types";
+import type { Citation, Trace, Message } from "./message-types";
 import { mentionRanges, mentionToken, pruneMentions, storedMentions, type DraftMention, type PositionedMention } from "./message-mentions";
 import { Fragment, FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
@@ -60,7 +61,7 @@ import { ConversationThinking } from "./conversation-thinking";
 import { Tooltip } from "../../components/ui/tooltip";
 import { ConversationContextControl, type ConversationContextState } from "./conversation-context-control";
 import { acceptContextState } from "./conversation-context-state";
-import { activityItem, appendActivity, appendText, processBlocks, updateThinking, type DisplayBlock, type ToolEvent } from "./conversation-display";
+import { activityItem, processBlocks, type DisplayBlock, type ToolEvent } from "./conversation-display";
 import "./conversation-experience.css";
 import { AttachmentButton, DraftAttachments, MessageAttachments, useChatAttachments, type ChatAttachment } from "./chat-attachments";
 import { acceptsAttachments, mediaForThinking, planAttachments, plannedRouteSupportsTools, resolveWebSearch, type WebSearchMode } from "./agent-media";
@@ -138,26 +139,6 @@ type Generation = {
 type HeldInput = { id: string; text: string; turn?: string; immediate?: boolean;
   attachments?: ChatAttachment[]; mentions?: DraftMention[]; error?: string };
 
-function recoveryStatus(data: unknown) {
-  const recovery = data as { category: string; attempt: number; max_attempts: number };
-  if (recovery.category === "network_wait") return "正在等待网络恢复";
-  if (recovery.category === "http_fallback") return "已切换连接方式，正在继续";
-  return `${recovery.category === "busy" ? "服务繁忙，" : ""}正在重新连接… ${recovery.attempt}/${recovery.max_attempts}`;
-}
-
-function upsert(messages: Message[], message: Message) {
-  const previous = messages.find(item => item.id === message.id && item.request_id === message.request_id);
-  if (previous?.display_blocks && message.display_blocks) {
-    message = { ...message, display_blocks: message.display_blocks.map(block => {
-      const live = previous.display_blocks?.find(item => item.id === block.id);
-      return block.type === "thinking" && live?.type === "thinking" && live.text !== undefined
-        ? { ...block, text: live.text } : block;
-    }) };
-  }
-  return [...messages.filter((item) => item.id !== message.id), message].sort(
-    (a, b) => a.sequence - b.sequence,
-  );
-}
 function questionText(text: string, mentions: PositionedMention[]) {
   if (!text) return null;
   return <p className="chat-question">{mentionRanges(text, mentions).map((part, index) => part.mention
@@ -1057,51 +1038,7 @@ export function ChatWorkspace({
                 active_request_id: name === "done" ? null : active!.requestId,
               };
             }
-            const messages = item.messages.map((message): Message => {
-              if (message.request_id !== active!.requestId) return message;
-              if (name === "thinking_delta" || name === "thinking_status") {
-                return { ...message, display_blocks: updateThinking(message.display_blocks ?? [],
-                  data as { block_id: string; round: number; text?: string; status?: string }) };
-              }
-              if (name === "delta") {
-                const delta = data as { text: string; block_id: string };
-                const blocks = message.display_blocks ?? [];
-                return {
-                  ...message,
-                  content: message.content + (blocks.some(block => block.id === delta.block_id) || !message.content ? "" : "\n\n") + delta.text,
-                  display_blocks: appendText(blocks, delta.block_id, delta.text),
-                };
-              }
-              if (name === "text_complete") {
-                const update = data as { block_id: string; stage: "commentary" | "intermediate" | "final"; status: string };
-                return { ...message, display_blocks: message.display_blocks?.map(block => block.id === update.block_id && block.type === "text"
-                  ? { ...block, stage: update.stage, status: update.status } : block) };
-              }
-              if (name === "steered") {
-                const entry = data as Extract<DisplayBlock, { type: "user" }>;
-                const blocks = message.display_blocks ?? [];
-                return blocks.some(block => block.id === entry.id) ? message
-                  : { ...message, display_blocks: [...blocks, { ...entry, type: "user" }] };
-              }
-              if (["tool_call", "tool_started", "tool_result", "compaction"].includes(name)) {
-                const update = data as ToolEvent;
-                const tools = message.tool_events ?? [];
-                const existing = tools.find(tool => tool.call_id === update.call_id);
-                if (existing && !["waiting", "running"].includes(existing.status) &&
-                    ["waiting", "running"].includes(update.status)) return message;
-                const next = { ...existing, ...update, ...(name === "compaction" ? { kind: "compaction", name: "compact_context" } : {}) };
-                return { ...message, tool_events: existing
-                  ? tools.map(tool => tool.call_id === update.call_id ? next : tool) : [...tools, next],
-                  display_blocks: appendActivity(message.display_blocks ?? [], update.call_id) };
-              }
-              if (name === "web_sources") return { ...message, web_sources: (data as { sources: WebSource[] }).sources };
-              if (name === "sources")
-                return {
-                  ...message,
-                  ...(data as { citations: Citation[]; traces: Trace[] }),
-                };
-              return message;
-            });
+            const messages = item.messages.map(message => applyMessageEvent(message, active!.requestId, name, data));
             return { ...item, messages };
           });
         },
