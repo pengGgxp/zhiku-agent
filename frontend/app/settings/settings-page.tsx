@@ -16,7 +16,7 @@ import {
   Session,
   useAuth,
 } from "../../features/auth/session";
-import { BillingPanel } from "../billing-panel";
+import { BillingPanel } from "../../features/billing/billing-panel";
 import { StoragePanel } from "../../features/resources/storage-panel";
 import { sectionFromPath } from "./settings-routes";
 import { useSettingsForm } from "./standalone-settings";

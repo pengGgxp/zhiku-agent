@@ -1,7 +1,7 @@
 "use client";
 
 import { useParams } from "next/navigation";
-import { UnifiedPricingBoard } from "../unified-pricing-board";
+import { UnifiedPricingBoard } from "../../../../../features/billing/pricing/unified-pricing-board";
 
 export default function UnifiedModelPricingPage() {
   const { id } = useParams<{ id: string }>();

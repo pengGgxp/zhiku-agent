@@ -17,12 +17,12 @@ const hooks = registerHooks({
 });
 
 // 解析钩子必须在模块链接前生效，因此这里用动态导入。
-const { toRangeQuery } = await import("../features/admin-operations/operations-api.ts");
-const { buildFilterQuery, hasAnyFilter, readFilters } = await import("../features/admin-operations/operations-filters.ts");
+const { toRangeQuery } = await import("../features/billing/usage/operations-api.ts");
+const { buildFilterQuery, hasAnyFilter, readFilters } = await import("../features/billing/usage/operations-filters.ts");
 
 test.after(() => hooks.deregister());
 
-const feature = (name) => readFileSync(new URL(`../features/admin-operations/${name}`, import.meta.url), "utf8");
+const feature = (name) => readFileSync(new URL(`../features/billing/usage/${name}`, import.meta.url), "utf8");
 
 test("查询参数只携带界面实际给出的筛选，空值不写入", () => {
   assert.deepEqual(toRangeQuery({}), {});

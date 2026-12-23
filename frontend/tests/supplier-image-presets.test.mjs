@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { emptyImageConfig } from "../features/models/model-types.ts";
-import { applyImagePreset, detachImagePreset, matchImagePreset, missingSpecs, withImageDefaults } from "../features/suppliers/supplier-image-presets.ts";
+import { applyImagePreset, detachImagePreset, matchImagePreset, missingSpecs, withImageDefaults } from "../features/models/providers/supplier-image-presets.ts";
 
 const preset = { id: "gpt-image-1", revision: 1, operations: ["generate", "edit"], protocols: ["openai_images", "responses"],
   max_count: 4, max_references: 3, sizes: [{ value: "1536x1024", ratio: "3:2" }, { value: "1024x1024", ratio: "1:1" }],

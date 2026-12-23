@@ -24,7 +24,7 @@ const {
   previewCounts,
   priorityField,
   restoreSyncSelection,
-} = await import("../features/suppliers/supplier-sync-plan.ts");
+} = await import("../features/models/providers/supplier-sync-plan.ts");
 const {
   draftError,
   draftOf,
@@ -32,13 +32,13 @@ const {
   probeBlockedReason,
   readbackOf,
   imageConfigError,
-} = await import("../features/suppliers/supplier-mapping.ts");
+} = await import("../features/models/providers/supplier-mapping.ts");
 const { capacityValue, limitDraftOf, lineLimitError, parseLimits, previewLineLimits, resolveLineLimits, limitText } =
-  await import("../features/suppliers/supplier-limits.ts");
-const { catalogBindingHref, duplicateUpstream } = await import("../features/suppliers/supplier-binding.ts");
-const { chatInputsText, isAstraChatCompletions, lineChatProtocol, previewChatInputs } = await import("../features/suppliers/supplier-inputs.ts");
+  await import("../features/models/providers/supplier-limits.ts");
+const { catalogBindingHref, duplicateUpstream } = await import("../features/models/providers/supplier-binding.ts");
+const { chatInputsText, isAstraChatCompletions, lineChatProtocol, previewChatInputs } = await import("../features/models/providers/supplier-inputs.ts");
 const { automaticThinking, changedThinkingError, manualThinking, thinkingAdapters, thinkingDraftOf, thinkingSummary } =
-  await import("../features/suppliers/supplier-thinking.ts");
+  await import("../features/models/providers/supplier-thinking.ts");
 const { emptyThinking } = await import("../features/models/model-types.ts");
 const {
   blockerAction,
@@ -49,7 +49,7 @@ const {
   isCurrentRequest,
   removalReadiness,
   shouldRepreview,
-} = await import("../features/suppliers/supplier-removal.ts");
+} = await import("../features/models/providers/supplier-removal.ts");
 const {
   candidateActionLabel,
   chatDefaultCandidates,
@@ -62,7 +62,7 @@ const {
   platformLabel,
   protocolLabel,
   trimDecimal,
-} = await import("../features/suppliers/supplier-types.ts");
+} = await import("../features/models/providers/supplier-types.ts");
 
 test.after(() => hooks.deregister());
 
@@ -358,7 +358,7 @@ test("协议矩阵区分图片理解、原生 PDF 和音频，只按规范 ID �
 
 test("已保存线路显示服务端输入能力，不把旧图片开关或生图配置当作对话输入", () => {
   const source = (relative) => readFileSync(new URL(relative, import.meta.url), "utf8");
-  const models = source("../features/suppliers/supplier-models.tsx");
+  const models = source("../features/models/providers/supplier-models.tsx");
   assert.match(models, /chatInputsText\(mapping\.effective_technical_parameters\?\.input_modalities\)/);
   assert.match(models, /inputsUnchanged \? saved\?\.input_modalities/);
   assert.match(models, /保存后预计支持的对话输入/);
@@ -523,8 +523,8 @@ test("供应商侧文案把内部状态翻译成管理员可执行的说明", ()
   assert.equal(costMultiplierText("0", "0"), "自定义 0×");
 });
 test("删除文案不把历史引用说成永久无法删除，也不解释内部实现", () => {
-  const connectionForm = readFileSync(new URL("../features/suppliers/supplier-connection-form.tsx", import.meta.url), "utf8");
-  const models = readFileSync(new URL("../features/suppliers/supplier-models.tsx", import.meta.url), "utf8");
+  const connectionForm = readFileSync(new URL("../features/models/providers/supplier-connection-form.tsx", import.meta.url), "utf8");
+  const models = readFileSync(new URL("../features/models/providers/supplier-models.tsx", import.meta.url), "utf8");
   const copy = `${connectionForm}\n${models}`;
   // 已终止的图片/思考记录不再拦截移除，不能再说供应商永远删不掉。
   assert.equal(copy.includes("仍被历史任务引用"), false);
@@ -551,7 +551,7 @@ test("移除影响说明不夸大后果，也不承诺自动接管", () => {
   }
   assert.match(impactEffect("legacy_prices"), /不会被改动/);
   // legacy_prices 属于「处理」而非「解除」：确认文案不能承诺解除它。
-  const modelsSource = readFileSync(new URL("../features/suppliers/supplier-models.tsx", import.meta.url), "utf8");
+  const modelsSource = readFileSync(new URL("../features/models/providers/supplier-models.tsx", import.meta.url), "utf8");
   assert.equal(modelsSource.includes("我确认解除以上"), false);
   assert.ok(modelsSource.includes("移除会一并处理"));
   // 未知代码不给具体承诺。
@@ -559,7 +559,7 @@ test("移除影响说明不夸大后果，也不承诺自动接管", () => {
 });
 
 test("移除弹窗的可点控件满足窄屏触控尺寸", () => {
-  const css = readFileSync(new URL("../features/suppliers/supplier-admin.css", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../features/models/providers/supplier-admin.css", import.meta.url), "utf8");
   const summaryRule = css.match(/\.supplier-removal-clues summary\s*\{[^}]*\}/)?.[0] ?? "";
   // ui-ux-spec 第 99 行：移动端触控目标至少 44px。
   assert.match(summaryRule, /min-height:\s*44px/);
@@ -676,12 +676,12 @@ test("问答默认候选只纳入对话线路并按优先级降序稳定排序",
 });
 
 test("默认模型页与供应商页文案不把站点默认说成用户个人默认", () => {
-  const board = readFileSync(new URL("../features/suppliers/default-models-board.tsx", import.meta.url), "utf8");
+  const board = readFileSync(new URL("../features/models/providers/default-models-board.tsx", import.meta.url), "utf8");
   // 站点默认只影响无单独设置的账号，不承诺覆盖用户个人默认。
   assert.match(board, /站点级默认/);
   assert.doesNotMatch(board, /用户的默认会被覆盖|个人默认会被覆盖/);
   // 图片默认模型统一入口，供应商页只保留指向入口的链接，不重复维护。
-  const catalog = readFileSync(new URL("../features/suppliers/supplier-catalog.tsx", import.meta.url), "utf8");
+  const catalog = readFileSync(new URL("../features/models/providers/supplier-catalog.tsx", import.meta.url), "utf8");
   assert.equal(catalog.includes("<ImageModelSettings"), false);
   assert.ok(catalog.includes("默认模型"));
 });
@@ -725,7 +725,7 @@ test("旧连接详情按 tab/models/add 真实语义分别落地，无参数不�
 });
 
 test("线路页读取 mapping_id 定位，命中高亮并提示，未命中静默不处理", () => {
-  const models = readFileSync(new URL("../features/suppliers/supplier-models.tsx", import.meta.url), "utf8");
+  const models = readFileSync(new URL("../features/models/providers/supplier-models.tsx", import.meta.url), "utf8");
   // 读取 mapping_id 定位参数。
   assert.match(models, /useSearchParams/);
   assert.match(models, /mapping_id/);
@@ -744,7 +744,7 @@ test("线路页读取 mapping_id 定位，命中高亮并提示，未命中静�
 });
 
 test("旧 add=1 落到线路页并打开真实添加流程，关闭后清掉瞬时参数", () => {
-  const models = readFileSync(new URL("../features/suppliers/supplier-models.tsx", import.meta.url), "utf8");
+  const models = readFileSync(new URL("../features/models/providers/supplier-models.tsx", import.meta.url), "utf8");
   assert.match(models, /location\.get\("add"\) === "1"/);
   // 打开的是真实流程（发现并同步），不是空弹窗。
   assert.match(models, /setSyncOpen\(true\)/);
