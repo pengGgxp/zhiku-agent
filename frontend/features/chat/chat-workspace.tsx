@@ -30,7 +30,6 @@ import {
   RefreshCw,
   Search,
   Square,
-  Trash2,
   X,
 } from "lucide-react";
 import { CopyButton, CopyButtonIcon } from "@animate-ui/react/primitives/buttons/copy";
@@ -40,7 +39,8 @@ import { ApiError, request, streamRequest } from "../../lib/http/api";
 import { ConversationHistory, InlineConversationTitle, type HistoryItem } from "./conversation-history";
 import { useAuth } from "../auth/session";
 import { listPublicModels, type PublicModelList } from "../../lib/unified-models";
-import { Modal } from "../../components/ui/modal";
+import { RenameConversationDialog, DeleteConversationDialog } from "./conversation-dialogs";
+import { generationPhase } from "./generation-phase";
 import { WorkspaceInspector, WorkspaceNavigation, useWorkspaceInspector } from "../workspace/workspace-shell";
 import * as Tabs from "../../components/ui/tabs";
 import { WorkspaceHeader, WorkspaceSkeleton } from "../workspace/workspace-header";
@@ -963,27 +963,9 @@ export function ChatWorkspace({
           }
           if (name === "browser_connection") setBrowserReconnecting((data as { reconnecting: boolean }).reconnecting);
           if (name === "model_recovering") setPhase(recoveryStatus(data));
-          if (name === "model_resuming") setPhase("处理中");
+          const phase = generationPhase(name, data);
+          if (phase !== undefined) setPhase(phase);
           updateHeldFromEvent(name, data);
-          if (name === "phase")
-            setPhase(
-              (data as { phase: string }).phase === "planning"
-                ? "处理中"
-                : (data as { phase: string }).phase === "retrieving"
-                  ? "正在检索资料…"
-                  : "正在生成回答…",
-            );
-          if (name === "agent_step")
-            setPhase(
-              (data as { status?: string }).status === "decided"
-                ? "Agent 正在整理检索结果…"
-                : "处理中",
-            );
-          if (name === "tool_started")
-            setPhase(`正在执行${(data as { label?: string }).label ?? "工具"}…`);
-          if (name === "tool_result") setPhase("正在分析工具结果…");
-          if (name === "thinking_delta") setPhase("正在思考…");
-          if (name === "thinking_status" || name === "delta") setPhase("正在生成回答…");
           if (name === "context") setContextInfo(current => acceptContextState(current, contextState(data as ContextResponse)));
           if (name === "context_error") setContextInfo(value => ({ ...value, status: "failed", error: (data as { message: string }).message }));
           if (name === "compaction") {
@@ -1965,82 +1947,12 @@ export function ChatWorkspace({
         </section>
       </WorkspaceInspector>
       {editing && renameTarget?.id !== conversation?.id && (
-        <Modal
-          title="重命名对话"
-          busy={modalBusy}
-          initialFocusSelector='.modal-form input'
-          onClose={() => setEditing(false)}
-        >
-          <form className="modal-form" onSubmit={(event) => void rename(event)}>
-            <label>
-              名称
-              <input
-                autoFocus
-                required
-                maxLength={200}
-                value={title}
-                onChange={(event) => setTitle(event.target.value)}
-              />
-            </label>
-            {modalError && (
-              <p className="form-error" role="alert">
-                {modalError}
-              </p>
-            )}
-            <div className="modal-footer">
-              <button
-                className="secondary"
-                type="button"
-                disabled={modalBusy}
-                onClick={() => setEditing(false)}
-              >
-                取消
-              </button>
-              <button
-                className="primary"
-                disabled={modalBusy || !title.trim()}
-                type="submit"
-              >
-                保存
-              </button>
-            </div>
-          </form>
-        </Modal>
+        <RenameConversationDialog title={title} setTitle={setTitle} rename={rename}
+          modalBusy={modalBusy} modalError={modalError} close={() => setEditing(false)} />
       )}
       {deleting && (
-        <Modal
-          title="删除对话"
-          busy={modalBusy}
-          initialFocusSelector='.modal-footer .secondary'
-          onClose={() => setDeleting(null)}
-        >
-          <div className="modal-form">
-            <p className="confirm-copy">将删除这条对话及其消息，删除后不可恢复。</p>
-            <p className="confirm-target" title={deleting.title}>{deleting.title}</p>
-            {modalError && (
-              <p className="form-error" role="alert">
-                {modalError}
-              </p>
-            )}
-            <div className="modal-footer">
-              <button
-                className="secondary"
-                disabled={modalBusy}
-                onClick={() => setDeleting(null)}
-              >
-                取消
-              </button>
-              <button
-                className="button-danger"
-                disabled={modalBusy}
-                onClick={() => void remove()}
-              >
-                <Trash2 size={15} />
-                删除
-              </button>
-            </div>
-          </div>
-        </Modal>
+        <DeleteConversationDialog title={deleting.title} remove={remove}
+          modalBusy={modalBusy} modalError={modalError} close={() => setDeleting(null)} />
       )}
     </CloudComputerProvider>
   );
