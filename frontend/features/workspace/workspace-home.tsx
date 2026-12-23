@@ -29,7 +29,7 @@ import type {
 } from "./workspace-types";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { AnimatePresence } from "motion/react";
-import { Motion, springPress, springToast } from "../../components/ui/motion";
+import { Motion, springToast } from "../../components/ui/motion";
 import { transition as motionTransition } from "@animate-ui/react/utils/motion";
 import { FilterMenu } from "../../components/ui/filter-menu";
 import { SearchInput } from "../../components/ui/search-input";
@@ -57,14 +57,8 @@ import {
   Upload,
   X,
 } from "lucide-react";
-
-const LIBRARY_STATUS: Record<string, string> = {
-  draft: "草稿",
-  processing: "处理中",
-  ready: "可用",
-  error: "处理失败",
-  archived: "已归档",
-};
+import { LibraryGrid } from "../knowledge/library-grid";
+import { filterLibraries, LIBRARY_STATUS } from "../knowledge/library-catalog";
 
 /**
  * 知识库目录的标签筛选。
@@ -535,18 +529,7 @@ export default function KnowledgeWorkspace({ libraryId: libraryIdProp, view: vie
         : doc.status === docFilter)) &&
       doc.filename.toLowerCase().includes(documentSearch.toLowerCase()),
   );
-  const filteredLibraries = libraries.filter((item) => {
-    const matchesSearch = [item.name, item.description || "", ...item.tags]
-      .join(" ")
-      .toLowerCase()
-      .includes(librarySearch.toLowerCase());
-    // 状态筛选与搜索、标签并列叠加：全部 / 可用 / 已归档。
-    const matchesStatus = statusFilter === "all" || item.status === statusFilter;
-    // 同一分面内的多个标签按「任一命中」处理：多选扩大而不是收窄目录结果。
-    const matchesTags = !selectedTags.length ||
-      item.tags.some((tag) => selectedTags.includes(tag.trim()));
-    return matchesSearch && matchesTags && matchesStatus;
-  });
+  const filteredLibraries = filterLibraries(libraries, librarySearch, selectedTags, statusFilter);
 
   return (
     <>
@@ -631,45 +614,7 @@ export default function KnowledgeWorkspace({ libraryId: libraryIdProp, view: vie
               </div>
             </div>
             {libraryLoading && !libraries.length && <WorkspaceSkeleton variant="cards" />}
-            <Motion.div layout className="library-grid" aria-busy={libraryLoading}>
-              {filteredLibraries.map((library, index) => (
-                <Motion.button
-                  className="library-card"
-                  key={library.id}
-                  onClick={() => openLibrary(library.id)}
-                  layout
-                  initial={{ opacity: 0, y: 16, scale: 0.98 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  whileTap={springPress.whileTap}
-                  transition={{ ...motionTransition.reveal, delay: Math.min(index, 5) * 0.045 }}
-                >
-                  <div className="library-card-head">
-                    <span className="catalog-library-icon">
-                      <BookOpen size={18} strokeWidth={1.8} />
-                    </span>
-                    <div className="library-card-title">
-                      <h2>{library.name}</h2>
-                      {library.status !== "ready" && (
-                        <span className={`library-status ${library.status}`}>
-                          {LIBRARY_STATUS[library.status] || library.status}
-                        </span>
-                      )}
-                    </div>
-                    <span className="library-card-count">
-                      {library.document_count} 份
-                    </span>
-                  </div>
-                  {library.description && <p className="library-card-description">{library.description}</p>}
-                  {library.tags.length > 0 && (
-                    <div className="library-card-tags">
-                      {library.tags.map((tag) => (
-                        <span key={tag}>{tag}</span>
-                      ))}
-                    </div>
-                  )}
-                </Motion.button>
-              ))}
-            </Motion.div>
+            <LibraryGrid filteredLibraries={filteredLibraries} libraryLoading={libraryLoading} openLibrary={openLibrary} />
             {!libraryLoading && !libraryError && !filteredLibraries.length && (
               <Motion.div
                 className="empty-state"
