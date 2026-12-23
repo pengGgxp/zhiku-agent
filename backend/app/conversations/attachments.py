@@ -385,15 +385,17 @@ def checked_tool_image(db, access, part, *, read, historical=False):
     resource, version = resolve_input(db, access, {"id": part["resource_id"]}, check_only=historical)
     if version.size_bytes > MAX_IMAGE_BYTES:
         raise HTTPException(413, "工具图片超过 10 MiB")
-    if version.content_hash and version.content_hash != part.get("sha256"):
+    # 图片工具引用的是当前资源；模型再次读取时应看到当前内容，
+    # 不应把上一次读取的摘要当作不可变版本锁。
+    if historical and version.content_hash and version.content_hash != part.get("sha256"):
         raise HTTPException(409, "工具图片已变更，请新建对话后重新读取")
     if historical and not version.content_hash:
         raise HTTPException(409, "历史工具图片缺少可核对的摘要")
-    if read or not version.content_hash:
+    if read:
         raw = read_bytes(db, access, resource, version)
-        if hashlib.sha256(raw).hexdigest() != part.get("sha256"):
+        if historical and hashlib.sha256(raw).hexdigest() != part.get("sha256"):
             raise HTTPException(409, "工具图片已变更，请新建对话后重新读取")
-        return raw if read else None
+        return raw
     return None
 
 
@@ -410,8 +412,13 @@ def materialize_tool_image(part, resource_context):
                 if part.get("historical") and exc.status_code in (404, 409):
                     return None
                 raise LLMConfigurationError(exc.detail) from None
+            if not part.get("historical"):
+                # 本次 read_image 以资源当前版本为准；同步身份字段，避免
+                # 下游原生协议适配器继续拿上一次读取的摘要拒绝新字节。
+                part["sha256"] = hashlib.sha256(raw).hexdigest()
+                part["size_bytes"] = len(raw)
     if (not isinstance(raw, bytes) or not raw or len(raw) > MAX_IMAGE_BYTES
-            or hashlib.sha256(raw).hexdigest() != part.get("sha256")):
+            or (part.get("historical") and hashlib.sha256(raw).hexdigest() != part.get("sha256"))):
         raise LLMConfigurationError("按需读取的图片校验失败，请重新读取")
     if part.get("content_type") not in IMAGE_TYPES.values():
         raise LLMConfigurationError("按需读取的图片格式无效，请重新读取")
