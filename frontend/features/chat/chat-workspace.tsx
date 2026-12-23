@@ -3,9 +3,9 @@
 import { mergeHeldText, prepareTurn, type HeldInput } from "./chat-draft";
 import { usePendingInputs } from "./use-pending-inputs";
 import { applyMessageEvent, recoveryStatus, upsert } from "./message-stream";
-import { AnswerMarkdown } from "./answer-markdown";
+import { QuestionContent, AnswerContent } from "./message-content";
 import type { Citation, Trace, Message } from "./message-types";
-import { mentionRanges, mentionToken, pruneMentions, storedMentions, type DraftMention, type PositionedMention } from "./message-mentions";
+import { mentionRanges, mentionToken, pruneMentions, type DraftMention } from "./message-mentions";
 import { Fragment, FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
@@ -55,17 +55,15 @@ import { ExtensionPicker } from "../extensions/extension-picker";
 import { ExtensionSlashMenu, type SlashMenuHandle } from "../extensions/extension-slash-menu";
 import type { ExtensionSelection } from "../extensions/extension-data";
 import { DocumentMentionMenu, type MentionMenuHandle } from "./document-mention-menu";
-import { ConversationActivity } from "./conversation-activity";
 import { MessageFileProvider, MessageFiles } from "./conversation-files";
 import { PreviewSurface, type Preview as CloudPreview } from "../cloud-computer/cloud-preview";
 import { CloudComputerProvider } from "../cloud-computer/cloud-computer-context";
-import { ConversationThinking } from "./conversation-thinking";
 import { Tooltip } from "../../components/ui/tooltip";
 import { ConversationContextControl, type ConversationContextState } from "./conversation-context-control";
 import { acceptContextState } from "./conversation-context-state";
-import { activityItem, processBlocks, type DisplayBlock, type ToolEvent } from "./conversation-display";
+import { type ToolEvent } from "./conversation-display";
 import "./conversation-experience.css";
-import { AttachmentButton, DraftAttachments, MessageAttachments, useChatAttachments, type ChatAttachment } from "./chat-attachments";
+import { AttachmentButton, DraftAttachments, useChatAttachments, type ChatAttachment } from "./chat-attachments";
 import { acceptsAttachments, mediaForThinking, planAttachments, plannedRouteSupportsTools, resolveWebSearch, type WebSearchMode } from "./agent-media";
 import { resolveAgentThinking, scopedThinkingOverride, type ThinkingOverride } from "./agent-thinking";
 import { noExtensions, resolveAgentExtensions, type DraftExtensionSelection } from "./agent-extensions";
@@ -138,16 +136,6 @@ type Generation = {
   requestId: string;
   epoch: number;
 };
-
-function questionText(text: string, mentions: PositionedMention[]) {
-  if (!text) return null;
-  return <p className="chat-question">{mentionRanges(text, mentions).map((part, index) => part.mention
-    ? <span key={index} className="chat-document-mention"
-      title={part.mention.kind === "knowledge_base" ? part.mention.name
-        : part.mention.kind === "resource" ? `资源文件 · ${part.mention.path}`
-        : `${part.mention.filename} · ${part.mention.knowledge_base_name ?? "知识库"}`}>{part.text}</span>
-    : <Fragment key={index}>{part.text}</Fragment>)}</p>;
-}
 
 export function ChatWorkspace({
   libraries,
@@ -1323,44 +1311,10 @@ export function ChatWorkspace({
                     )}
                   </span>
                   {message.role === "user" ? (
-                    <div className="user-message-bubble-group">
-                      <MessageAttachments items={message.attachments} />
-                      {message.content ? (
-                        <div className="user-message-bubble">
-                          {questionText(message.content, storedMentions(message))}
-                        </div>
-                      ) : null}
-                    </div>
+                    <QuestionContent message={message} />
                   ) : (
                     <MessageFileProvider key={message.id} scope={session?.user.id ?? ""}>
-                      {message.display_blocks?.length ? processBlocks(message.display_blocks).map(block => {
-                        if (block.type === "text") return <AnswerMarkdown key={block.id} message={message} text={block.text} onCitation={(citation) => openCitation(citation, message.id)} />;
-                        if (block.type === "user") return <div key={block.id} className="turn-steering">
-                          <span className="answer-label">你</span><MessageAttachments items={block.attachments} />
-                          {questionText(block.text, storedMentions(block))}
-                        </div>;
-                        const thinking = (detail: Extract<DisplayBlock, { type: "thinking" }>) =>
-                          <ConversationThinking key={detail.id} block={detail} conversationId={conversation.id}
-                            messageId={message.id} messageStatus={message.status} />;
-                        const callIds = new Set(block.blocks.flatMap(detail => detail.type === "activity" ? [detail.call_id] : []));
-                        const activities = (message.tool_events ?? []).filter(item => callIds.has(item.call_id));
-                        const firstWebCall = message.tool_events?.find(item => item.name === "web_search" || item.name === "web_fetch");
-                        const sources = message.web_sources?.filter(source => source.call_ids?.length
-                          ? source.call_ids.some(id => callIds.has(id)) : !!firstWebCall && callIds.has(firstWebCall.call_id)) ?? [];
-                        return <ConversationActivity key={block.id} items={activities.map(activityItem)}
-                          detailRoot={message.request_id ? `/conversations/${conversation.id}/requests/${message.request_id}/tools` : undefined}
-                          turnFinished={message.status !== "streaming"}
-                          finished={message.status !== "streaming" || block.blocks.at(-1)?.id !== message.display_blocks?.at(-1)?.id}
-                          thinking={block.blocks.some(detail => detail.type === "thinking" && detail.status === "running")}
-                          steps={block.blocks.map(detail => detail.type === "activity"
-                            ? { type: "activity", id: detail.call_id }
-                            : { type: "detail", id: detail.id, content: detail.type === "thinking" ? thinking(detail)
-                              : <AnswerMarkdown message={message} text={detail.text} onCitation={(citation) => openCitation(citation, message.id)} /> })}>
-                          {!!sources.length && <div className="source-list activity-sources" aria-label="网页来源">{sources.map(source => <a className="source-chip" key={source.source_id} href={source.url} target="_blank" rel="noopener noreferrer" title={`${source.url} · ${new Date(source.fetched_at).toLocaleString("zh-CN")}`}>
-                            <Globe size={14} /><strong>{source.title}</strong><ChevronRight size={14} />
-                          </a>)}</div>}
-                        </ConversationActivity>;
-                      }) : <AnswerMarkdown message={message} onCitation={(citation) => openCitation(citation, message.id)} />}
+                      <AnswerContent message={message} conversationId={conversation.id} openCitation={openCitation} />
                       {["failed", "cancelled", "interrupted"].includes(
                         message.status,
                       ) && (
