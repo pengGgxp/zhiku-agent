@@ -129,33 +129,58 @@ def charge_storage_package(db, account, *, actor_id, request_id, entitlement_id,
                   metadata={"entitlement_id": str(entitlement_id), "name": name, "package_id": package_id})
 
 
+def _existing_usage(db, key, account_id, request_id, capability, units):
+    """取得账号锁后核对用量回执，避免等待锁期间另一事务已完成结算。"""
+    existing = db.scalar(select(UsageEvent).where(UsageEvent.idempotency_key == key))
+    if existing is not None and (existing.account_id, existing.request_id, existing.capability, existing.units) != (
+            account_id, request_id, capability, units):
+        raise HTTPException(409, "计费授权已使用")
+    return existing
+
+
 def charge_cloud_interval(db, *, account_id, actor_id, computer_id, sequence, seconds, delta, snapshot):
     """按云电脑结算序号写入扣款与用量；生命周期由云电脑模块推进。"""
-    _entry(db, ensure_account(db, account_id), actor_user_id=actor_id, amount=-delta,
+    account = ensure_account(db, account_id)
+    key = f"cloud:{computer_id}:usage:{sequence}"
+    existing = _existing_usage(db, key, account_id, computer_id, "cloud_computer", max(0, seconds))
+    if existing is not None:
+        if existing.credits != credit_amount(delta):
+            raise HTTPException(409, "计费授权已使用")
+        return
+    _entry(db, account, actor_user_id=actor_id, amount=-delta,
            kind="usage_settlement", idempotency_key=f"cloud:{computer_id}:charge:{sequence}",
            metadata={"capability": "cloud_computer", "computer_id": str(computer_id), "seconds": seconds})
     db.add(UsageEvent(account_id=account_id, actor_user_id=actor_id, request_id=computer_id,
                       capability="cloud_computer", units=max(0, seconds), credits=delta,
                       policy_version=snapshot["version"],
                       policy_snapshot={k: v for k, v in snapshot.items() if k != "blocked_hosts"},
-                      idempotency_key=f"cloud:{computer_id}:usage:{sequence}",
+                      idempotency_key=key,
                       metadata_json={"computer_id": str(computer_id)}))
+    db.flush()
 
 
 def settle_legacy_images(db, *, account_id, actor_id, task_id, model_id, operation, count, snapshot, held):
     """沿用迁移前图片任务的冻结报价、扣款键和事件口径，不提交事务。"""
     account = ensure_account(db, account_id)
     credits = credit_amount(Decimal(snapshot["rate"]) * count)
+    capability = "image_generation" if operation == "generate" else "image_edit"
+    key = f"image:{task_id}:usage"
+    existing = _existing_usage(db, key, account_id, task_id, capability, count)
+    if existing is not None:
+        if existing.credits != credits or existing.metadata_json.get("model_id") != str(model_id):
+            raise HTTPException(409, "计费授权已使用")
+        return existing.credits
     release_hold(db, account_id, actor_id, task_id, held)
     if credits:
         _entry(db, account, actor_user_id=actor_id, amount=-credits, kind="usage_settlement",
                idempotency_key=f"image:{task_id}:charge",
                metadata={"capability": "image_generation", "task_id": str(task_id), "images": count})
     db.add(UsageEvent(account_id=account_id, actor_user_id=actor_id, request_id=task_id,
-                      capability="image_generation" if operation == "generate" else "image_edit", units=count,
+                      capability=capability, units=count,
                       credits=credits, policy_version=snapshot["model_version"], policy_snapshot=snapshot,
-                      idempotency_key=f"image:{task_id}:usage",
+                      idempotency_key=key,
                       metadata_json={"task_id": str(task_id), "model_id": str(model_id)}))
+    db.flush()
     return credits
 
 
@@ -210,12 +235,12 @@ def release(
     request_id: UUID,
     amount: int = CREDIT_RESERVATION,
 ) -> CreditLedgerEntry:
+    account = ensure_account(db, account_id, initial=0)
     existing = db.scalar(select(CreditLedgerEntry).where(
         CreditLedgerEntry.idempotency_key == f"chat:{request_id}:release",
     ))
     if existing is not None:
         return existing
-    account = ensure_account(db, account_id, initial=0)
     entry = _entry(
         db,
         account,
@@ -239,12 +264,12 @@ def release_hold(
     request_id: UUID,
     amount: int = CREDIT_RESERVATION,
 ) -> CreditLedgerEntry:
+    account = ensure_account(db, account_id, initial=0)
     existing = db.scalar(select(CreditLedgerEntry).where(
         CreditLedgerEntry.idempotency_key == f"usage:{request_id}:release",
     ))
     if existing is not None:
         return existing
-    account = ensure_account(db, account_id, initial=0)
     entry = _entry(
         db, account, actor_user_id=actor_user_id, amount=amount,
         kind="usage_hold_release",
@@ -298,9 +323,8 @@ def settle_usage(
     if units < 0:
         raise ValueError("usage units cannot be negative")
     idempotency_key = f"usage:{request_id}:{event_key or capability}"
-    existing = db.scalar(select(UsageEvent).where(
-        UsageEvent.idempotency_key == idempotency_key,
-    ))
+    account = ensure_account(db, account_id)
+    existing = _existing_usage(db, idempotency_key, account_id, request_id, capability, units)
     if existing is not None:
         return existing
     from app.billing.workspace import operation_snapshot, multiplier, finish_operation
@@ -310,7 +334,6 @@ def settle_usage(
     price = pricing_context["prices"][capability]
     exact = exact_charge(units, price) * multiplier(pricing_context)
     credits = credit_amount(exact)
-    account = ensure_account(db, account_id)
     hold_entry = db.scalar(select(CreditLedgerEntry).where(
         CreditLedgerEntry.idempotency_key == f"usage:{request_id}:hold"))
     if hold_entry:
@@ -359,11 +382,8 @@ def settle_catalog_usage(db, account_id, actor_user_id, request_id, capability, 
         raise ValueError("计费快照与账号或请求不匹配")
     context = row.context if row is not None else snapshot
     account = ensure_account(db, account_id)
-    existing = db.scalar(select(UsageEvent).where(UsageEvent.idempotency_key == idempotency_key))
+    existing = _existing_usage(db, idempotency_key, account_id, request_id, capability, units)
     if existing is not None:
-        if (existing.account_id, existing.request_id, existing.capability, existing.units) != (
-                account_id, request_id, capability, units):
-            raise HTTPException(409, "计费授权已使用")
         return existing
     price = context["prices"][capability]
     total = credit_amount(exact_charge(units, price) * multiplier(context))
