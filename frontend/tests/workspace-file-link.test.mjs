@@ -1,9 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { workspaceFileId } from "../features/resources/workspace-file-link.ts";
+import { answerFileLink, workspaceFileId } from "../features/resources/workspace-file-link.ts";
 import { activityFiles, activityItem } from "../features/chat/conversation-display.ts";
 
 const id = "34ac1c44-bcd3-4817-86dc-660404fdef18";
+test("回答中的文件链接去除路径前的零宽空格，保留来源和文件校验", () => {
+  const origin = "https://fastyoupu.com";
+  const href = `/resources?file=${id}`;
+  for (const prefix of ["", "\u200b", "%E2%80%8B", "/%e2%80%8b", `${origin}/%E2%80%8B`]) {
+    assert.deepEqual(answerFileLink(prefix + href, origin), { id, href });
+  }
+  for (const link of [`https://other.test/%E2%80%8B${href}`, `\u200b${href}&file=${id}`,
+    `/other/%E2%80%8B${href}`, "\u200b/resources?file=bad", "#source-1"]) {
+    assert.equal(answerFileLink(link, origin), null);
+  }
+});
 test("仅拦截本站真实文件页面链接，保留普通链接及引用", () => {
   assert.equal(workspaceFileId(`/resources?file=${id}`), id);
   assert.equal(workspaceFileId(`https://zk.example/resources?file=${id}`, "https://zk.example"), id);

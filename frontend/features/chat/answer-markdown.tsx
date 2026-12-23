@@ -5,7 +5,7 @@ import { useMessageFiles } from "./conversation-files";
 import type { Citation, Message } from "./message-types";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { workspaceFileId } from "../resources/workspace-file-link";
+import { answerFileLink } from "../resources/workspace-file-link";
 import { plainLinkClick } from "../resources/resource-file-link";
 import { citationMarkers } from "./citation-markers";
 
@@ -30,8 +30,10 @@ export function AnswerMarkdown({
           table: ({ children }) => <div className="answer-table-scroll" role="region" aria-label="回答表格" tabIndex={0}><table>{children}</table></div>,
           img: ({ alt }) => <span>{alt}</span>,
           a: ({ href, children, node: _node, ...props }) => {
-            const fileId = workspaceFileId(href, typeof window !== "undefined" ? window.location.origin : undefined);
-            if (fileId && files) return <a {...props} href={href} aria-busy={files.busyId === fileId}
+            const file = answerFileLink(href, typeof window !== "undefined" ? window.location.origin : undefined);
+            if (file && !files) return <a {...props} href={file.href}>{children}</a>;
+            const fileId = file?.id;
+            if (file && fileId && files) return <a {...props} href={file.href} aria-busy={files.busyId === fileId}
               data-file-preview-trigger={`${footnotePrefix}file-${_node?.position?.start.offset ?? fileId}`}
               onClick={event => { if (plainLinkClick(event)) { event.preventDefault(); void files.open(fileId, event.currentTarget); } }}>{children}</a>;
             const web = message.web_sources?.find(item => href === `#source-${item.source_id}`);
