@@ -12,7 +12,7 @@ def test_attachment_manifest_migration_is_additive_with_one_head(monkeypatch):
     config = Config()
     config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["0094_chat_attachment_manifest"]
+    assert scripts.get_heads() == ["0095_image_model_options"]
     revision = scripts.get_revision("0094_chat_attachment_manifest")
     assert revision.down_revision == "0093_catalog_model_identity"
     engine = sa.create_engine("sqlite://")

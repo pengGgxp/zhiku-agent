@@ -7,9 +7,9 @@ from sqlalchemy import select
 
 from ..identity.auth import aware, get_access
 from app.infra.db import get_db, sessionmaker
-from ..models import ImageModelSettings, ImageTask
+from ..models import CatalogModel, ImageModelOption, ImageModelSettings, ImageTask
 from ..identity.site_auth import site_admin
-from .schemas import CreateInput, ImageInput, Resolution, SettingsInput
+from .schemas import CreateInput, ImageInput, ImageModelOptionInput, ImageModelOptionsInput, Resolution, SettingsInput
 from .selection import CAPABILITIES, candidates, priced_spec, request_candidates, spec_key
 from .tasks import create, dispatch, owned, read, save_outputs, settle
 
@@ -85,16 +85,80 @@ def settings(db=Depends(get_db), actor=Depends(site_admin)):
         "edit_model_id": str(row.edit_model_id) if row and row.edit_model_id else None}
 
 
-@admin_router.put("")
-def update_settings(payload: SettingsInput, db=Depends(get_db), actor=Depends(site_admin)):
+def _locked_settings(db, version):
     from app.billing.pricing import settings_locked
     settings_locked(db)
-    row = db.get(ImageModelSettings, 1, with_for_update=True)
-    if payload.version != (row.version if row else 0):
-        raise HTTPException(409, "图片默认模型已更新，请重新加载")
+    row = db.get(ImageModelSettings, 1, with_for_update=True, populate_existing=True)
+    if version != (row.version if row else 0):
+        raise HTTPException(409, "图片模型设置已更新，请重新加载")
     if row is None:
         row = ImageModelSettings(id=1, version=0)
         db.add(row)
+    return row
+
+
+def _image_config(db, actor, operation, identifier):
+    try:
+        quote, config = candidates(db, actor.id, operation, identifier, platform=True)[0]
+    except HTTPException:
+        return None
+    return config if priced_spec(quote, *config.default_for(operation)) else None
+
+
+@admin_router.get("/options")
+def model_options(db=Depends(get_db), actor=Depends(site_admin)):
+    row = db.get(ImageModelSettings, 1)
+    options = []
+    query = select(ImageModelOption, CatalogModel).join(CatalogModel).order_by(
+        ImageModelOption.operation, ImageModelOption.sort_order, ImageModelOption.model_id)
+    for item, model in db.execute(query):
+        config = _image_config(db, actor, item.operation, item.model_id)
+        summary = None
+        if config:
+            size, quality = config.default_for(item.operation)
+            summary = {"default_size": size, "default_quality": quality, "max_count": config.max_count,
+                       "max_references": config.max_references, "specs": [
+                           spec.model_dump(include={"operation", "size", "quality"})
+                           for spec in config.specs if spec.operation == item.operation]}
+        options.append({**ImageModelOptionInput.model_validate(item, from_attributes=True).model_dump(mode="json"),
+                        "model_name": model.name, "capabilities": model.capabilities, "image_config": summary})
+    return {"version": row.version if row else 0, "options": options}
+
+
+@admin_router.put("/options")
+def update_model_options(payload: ImageModelOptionsInput, db=Depends(get_db), actor=Depends(site_admin)):
+    from app.operations.site_audit import record
+    row = _locked_settings(db, payload.version)
+    enabled = {(item.operation, item.model_id) for item in payload.options if item.enabled}
+    for operation in CAPABILITIES:
+        default = getattr(row, f"{operation}_model_id")
+        if default and (operation, default) not in enabled:
+            raise HTTPException(422, "请先更换或清除默认模型，再停用或移除该模型")
+    existing = {(item.operation, item.model_id): item for item in db.scalars(select(ImageModelOption))}
+    for item in payload.options:
+        model = db.get(CatalogModel, item.model_id)
+        if not model or model.retired_at or CAPABILITIES[item.operation] not in model.capabilities:
+            raise HTTPException(422, "请选择支持对应图片操作的标准模型")
+        if item.enabled and not _image_config(db, actor, item.operation, item.model_id):
+            raise HTTPException(422, "请选择已启用并配置默认规格价格的图片模型")
+        target = existing.pop((item.operation, item.model_id), None)
+        if target is None:
+            db.add(ImageModelOption(**item.model_dump()))
+        else:
+            for key, value in item.model_dump(exclude={"operation", "model_id"}).items():
+                setattr(target, key, value)
+    for removed in existing.values():
+        db.delete(removed)
+    row.version += 1
+    record(db, actor, "image_models.updated", "image_model_settings", 1,
+           details={"fields": ["options"], "version": row.version})
+    db.commit()
+    return model_options(db, actor)
+
+
+@admin_router.put("")
+def update_settings(payload: SettingsInput, db=Depends(get_db), actor=Depends(site_admin)):
+    row = _locked_settings(db, payload.version)
     for operation in ("generate", "edit"):
         field = f"{operation}_model_id"
         identifier = getattr(payload, field)
@@ -105,12 +169,15 @@ def update_settings(payload: SettingsInput, db=Depends(get_db), actor=Depends(si
         if identifier is not None and identifier == getattr(row, field) and getattr(row, legacy_field):
             continue
         if identifier:
-            try:
-                quote, config = candidates(db, actor.id, operation, identifier, platform=True)[0]
-                if not priced_spec(quote, *config.default_for(operation)):
-                    raise HTTPException(422)
-            except HTTPException:
-                raise HTTPException(422, "请选择已启用并配置默认规格价格的图片模型") from None
+            if not _image_config(db, actor, operation, identifier):
+                raise HTTPException(422, "请选择已启用并配置默认规格价格的图片模型")
+            option = db.get(ImageModelOption, (operation, identifier))
+            if option is None and not db.scalar(select(ImageModelOption.model_id).where(
+                    ImageModelOption.operation == operation).limit(1)):
+                # 首次配置该操作时，沿用原有默认模型设置入口。
+                db.add(ImageModelOption(operation=operation, model_id=identifier))
+            elif not option or not option.enabled:
+                raise HTTPException(422, "请选择模型池中已启用的图片模型")
         setattr(row, legacy_field, None)
         setattr(row, field, identifier)
     row.version += 1

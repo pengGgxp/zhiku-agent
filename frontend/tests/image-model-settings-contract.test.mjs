@@ -15,6 +15,7 @@ const { code } = await transform(source, {
 });
 
 const settingsPath = "/site/admin/image-models";
+const poolPath = "/site/admin/image-models/options";
 const generation = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const editing = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const reference = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
@@ -62,10 +63,11 @@ function harness() {
       if (reply instanceof Error) throw reply;
       return reply;
     } },
-    "../admin/admin-ui": { AdminLoad: Symbol(), json: (body, method = "POST") => ({ body: JSON.stringify(body), method }),
+      "../admin/admin-ui": { AdminLoad: Symbol(), json: (body, method = "POST") => ({ body: JSON.stringify(body), method }),
       useAdminResource: path => {
-        assert.ok([settingsPath, "/site/admin/model-mappings"].includes(path), path);
-        return { data: path === settingsPath ? settings : mappings, reload: async () => {}, loading: false, error: "" };
+        assert.ok([settingsPath, poolPath, "/site/admin/model-mappings"].includes(path), path);
+        return { data: path === settingsPath ? settings : path === poolPath ? { version: 1, options: [] } : mappings,
+          reload: async () => {}, loading: false, error: "" };
       } },
     "../images/image-task-result": { ImageTaskActivity: Symbol() },
   };

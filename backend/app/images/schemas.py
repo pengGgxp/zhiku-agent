@@ -38,6 +38,29 @@ class SettingsInput(BaseModel):
     edit_model_id: UUID | None = None
 
 
+class ImageModelOptionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    operation: str = Field(pattern="^(generate|edit)$")
+    model_id: UUID
+    enabled: bool = Field(default=True, strict=True)
+    sort_order: int = Field(default=0, ge=0, le=2147483647, strict=True)
+    description: str = Field(default="", max_length=500)
+    agent_selectable: bool = Field(default=True, strict=True)
+    user_selectable: bool = Field(default=True, strict=True)
+
+
+class ImageModelOptionsInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: int = Field(ge=0, strict=True)
+    options: list[ImageModelOptionInput]
+
+    @model_validator(mode="after")
+    def unique_options(self):
+        if len({(item.operation, item.model_id) for item in self.options}) != len(self.options):
+            raise ValueError("同一种图片操作不能重复添加同一模型")
+        return self
+
+
 class Resolution(BaseModel):
     model_config = ConfigDict(extra="forbid")
     confirmed_images: int = Field(ge=0, le=4, strict=True)
