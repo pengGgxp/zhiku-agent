@@ -50,7 +50,8 @@ def resolve_agent_model(db, operation, value):
         query = query.where(ImageModelOption.model_id == candidate)
     else:
         query = query.where(CatalogModel.name == str(value))
-    return db.scalar(query)
+    matches = db.scalars(query).all()
+    return matches[0] if len(matches) == 1 else None
 
 
 def candidates(db, account_id, operation, model_id=None, *, platform=False):

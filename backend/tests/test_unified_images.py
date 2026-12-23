@@ -13,7 +13,7 @@ from app.images import adapters, tasks
 from app.images import tools as image_tools
 from app.model_catalog import providers
 from app.model_catalog.capabilities import ImageConfig
-from app.models import (BillingSnapshot, CatalogModel, CreditLedgerEntry, ImageModelSettings, ImageTask,
+from app.models import (BillingSnapshot, CatalogModel, CreditLedgerEntry, ImageModelOption, ImageModelSettings, ImageTask,
                         LoginSession, ModelConnection, SiteModelProvider, UsageEvent, User, UserCreditAccount,
                         UserModelPolicy)
 from test_auth import accounts
@@ -168,6 +168,21 @@ def test_tool_does_not_hide_primary_spec_or_change_it_during_fallback(configured
     assert sent == [("primary.example", "1024x1536")]
     db.expire_all()
     assert db.get(UserCreditAccount, uid).balance == before
+
+
+def test_agent_tool_exposes_only_authorized_image_models(configured):
+    client, db, _uid, model = configured
+    from test_agent_inline_tools import invocation
+    from test_resources import access_for
+    actor = access_for(client, db)
+    db.add(ImageModelOption(operation="generate", model_id=model.id, enabled=True,
+        sort_order=1, description="Portraits", agent_selectable=True, user_selectable=False))
+    db.commit()
+    props = image_tools.tools(db, actor)[0]["function"]["parameters"]["properties"]
+    assert props["model_id"]["enum"] == [str(model.id), model.name]
+    db.scalar(select(ImageModelOption).where(ImageModelOption.model_id == model.id)).agent_selectable = False
+    db.commit()
+    assert "model_id" not in image_tools.tools(db, actor)[0]["function"]["parameters"]["properties"]
 
 
 def test_worker_never_sends_to_unpublished_saved_candidates(configured, monkeypatch):
