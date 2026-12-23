@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { workspaceFileId } from "../app/workspace-file-link.ts";
-import { activityFiles, activityItem } from "../app/conversation-display.ts";
+import { workspaceFileId } from "../features/resources/workspace-file-link.ts";
+import { activityFiles, activityItem } from "../features/chat/conversation-display.ts";
 
 const id = "34ac1c44-bcd3-4817-86dc-660404fdef18";
 test("仅拦截本站真实文件页面链接，保留普通链接及引用", () => {

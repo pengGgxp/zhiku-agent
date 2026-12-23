@@ -3,9 +3,9 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Download, RefreshCw } from "lucide-react";
-import { ApiError, downloadFile, request } from "../../../app/api";
-import { WorkspaceSkeleton } from "../../../app/workspace-header";
-import type { MCPConnection } from "../../../app/extensions/extension-data";
+import { ApiError, downloadFile, request } from "../../../lib/http/api";
+import { WorkspaceSkeleton } from "../../workspace/workspace-header";
+import type { MCPConnection } from "../extension-data";
 import { Dialog } from "../../../components/ui/dialog";
 import { mcpProposalCredentials, mcpProposalDecisionBody } from "../../chat/mcp-connection-proposal-state";
 import { mcpHref } from "../extension-list/list-state";

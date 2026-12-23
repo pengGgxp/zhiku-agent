@@ -11,7 +11,7 @@ from sqlalchemy import func, select, text
 from app.identity.auth import Access, aware, get_access, now
 from app.operations.audit_log import record_audit
 from app.billing.amounts import CreditRate
-from app.billing.credits import _entry, ensure_account
+from app.billing.credits import charge_storage_package, ensure_account
 from app.infra.db import get_db
 from app.models import AgentSkill, ChatAttachment, Document, DocumentUpload, KnowledgeBase, User, WorkspaceFile, WorkspaceFileVersion
 from app.identity.site_auth import site_admin
@@ -354,9 +354,8 @@ def purchase(db, access, payload, request=None):
         snapshot={**package, "package_id": payload.package_id, "version": config.version})
     db.add(row)
     db.flush()
-    _entry(db, account, actor_user_id=access.user_id, amount=-price, kind="storage_package_purchase",
-        idempotency_key=f"storage:{access.user_id}:{payload.request_id}",
-        metadata={"entitlement_id": str(row.id), "name": row.name, "package_id": payload.package_id})
+    charge_storage_package(db, account, actor_id=access.user_id, request_id=payload.request_id,
+                           entitlement_id=row.id, name=row.name, package_id=payload.package_id, price=price)
     record_audit(db, owner_user_id=access.user_id, actor_user_id=access.user_id,
         action="storage.purchased", resource_type="storage_entitlement", resource_id=row.id, request=request,
         metadata={"credits": str(price), "package_id": payload.package_id})

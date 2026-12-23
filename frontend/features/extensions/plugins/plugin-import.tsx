@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Download, FileArchive, FolderOpen } from "lucide-react";
-import { ApiError, downloadFile } from "../../../app/api";
+import { ApiError, downloadFile } from "../../../lib/http/api";
 import { Dialog } from "../../../components/ui/dialog";
 import { fetchPluginPreview, installPlugin, PLUGINS_API, pluginFailure, pluginJson, pluginPreviewPath } from "./plugin-api";
 import { PluginPreviewContents } from "./plugin-preview";

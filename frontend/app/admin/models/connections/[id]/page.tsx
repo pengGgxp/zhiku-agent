@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { legacyConnectionHref, legacyConnectionTarget } from "../../../../../features/suppliers/supplier-types";
+import { legacyConnectionHref, legacyConnectionTarget } from "../../../../../features/models/providers/supplier-types";
 
 /**
  * 旧「供应商连接详情」路由的迁移桥。

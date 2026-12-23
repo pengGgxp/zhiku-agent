@@ -203,6 +203,44 @@ def test_successful_generation_can_retry_storage_without_regeneration(accounts, 
     assert len(saved) == 1
 
 
+@pytest.mark.parametrize("stage", ["saving", "completed"])
+def test_worker_recovers_committed_image_after_lost_ack(accounts, monkeypatch, stage):
+    from sqlalchemy.orm import Session, sessionmaker
+    from app.files import workspace
+    from app.infra import storage
+    from app.models import UsageEvent, WorkspaceFile
+
+    client, db, _ = configure(accounts, monkeypatch)
+    identifier = UUID(client.post("/image-tasks", json={"prompt": "draw", "idempotency_key": str(uuid4())}).json()["task_id"])
+    lost, calls, saved = [], [], {}
+
+    class WorkerSession(Session):
+        def commit(self):
+            target = any(isinstance(row, ImageTask) and row.status == stage for row in self.identity_map.values())
+            super().commit()
+            if target and not lost:
+                lost.append(stage)
+                raise ConnectionError("提交确认丢失")
+
+    def generate(*args):
+        calls.append(1)
+        return [(png(), "image/png")], "image-request", {"images": 1}
+
+    monkeypatch.setattr(image_adapters, "generate", generate)
+    monkeypatch.setattr(workspace, "upload_fileobj", lambda stream, key, mime: saved.update({key: stream.read()}))
+    monkeypatch.setattr(storage, "delete_object", lambda key: saved.pop(key, None))
+    factory = sessionmaker(bind=db.get_bind(), class_=WorkerSession, expire_on_commit=False)
+    image_tasks.run(identifier, factory)
+    assert lost == [stage]
+    image_tasks.run(identifier, factory)
+    db.expire_all()
+    row = db.get(ImageTask, identifier)
+    assert row.status == "completed" and row.settled and row.outputs[0].get("resource")
+    assert calls == [1] and list(saved.values()) == [png()]
+    assert len(db.scalars(select(WorkspaceFile)).all()) == 1
+    assert list(db.scalars(select(UsageEvent.credits).where(UsageEvent.request_id == identifier))) == [Decimal("3.25")]
+
+
 def test_task_is_private_to_its_account(accounts, monkeypatch):
     from test_auth import register
     client, db, _ = configure(accounts, monkeypatch)

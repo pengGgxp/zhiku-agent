@@ -13,6 +13,16 @@ from ...models import Document, DocumentStatus, EmbeddingStatus, IngestionJob, J
 from . import failures as document_failures
 
 
+def dispatch_pending(task, *identifiers: str) -> None:
+    """仅投递已持久化且可被恢复扫描重新发现的任务。"""
+    try:
+        task.delay(*identifiers)
+    except Exception as exc:
+        # 发布确认丢失时消息可能已经送达，不在此改状态或创建新任务。
+        logging.getLogger(__name__).warning(
+            "入库任务投递待恢复 task=%s id=%s error=%s", task.name, identifiers[-1], type(exc).__name__)
+
+
 def job_matches_original(document, job):
     return (job.original_revision == document.original_revision
             and (job.original_hash is None or job.original_hash == document.content_hash))

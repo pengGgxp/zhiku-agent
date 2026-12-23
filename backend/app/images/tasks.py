@@ -4,7 +4,6 @@ import base64
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
 from fractions import Fraction
 from uuid import UUID, uuid4
 
@@ -13,11 +12,11 @@ from sqlalchemy import select
 
 from ..identity.auth import Access
 from app.billing.amounts import amount, exact_charge
-from app.billing.credits import authorization_hold, ensure_account, release_hold, _entry
+from app.billing.credits import authorization_hold, ensure_account, settle_legacy_images
 from app.infra.db import SessionLocal
 from app.model_catalog.providers import lock_model_admission
 from app.model_catalog.routing import execute_with_fallback
-from ..models import BillingSnapshot, ImageTask, UsageEvent
+from ..models import BillingSnapshot, ImageTask
 from .selection import CAPABILITIES, current_connection, request_candidates, spec_key, transport_snapshot
 
 TERMINAL = {"completed", "partial", "failed", "cancelled", "uncertain", "save_failed"}
@@ -195,17 +194,10 @@ def settle(db, row, count):
         row.charged_credits, row.settled = event.credits, True
         return
     # 迁移前已排队的图片任务继续使用原冻结报价和既有账本约定。
-    account = ensure_account(db, row.account_id)
-    credits = amount(Decimal(row.snapshot["rate"]) * count)
-    release_hold(db, row.account_id, row.actor_user_id, row.id, row.held_credits)
-    if credits:
-        _entry(db, account, actor_user_id=row.actor_user_id, amount=-credits, kind="usage_settlement",
-            idempotency_key=f"image:{row.id}:charge", metadata={"capability": "image_generation", "task_id": str(row.id), "images": count})
-    db.add(UsageEvent(account_id=row.account_id, actor_user_id=row.actor_user_id, request_id=row.id,
-        capability="image_generation" if row.payload["operation"] == "generate" else "image_edit", units=count,
-        credits=credits, policy_version=row.snapshot["model_version"], policy_snapshot=row.snapshot,
-        idempotency_key=f"image:{row.id}:usage", metadata_json={"task_id": str(row.id), "model_id": str(row.model_id)}))
-    row.charged_credits, row.settled = credits, True
+    row.charged_credits = settle_legacy_images(
+        db, account_id=row.account_id, actor_id=row.actor_user_id, task_id=row.id, model_id=row.model_id,
+        operation=row.payload["operation"], count=count, snapshot=row.snapshot, held=row.held_credits)
+    row.settled = True
 
 
 def task_access(db, row):
@@ -214,7 +206,7 @@ def task_access(db, row):
 
 def run(identifier, factory=None, *, agent_tool_execution_id=None, check_active=None, on_progress=None):
     from .adapters import generate, validate_image, ImageRejected, ImageUncertain
-    from app.model_catalog.providers import _decrypt_api_key, _encrypt_api_key
+    from app.model_catalog.providers import frozen_image_key, image_transport_key
     from app.files.workspace import resolve_input
     from app.files.cache import read_bytes
     factory = factory or SessionLocal
@@ -267,7 +259,7 @@ def run(identifier, factory=None, *, agent_tool_execution_id=None, check_active=
             if transports is None:
                 if not current_connection(db, row.snapshot, row.model_id, strict=False):
                     raise HTTPException(409, "图片模型已停用")
-                secret = _decrypt_api_key(row.encrypted_credentials)
+                secret = frozen_image_key(row)
             else:
                 secret = None
             preparation_stage = "authorization"
@@ -328,7 +320,7 @@ def run(identifier, factory=None, *, agent_tool_execution_id=None, check_active=
                         if not connection:
                             raise ImageRejected("图片服务暂不可用，请稍后重试", retry_safe=True)
                         try:
-                            token = _decrypt_api_key(connection.encrypted_api_key)
+                            token = image_transport_key(connection)
                         except Exception as exc:
                             raise ImageRejected("图片服务暂不可用，请稍后重试", retry_safe=True) from exc
                         # 先持久化实际尝试的线路，以便未知结果也可核对；不记录密钥。
@@ -341,10 +333,12 @@ def run(identifier, factory=None, *, agent_tool_execution_id=None, check_active=
                 images, request_id, usage = execute_with_fallback(transports, invoke)
             # 结算和取消都先锁定任务，再锁定账户。
             row = db.get(ImageTask, identifier, with_for_update=True, populate_existing=True)
+            if not row or row.settled or row.status not in ("running", "uncertain"):
+                return
             row.upstream_request_id, row.usage = request_id or None, usage
             # 先持久化已校验图片，再尝试交付到对象存储。
             # 私有加密暂存会在资源提交时移除。
-            row.outputs = [{"encrypted_data": _encrypt_api_key(base64.b64encode(raw).decode()),
+            row.outputs = [{"encrypted_data": _seal_output(raw),
                             "mime": mime, "size": len(raw)} for raw, mime in images]
             row.status = "saving"
             settle(db, row, len(images))
@@ -352,15 +346,20 @@ def run(identifier, factory=None, *, agent_tool_execution_id=None, check_active=
             notify(row, on_progress)
         except ImageRejected as exc:
             db.rollback()
-            row = db.get(ImageTask, identifier, with_for_update=True)
+            row = db.get(ImageTask, identifier, with_for_update=True, populate_existing=True)
+            if not row or row.settled or row.status not in ("running", "uncertain"):
+                return
             settle(db, row, 0)
             row.status, row.error = ("cancelled", None) if row.cancel_requested else ("failed", str(exc))
             db.commit()
             return
         except Exception as exc:
-            logger.warning("Image task result uncertain: task=%s error_type=%s", identifier, type(exc).__name__)
             db.rollback()
-            row = db.get(ImageTask, identifier, with_for_update=True)
+            row = db.get(ImageTask, identifier, with_for_update=True, populate_existing=True)
+            # 结算可能已提交。保留加密暂存供恢复任务交付，不覆盖已核对的终态。
+            if not row or row.settled or row.status not in ("running", "uncertain"):
+                return
+            logger.warning("Image task result uncertain: task=%s error_type=%s", identifier, type(exc).__name__)
             if isinstance(exc, ImageUncertain) and exc.request_id:
                 row.upstream_request_id = exc.request_id
             row.status, row.error = "uncertain", "图片生成结果尚未确认，请联系管理员核对，勿重复生成"
@@ -382,10 +381,23 @@ def save_outputs(identifier, factory=None):
             return _save_outputs(identifier, factory)
 
 
+def _seal_output(raw):
+    """保留历史暂存格式，让旧任务和新任务可用同一交付路径恢复。"""
+    from app.integrations import mcp_client
+    try:
+        return mcp_client.encrypt_headers({"api_key": base64.b64encode(raw).decode()})
+    except mcp_client.MCPError as exc:
+        raise HTTPException(503, "尚未配置服务端凭据加密密钥") from exc
+
+
+def _open_output(value):
+    from app.integrations import mcp_client
+    return base64.b64decode(mcp_client.decrypt_headers(value).get("api_key", ""), validate=True)
+
+
 def _save_outputs(identifier, factory):
-    from app.files.workspace import _stage_bytes, read_file
+    from app.files.workspace import stage_generated_file
     from app.infra.storage import delete_object
-    from app.model_catalog.providers import _decrypt_api_key
     factory = factory or SessionLocal
     with factory() as db:
         row = db.get(ImageTask, identifier, with_for_update=True, populate_existing=True)
@@ -399,24 +411,27 @@ def _save_outputs(identifier, factory):
                 if output.get("resource"):
                     outputs.append(output)
                     continue
-                data = base64.b64decode(_decrypt_api_key(output["encrypted_data"]), validate=True)
+                data = _open_output(output["encrypted_data"])
                 suffix = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}[output["mime"]]
-                resource = _stage_bytes(row.account_id, access, db, f"images/{row.id}/{index+1}.{suffix}", data, output["mime"], None, uploaded=uploaded)
-                outputs.append({"mime": output["mime"], "size": output["size"], "resource": read_file(resource)})
+                resource = stage_generated_file(db, access, f"images/{row.id}/{index+1}.{suffix}", data,
+                                                output["mime"], uploaded=uploaded)
+                outputs.append({"mime": output["mime"], "size": output["size"], "resource": resource})
             row.outputs = outputs
             row.status = "cancelled" if row.cancel_requested else "failed" if not outputs else "completed" if len(outputs) == row.payload["count"] else "partial"
             row.error = "未返回可保存的图片，未扣除生成积分" if not outputs else None
             db.commit()
         except Exception as exc:
-            logger.warning("Image delivery failed: task=%s error_type=%s", identifier, type(exc).__name__)
             db.rollback()
+            # 回执丢失时文件可能已被正式引用，只有确认交付未完成才允许补偿。
+            row = db.get(ImageTask, identifier, with_for_update=True, populate_existing=True)
+            if not row or row.status not in ("saving", "save_failed"):
+                return
+            logger.warning("Image delivery failed: task=%s error_type=%s", identifier, type(exc).__name__)
             for key in uploaded:
                 try:
                     delete_object(key)
                 except Exception:
                     pass
-            row = db.get(ImageTask, identifier, with_for_update=True)
-            if row.status in ("saving", "save_failed"):
-                row.status, row.error = "save_failed", "图片已生成但尚未保存，请恢复权限或空间后重试保存，无需再次生成"
+            row.status, row.error = "save_failed", "图片已生成但尚未保存，请恢复权限或空间后重试保存，无需再次生成"
             db.commit()
             return

@@ -26,8 +26,8 @@ const {
   readinessLabel,
   readinessSummaryText,
   READINESS_FILTERS,
-} = await import("../features/admin-models/model-readiness.ts");
-const { detailSectionHref, MODEL_DETAIL_SECTIONS } = await import("../features/admin-models/detail-sections.ts");
+} = await import("../features/models/catalog/model-readiness.ts");
+const { detailSectionHref, MODEL_DETAIL_SECTIONS } = await import("../features/models/catalog/detail-sections.ts");
 
 test.after(() => hooks.deregister());
 
@@ -112,7 +112,7 @@ test("模型详情固定五个分区，概览为根路径，其余按段直拼",
 test("就绪筛选项含需关注，且与列表页写回的查询参数一致", () => {
   assert.deepEqual(READINESS_FILTERS.map((item) => item.value),
     ["ready", "partial", "blocked", "attention"]);
-  const catalog = read("features/admin-models/unified-model-catalog.tsx");
+  const catalog = read("features/models/catalog/unified-model-catalog.tsx");
   // 列表页必须把 readiness 写进查询串，概览待办的深链接才能直达。
   assert.ok(catalog.includes('values.set("readiness", ready)'));
   assert.ok(catalog.includes("&readiness="));
@@ -133,19 +133,19 @@ test("模型详情五区装配在 app、业务归 features，且不重复标题�
     [lines, "model-lines-board"],
     [settings, "model-settings-board"],
   ]) {
-    assert.ok(file.includes(`features/admin-models/${board}`), `${file.name} 应装配 ${board}`);
+    assert.ok(file.includes(`features/models/catalog/${board}`), `${file.name} 应装配 ${board}`);
     assert.equal(/<AdminHeading/.test(file), false, "子页不应再渲染页面标题");
     assert.equal(/<nav className="admin-section-nav"/.test(file), false, "子页不应再渲染分区导航");
   }
 
   // 标题与五分区导航只由详情框架统一提供。
-  const frame = read("features/admin-models/detail-frame.tsx");
+  const frame = read("features/models/catalog/detail-frame.tsx");
   assert.equal(frame.match(/<nav className="admin-section-nav"/g)?.length ?? 0, 1);
   assert.ok(frame.includes("MODEL_DETAIL_SECTIONS.map"));
 });
 
 test("供应线路区只读并按约定定位到供应商侧线路", () => {
-  const linesBoard = read("features/admin-models/model-lines-board.tsx");
+  const linesBoard = read("features/models/catalog/model-lines-board.tsx");
   // 定位到供应商线路列表并带 mapping_id，供应商页负责高亮该行。
   assert.ok(linesBoard.includes("/admin/model-connections/"));
   assert.ok(linesBoard.includes("?mapping_id="));
@@ -157,7 +157,7 @@ test("供应线路区只读并按约定定位到供应商侧线路", () => {
 });
 
 test("概览区只用 readiness，不用试算明细，价格单一入口指向定价页", () => {
-  const overview = read("features/admin-models/model-overview-board.tsx");
+  const overview = read("features/models/catalog/model-overview-board.tsx");
   assert.equal(overview.includes("pricing_comparison"), false, "概览区不应复算价格试算");
   assert.ok(overview.includes("readiness"));
   // 阻断项的补价直达唯一价格入口。
@@ -165,7 +165,7 @@ test("概览区只用 readiness，不用试算明细，价格单一入口指向�
 });
 
 test("设置区只维护属性并携带版本真实保存，不写价格", () => {
-  const settings = read("features/admin-models/model-settings-board.tsx");
+  const settings = read("features/models/catalog/model-settings-board.tsx");
   assert.ok(settings.includes("updateModel"));
   assert.ok(settings.includes("version: model!.version"));
   assert.ok(settings.includes("useAdminChanges(dirty, busy)"));
@@ -176,7 +176,7 @@ test("设置区只维护属性并携带版本真实保存，不写价格", () =>
 });
 
 test("列表页从添加菜单进入单项目录，添加后刷新列表", () => {
-  const catalog = read("features/admin-models/unified-model-catalog.tsx");
+  const catalog = read("features/models/catalog/unified-model-catalog.tsx");
   assert.ok(catalog.includes("AddModelMenu"));
   assert.ok(catalog.includes('PublicModelDialog mode="add"'));
   assert.ok(catalog.includes("onSuccess={finishAdding}"));
@@ -187,7 +187,7 @@ test("列表页从添加菜单进入单项目录，添加后刷新列表", () =>
 });
 
 test("未保存拦截由壳体统一接管，页面不绕过守卫直接跳转", () => {
-  const settings = read("features/admin-models/model-settings-board.tsx");
+  const settings = read("features/models/catalog/model-settings-board.tsx");
   assert.ok(settings.includes("useAdminChanges(dirty, busy)"));
   // 创建后替换路由属于提交后的正常导航，不是绕过草稿守卫。
   assert.ok(settings.includes('router.replace(supplierReturnPath(returnTo, created.id) ?? detailPath(created.id, ""))'));

@@ -3,10 +3,10 @@ import test from "node:test";
 import {
   applyRequest, directoryPath, emptyImportSelection, hasConvertedBasePrices, newModelImportSelection,
   priceImportNextStep, priceIssueText, priceRows, priceUpdateState, publicImportEndpoint, supplierReturnPath,
-} from "../features/admin-models/public-model-catalog.ts";
+} from "../features/models/catalog/public-model-catalog.ts";
 import {
   modelKeyError, parameterDraft, parameterPayload, parameterRows, parameterValueText,
-} from "../features/admin-models/model-parameters.ts";
+} from "../features/models/catalog/model-parameters.ts";
 
 const preview = (resolution, available = true) => ({
   resolution, item: { source_key: "p:org/m" }, preview_token: "single-preview",

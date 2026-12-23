@@ -15,7 +15,7 @@ from ...identity.auth import Access, aware, now, get_access
 from app.infra.db import get_db, SessionLocal
 from .failures import classify, database_sqlstate, failure, log_worker_failure, rejection
 from .admission import publish, replacement_target, check_format, MAX_DOCUMENT_BYTES, SUFFIXES
-from .jobs import latest_document_job
+from .jobs import dispatch_pending, latest_document_job
 from ..schemas import PartInput, UploadInput
 from ...models import Document, DocumentStatus, DocumentUpload, User
 from app.infra.storage_backend import current_storage
@@ -415,8 +415,7 @@ def recover_uploads():
             DocumentUpload.verify_after.is_(None) | (DocumentUpload.verify_after <= now())
         ).with_for_update(skip_locked=True)
         for row in db.scalars(due):
-            identifier = row.id
-            verify_upload.delay(str(identifier))
+            dispatch_pending(verify_upload, str(row.id))
         # Recover queued work whose broker delivery was lost or whose backoff elapsed.
         jobs = db.scalars(select(IngestionJob).where(
             IngestionJob.state == JobState.QUEUED,
@@ -426,9 +425,9 @@ def recover_uploads():
         for job in jobs:
             if job.phase == "indexing":
                 from ...tasks import embed_document
-                embed_document.delay(str(job.document_id), str(job.id))
+                dispatch_pending(embed_document, str(job.document_id), str(job.id))
             else:
-                process_document.delay(str(job.id))
+                dispatch_pending(process_document, str(job.id))
 
 
 def cleanup_orphans():

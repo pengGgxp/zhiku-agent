@@ -23,7 +23,7 @@ test("按成本计算只回填对话各段草稿，不直接保存", async () =>
     calculatedUnitError,
     decimalText,
     validCalculatedPrice,
-  } = await import("../features/admin-pricing/cost-calculator-mapping.ts");
+  } = await import("../features/billing/pricing/cost-calculator-mapping.ts");
 
   // 对话输入、输出与缓存各项使用后端定价能力标识。
   assert.deepEqual(CHAT_CALCULATOR_CAPABILITY, {
@@ -77,7 +77,7 @@ test("对照口径：不可比较时换算成本与毛利不报零、不虚构",
     costMultiplierText,
     lineReasonText,
     quoteText,
-  } = await import("../features/admin-pricing/pricing-comparison-labels.ts");
+  } = await import("../features/billing/pricing/pricing-comparison-labels.ts");
 
   // 不可比较的四种状态都有明确文案，不落到 0。
   assert.equal(comparisonStatusText("comparable"), "可比较");
@@ -110,7 +110,7 @@ test("对照口径：不可比较时换算成本与毛利不报零、不虚构",
 });
 
 test("对照维度标题：对话带维度，图片与其余能力不堆叠", async () => {
-  const { comparisonDimLabel, inheritanceText } = await import("../features/admin-pricing/pricing-comparison-labels.ts");
+  const { comparisonDimLabel, inheritanceText } = await import("../features/billing/pricing/pricing-comparison-labels.ts");
   const dim = (capability, dimension, spec_key = null) =>
     ({ capability, dimension, spec_key, spec_label: null, sale: null, lines: [] });
   assert.equal(comparisonDimLabel(dim("chat", "input_tokens")), "对话 · 输入 Token");
@@ -128,7 +128,7 @@ const price = (unit, credits, unit_size = 1) => ({ unit, credits_per_unit: credi
 const spec = (key, credits) => ({ key, label: "", unit_size: 1, credits_per_unit: credits });
 
 test("售价、成本普通保存保留分档；省略与显式移除区别处理", async () => {
-  const { describePrice, normalizePriceDraft, pricingPayload } = await import("../features/admin-pricing/pricing-draft.ts");
+  const { describePrice, normalizePriceDraft, pricingPayload } = await import("../features/billing/pricing/pricing-draft.ts");
   const { chatPriceWithInheritance, contextTierLabel } = await import("../features/models/unified-types.ts");
   const tiers = [{ above_tokens: 272000, credits_per_unit: "16" }, { above_tokens: 0, credits_per_unit: "0.0000" }];
   const input = { ...price("tokens", "5", 1_000_000), context_tiers: tiers };
@@ -162,9 +162,9 @@ test("售价、成本普通保存保留分档；省略与显式移除区别处�
 });
 
 test("手工售价和成本的空白 Token 行默认每百万，历史金额和单位不变", async () => {
-  const { editablePrice, normalizePriceDraft, priceUnitPatch, pricingPayload } = await import("../features/admin-pricing/pricing-draft.ts");
+  const { editablePrice, normalizePriceDraft, priceUnitPatch, pricingPayload } = await import("../features/billing/pricing/pricing-draft.ts");
   const { chatSegments } = await import("../features/models/unified-types.ts");
-  const { chatCalculatorPolicy } = await import("../features/admin-pricing/cost-calculator-mapping.ts");
+  const { chatCalculatorPolicy } = await import("../features/billing/pricing/cost-calculator-mapping.ts");
   const legacyAmount = price("tokens", "0.0375", 1000);
   const legacyZero = price("tokens", "0.0000", 1000);
   const empty = { ...price("tokens", null, 1000), enabled: false };
@@ -207,7 +207,7 @@ test("手工售价和成本的空白 Token 行默认每百万，历史金额和�
 });
 
 test("仅导入参数的模型可补公开价；回读只显示待用报价，不启用能力", async () => {
-  const { canUpdatePublicPrices, inactiveBasePrices } = await import("../features/admin-pricing/pricing-draft.ts");
+  const { canUpdatePublicPrices, inactiveBasePrices } = await import("../features/billing/pricing/pricing-draft.ts");
   const parametersOnly = { capabilities: [], prices: {}, technical_parameters: { context_window: 8192 },
     sources: [{ source: "models.dev", source_key: "test/chat", source_metadata: {} }] };
   assert.equal(canUpdatePublicPrices(parametersOnly), true);
@@ -224,7 +224,7 @@ test("仅导入参数的模型可补公开价；回读只显示待用报价，�
 });
 
 test("生成售价、编辑售价、生成成本、编辑成本可独立双向切换并保存回读", async () => {
-  const { normalizePriceDraft, pricingPayload, switchImageMode } = await import("../features/admin-pricing/pricing-draft.ts");
+  const { normalizePriceDraft, pricingPayload, switchImageMode } = await import("../features/billing/pricing/pricing-draft.ts");
   const cases = [
     ["sale", "image_generation", "10.5", "1.1"], ["sale", "image_edit", "25", "0"],
     ["cost", "image_generation", "5", "4"], ["cost", "image_edit", "0", "3.25"],
@@ -271,7 +271,7 @@ test("生成售价、编辑售价、生成成本、编辑成本可独立双向�
 });
 
 test("图片规格校验阻止非法字段、重复或不完整规格；零合法", async () => {
-  const { pricingPayload } = await import("../features/admin-pricing/pricing-draft.ts");
+  const { pricingPayload } = await import("../features/billing/pricing/pricing-draft.ts");
   const payload = (specs) => pricingPayload({ image_generation: { ...price("spec", "9", 50), specs } }, "sale");
   assert.ok(payload([spec("1024x1024", "1")]).error);
   assert.ok(payload([spec("1024x1024:standard", null)]).error);
@@ -285,7 +285,7 @@ test("图片规格校验阻止非法字段、重复或不完整规格；零合�
 });
 
 test("缓存售价和成本区分空值、显式零，按期限、默认、输入继承", async () => {
-  const { describePrice, pricingPayload } = await import("../features/admin-pricing/pricing-draft.ts");
+  const { describePrice, pricingPayload } = await import("../features/billing/pricing/pricing-draft.ts");
   const { chatPriceWithInheritance, modelReady, publicPriceRows, usageCapabilityLabel } = await import("../features/models/unified-types.ts");
   const input = price("tokens", "4", 1_000_000);
   const output = price("tokens", "8", 1_000_000);
@@ -344,7 +344,7 @@ test("客户端原样透传详情与预览的售价成本对照", async (t) => {
   globalThis.window = { location: { protocol: "http:" }, setTimeout, clearTimeout, dispatchEvent() {} };
   t.after(() => hooks.deregister());
   const api = await import("../lib/unified-models/index.ts");
-  const { setCsrfToken } = await import("../app/api.ts");
+  const { setCsrfToken } = await import("../lib/http/api.ts");
   setCsrfToken("fixture-csrf");
 
   const catalog = "/site/admin/unified-models";

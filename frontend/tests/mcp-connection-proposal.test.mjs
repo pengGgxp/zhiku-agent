@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activityItem } from "../app/conversation-display.ts";
+import { activityItem } from "../features/chat/conversation-display.ts";
 import { mcpProposalCredentials, mcpProposalDecisionBody, mcpProposalDetails, mcpProposalHref }
   from "../features/chat/mcp-connection-proposal-state.ts";
 

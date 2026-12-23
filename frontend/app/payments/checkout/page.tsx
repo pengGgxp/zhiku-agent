@@ -4,12 +4,12 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, ArrowUpRight, CreditCard, Loader2, RefreshCw } from "lucide-react";
-import { ApiError, request } from "../../api";
-import { useAuth } from "../../auth";
-import { formatCredits } from "../../credit-format";
-import { WorkspaceHeader } from "../../workspace-header";
-import { WorkspaceShell } from "../../workspace-shell";
-import "../../billing.css";
+import { ApiError, request } from "../../../lib/http/api";
+import { useAuth } from "../../../features/auth/session";
+import { formatCredits } from "../../../lib/credit-format";
+import { WorkspaceHeader } from "../../../features/workspace/workspace-header";
+import { WorkspaceShell } from "../../../features/workspace/workspace-shell";
+import "../../../features/billing/billing.css";
 
 type Preview = { id: string; name: string; amount_fen: number; credits: number; quote: string;
   payment_methods: { id: string; label: string }[] };

@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { ChevronRight, Plug } from "lucide-react";
-import { request } from "../../../app/api";
-import type { MCPConnection } from "../../../app/extensions/extension-data";
+import { request } from "../../../lib/http/api";
+import type { MCPConnection } from "../extension-data";
 import { useExtensionList } from "./use-extension-list";
 import { ExtensionResults, ExtensionToolbar } from "./list-controls";
 import { filterMcp, mcpHref, mcpStatus, type ExtensionFilters } from "./list-state";

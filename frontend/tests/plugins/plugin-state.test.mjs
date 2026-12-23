@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activityItem } from "../../app/conversation-display.ts";
+import { activityItem } from "../../features/chat/conversation-display.ts";
 import { pluginHref, pluginUploadBody, readPluginLocation, readPluginPreview, readPluginUninstall } from "../../features/extensions/plugins/plugin-state.ts";
 
 const previewId = "2a0369b1-2714-4e65-b813-5684d11a50d1";

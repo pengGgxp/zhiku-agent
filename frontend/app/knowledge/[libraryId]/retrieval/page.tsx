@@ -1,7 +1,7 @@
 "use client";
 
 import { useParams } from "next/navigation";
-import KnowledgeWorkspace from "../../../knowledge-workspace";
+import KnowledgeWorkspace from "../../../../features/workspace/workspace-home";
 
 export default function KnowledgeRetrievalPage() {
   const { libraryId } = useParams<{ libraryId: string }>();

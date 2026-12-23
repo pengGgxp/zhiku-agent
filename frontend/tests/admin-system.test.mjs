@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import test from "node:test";
 
-// app/api.ts 在构建期要求 NEXT_PUBLIC_API_URL；测试只验证参数转换，不发真实请求。
+// lib/http/api.ts 在构建期要求 NEXT_PUBLIC_API_URL；测试只验证参数转换，不发真实请求。
 process.env.NEXT_PUBLIC_API_URL ||= "http://127.0.0.1:1";
 
 // 源文件按 Next 约定省略扩展名；这里只为原生 Node 测试补齐解析。
@@ -22,11 +22,14 @@ const {
   hasAnySystemFilter,
   readSystemFilters,
   SYSTEM_FILTER_KEYS,
-} = await import("../features/admin-system/system-filters.ts");
+} = await import("../features/admin/system/system-filters.ts");
 
 test.after(() => hooks.deregister());
 
-const feature = (name) => readFileSync(new URL(`../features/admin-system/${name}`, import.meta.url), "utf8");
+const feature = (name) => {
+  const folder = /^(payment|recharge)/.test(name) ? 'payments' : name.startsWith('site-auth') ? 'auth' : 'admin/system';
+  return readFileSync(new URL(`../features/${folder}/${name}`, import.meta.url), "utf8");
+};
 
 test("审计筛选只携带界面实际给出的值，空值不写入", () => {
   assert.deepEqual(readSystemFilters(new URLSearchParams()), {

@@ -4,14 +4,14 @@ import "@svar-ui/react-filemanager/all.css";
 // 复用正式资源页的表单、命令按钮与弹窗规则（.workspace-command / .workspace-dialog-form /
 // .modal-footer 都只定义在这里）。这些类名在本页同样在用，缺了它按钮会退化成无边框
 // 文字、输入框会退回浏览器原生外观。
-import "../resource-library.css";
+import "../../features/resources/resource-library.css";
 import "../../features/resources/willow/willow.css";
 import "../../features/resources/willow/willow-menu.css";
 import { WillowExplorer } from "../../features/resources/willow/willow-explorer";
-import { WorkspaceHeader } from "../workspace-header";
-import { WorkspaceShell } from "../workspace-shell";
-import { AdminChangesBoundary } from "../admin/admin-changes";
-import "../admin/platform-content.css";
+import { WorkspaceHeader } from "../../features/workspace/workspace-header";
+import { WorkspaceShell } from "../../features/workspace/workspace-shell";
+import { AdminChangesBoundary } from "../../features/admin/admin-changes";
+import "../../features/admin/platform-content.css";
 
 /**
  * 「我的资源」：用 SVAR Willow 原生文件管理器承载既有资源库接口。

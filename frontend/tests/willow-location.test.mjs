@@ -3,7 +3,7 @@
 // 深链接是「替换旧资源页」里最容易悄悄退化的一块：`?path=` 由旧页的
 // `useResourceNavigation` 维护，`?q=` 与 `?file=` 另有入口生成。目录、搜索词与文件
 // ID 的解析分别由 `features/resources/resource-navigation.ts` 与
-// `app/workspace-file-link.ts` 的既有测试覆盖，这里只固定本页新增的那条规则：
+// `features/resources/workspace-file-link.ts` 的既有测试覆盖，这里只固定本页新增的那条规则：
 // 地址里的目录路径进资源库接口前必须归一，越界段必须被拒绝。
 
 import test from "node:test";

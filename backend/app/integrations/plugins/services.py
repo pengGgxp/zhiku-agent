@@ -8,7 +8,7 @@ from sqlalchemy import delete, select
 
 from app.files import mutations, operations as ops, shared
 from app.files.links import workspace_path
-from app.files.workspace import _current_file_version
+from app.files.workspace import current_storage_key
 from app.identity.auth import now
 from app.models import MCPServer, WorkspaceFile, WorkspacePlugin, WorkspacePluginPreview
 from app.skills.discovery import parse
@@ -70,7 +70,7 @@ def workspace_package(db, access, path):
         raise HTTPException(413, "插件最多包含 200 个文件，总大小不能超过 16 MiB")
     raw, left = {}, packages.MAX_BYTES
     for name, item in entries.items():
-        raw[name] = _read_object(store, _current_file_version(db, item).storage_key, left)
+        raw[name] = _read_object(store, current_storage_key(db, item), left)
         left -= len(raw[name])
     return packages.validate(raw)
 
@@ -282,7 +282,7 @@ def uninstall(db, access, plugin_id, confirmation):
         value, owned = _removal(db, access, row)
         if value["confirmation"] != confirmation:
             raise HTTPException(409, "卸载范围已变化，请重新确认")
-        changes = [{"key": _current_file_version(db, file).storage_key, "delete": True,
+        changes = [{"key": current_storage_key(db, file), "delete": True,
                     "expected": ops.file_revision(file)} for file in owned.values()]
 
         def finalize():
@@ -340,7 +340,7 @@ def discovered_skills(db, access):
             if not file or file.deleted_at or file.owner_user_id != access.user_id or file.path != path:
                 continue
             try:
-                data = _read_object(store, _current_file_version(db, file).storage_key, 128 * 1024)
+                data = _read_object(store, current_storage_key(db, file), 128 * 1024)
                 parsed = parse(text_content(data) or "", path)
             except HTTPException:
                 continue

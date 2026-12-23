@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { acceptContextState } from "../app/conversation-context-state.ts";
+import { acceptContextState } from "../features/chat/conversation-context-state.ts";
 
 test("late events cannot restore a replaced context window", () => {
   const current = { windowId: "new", contextRevision: 8, status: "completed" };

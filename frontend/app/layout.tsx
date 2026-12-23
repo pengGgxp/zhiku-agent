@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
 import "./styles.css";
-import { AuthBoundary, AuthBootstrapScreen } from "./auth";
+import { AuthBoundary, AuthBootstrapScreen } from "../features/auth/auth";
 import { TooltipProvider } from "../components/ui/tooltip";
 import { MotionProvider } from "../components/ui/motion-provider";
 import { Suspense, type ReactNode } from "react";
-import { SettingsNavigation } from "./settings/settings-navigation";
+import { SettingsNavigation } from "../features/settings/settings-navigation";
 
 export const metadata: Metadata = {
   title: "知库 · 把资料变成有据可查的工作成果",

@@ -1,4 +1,4 @@
-import SettingsPage from "../settings-page";
+import SettingsPage from "../../../features/settings/settings-page";
 
 export default function SettingsRoute() {
   return <SettingsPage />;

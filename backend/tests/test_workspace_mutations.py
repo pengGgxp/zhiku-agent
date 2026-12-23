@@ -5,6 +5,7 @@ import io
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app.files import operations as ops, shared, workspace as workspace_files
 from app.models import WorkspaceFile, WorkspaceFileOperation
@@ -285,6 +286,108 @@ def test_interrupted_operation_recovers_but_keeps_new_external_content(accounts,
     resource_store[0][key] = b"after"
     ops.recover_pending(db)
     assert operation.state == "rolled_back" and resource_store[0][key] == b"before" and backup not in resource_store[0]
+
+
+@pytest.mark.parametrize("mode", ["create", "overwrite", "delete"])
+def test_lost_commit_ack_preserves_metadata_object_and_receipt(accounts, resource_store, monkeypatch, mode):
+    from app.files.mutations import delete, save_files
+
+    client, db, actor = setup(accounts)
+    path = "receipt.txt"
+    key = shared.object_key(actor.user_id, path)
+    initial = upload(client, path, b"before") if mode != "create" else None
+    request_id = str(uuid4())
+    commit = db.commit
+    receipts = []
+
+    def lose_ack():
+        final = any(isinstance(row, WorkspaceFileOperation) and row.state == "completed" for row in db.dirty)
+        commit()
+        if final:
+            with Session(db.get_bind()) as observer:
+                row = observer.scalar(select(WorkspaceFileOperation).where(WorkspaceFileOperation.request_id == request_id))
+                assert row.state == "completed"
+                receipts.append(row.result)
+            raise ConnectionError("提交确认丢失")
+
+    def send():
+        if mode == "delete":
+            return delete(db, actor, [path], request_id=request_id)
+        return save_files(db, actor, {path: (b"after", "text/plain")}, request_id=request_id,
+                          expected={path: initial["revision"]} if initial else {})
+
+    monkeypatch.setattr(db, "commit", lose_ack)
+    result = send()
+    assert send() == result
+    assert receipts == [result]
+    with Session(db.get_bind()) as observer:
+        assert observer.scalar(select(WorkspaceFileOperation.state).where(WorkspaceFileOperation.request_id == request_id)) == "completed"
+        if mode == "delete":
+            assert key not in resource_store[0]
+            assert observer.get(WorkspaceFile, UUID(initial["id"])).deleted_at is not None
+        else:
+            assert resource_store[0][key] == b"after"
+            assert observer.get(WorkspaceFile, UUID(result["items"][0]["id"])).content_hash == hashlib.sha256(b"after").hexdigest()
+    assert not any("/file-operations/" in name for name in resource_store[0])
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_unreadable_receipt_waits_for_maintenance(accounts, resource_store, monkeypatch, committed):
+    from fastapi import HTTPException
+    from app.files.mutations import save_files
+
+    client, db, actor = setup(accounts)
+    path = "unknown.txt"
+    initial = upload(client, path, b"before")
+    key = shared.object_key(actor.user_id, path)
+    request_id = str(uuid4())
+    commit = db.commit
+
+    def interrupt():
+        if any(isinstance(row, WorkspaceFileOperation) and row.state == "completed" for row in db.dirty):
+            if committed:
+                commit()
+            raise ConnectionError("提交结果未知")
+        commit()
+
+    def unavailable(*args):
+        raise ConnectionError("无法读取日志")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "commit", interrupt)
+        patch.setattr(ops, "_locked_operation", unavailable)
+        with pytest.raises(HTTPException) as error:
+            save_files(db, actor, {path: (b"after", "text/plain")}, expected={path: initial["revision"]}, request_id=request_id)
+        assert error.value.status_code == 503
+    operation = db.scalar(select(WorkspaceFileOperation).where(WorkspaceFileOperation.request_id == request_id))
+    backup = operation.steps[0]["backup"]
+    assert resource_store[0][backup] == b"before" and resource_store[0][key] == b"after"
+    assert operation.state == ("completed" if committed else "pending")
+    ops.recover_pending(db)
+    assert operation.state == ("completed" if committed else "rolled_back")
+    assert resource_store[0][key] == (b"after" if committed else b"before")
+    assert backup not in resource_store[0]
+
+
+def test_maintenance_skips_receipt_removed_after_scan(accounts, resource_store, monkeypatch):
+    _, db, actor = setup(accounts)
+    for _ in range(2):
+        db.add(WorkspaceFileOperation(account_id=actor.user_id, user_id=actor.user_id,
+            request_id=str(uuid4()), fingerprint="x" * 64, state="pending", steps=[], result={}))
+    db.commit()
+    locked = ops._locked_operation
+    removed = []
+
+    def remove_first(session, account_id, identifier):
+        if not removed:
+            removed.append(identifier)
+            session.delete(session.get(WorkspaceFileOperation, identifier))
+            session.commit()
+        return locked(session, account_id, identifier)
+
+    monkeypatch.setattr(ops, "_locked_operation", remove_first)
+    ops.recover_pending(db)
+    assert db.scalars(select(WorkspaceFileOperation.state)).all() == ["rolled_back"]
 
 
 def test_metadata_commit_failure_compensates_and_original_request_retries(accounts, resource_store, monkeypatch):

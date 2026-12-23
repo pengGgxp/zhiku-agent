@@ -1,7 +1,7 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
-import { DefaultModelsBoard } from "../../../features/suppliers/default-models-board";
+import { DefaultModelsBoard } from "../../../features/models/providers/default-models-board";
 
 /** 默认模型总页：问答默认线路、图片默认模型、检索默认模型。 */
 export default function DefaultModelsPage() {
