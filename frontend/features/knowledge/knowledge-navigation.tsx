@@ -5,12 +5,12 @@ import {
   BookOpen,
   Plus,
 } from "lucide-react";
-import { SearchInput } from "../components/ui/search-input";
+import { SearchInput } from "../../components/ui/search-input";
 import { useMemo } from "react";
 import type {
   KnowledgeBase,
   WorkspaceScreen,
-} from "../features/workspace/workspace-types";
+} from "../workspace/workspace-types";
 
 export function KnowledgeNavigation({
   screen,

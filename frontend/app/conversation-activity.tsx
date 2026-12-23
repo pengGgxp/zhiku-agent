@@ -8,7 +8,7 @@ import { ApiError, request } from "../lib/http/api";
 import Link from "next/link";
 import { latestImageTask } from "../features/images/image-task-state";
 import { ImageTaskActivity, type ImageTaskResult } from "../features/images/image-task-result";
-import { PreviewResultAction, type Preview } from "./cloud-preview";
+import { PreviewResultAction, type Preview } from "../features/cloud-computer/cloud-preview";
 import { processHeadline } from "./conversation-display";
 import type { WorkspaceFileReference } from "../features/resources/workspace-file-link";
 import { useMessageFiles } from "./conversation-files";

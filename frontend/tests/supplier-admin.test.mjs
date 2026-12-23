@@ -363,8 +363,8 @@ test("已保存线路显示服务端输入能力，不把旧图片开关或生�
   assert.match(models, /inputsUnchanged \? saved\?\.input_modalities/);
   assert.match(models, /保存后预计支持的对话输入/);
   assert.match(models, /<h3>图片生成与编辑<\/h3>/);
-  assert.doesNotMatch(source("../app/model-config-fields.tsx"), /supports_images|支持图片输入/);
-  assert.doesNotMatch(source("../app/model-provider-panel.tsx"), /supports_images/);
+  assert.doesNotMatch(source("../features/models/model-config-fields.tsx"), /supports_images|支持图片输入/);
+  assert.doesNotMatch(source("../features/models/model-provider-panel.tsx"), /supports_images/);
 });
 
 test("映射提交把显式能力与自定义倍率原样发送", () => {

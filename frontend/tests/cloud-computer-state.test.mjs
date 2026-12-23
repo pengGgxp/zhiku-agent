@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CloudComputerStore, previewReady } from "../app/cloud-computer-state.ts";
+import { CloudComputerStore, previewReady } from "../features/cloud-computer/cloud-computer-state.ts";
 import { formatCredits } from "../lib/credit-format.ts";
 
 const computer = (id = "a", patch = {}) => ({

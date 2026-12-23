@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowUpRight, ChevronLeft, ChevronRight, CreditCard, Info, Loader2, RefreshCw } from "lucide-react";
 import { request } from "../lib/http/api";
 import { formatCredits } from "../lib/credit-format";
-import { CloudComputerUsage } from "./cloud-computer-usage";
+import { CloudComputerUsage } from "../features/cloud-computer/cloud-computer-usage";
 import "../features/billing/billing.css";
 
 export type CreditUsage = {

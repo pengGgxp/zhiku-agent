@@ -2,13 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import { BrainCircuit, Check, ChevronDown, Layers3, Search } from "lucide-react";
-import { Dialog } from "../components/ui/dialog";
-import { Motion, springPress } from "../components/ui/motion";
-import { SelectionHighlight, SelectionHighlightItem, moveSelectionFocus } from "../components/ui/selection-list";
-import { Tooltip } from "../components/ui/tooltip";
-import { availabilityLabel } from "../features/models/model-types";
-import { modelMediaLabel, type MediaModel } from "../features/chat/agent-media";
-import { resolveAgentThinking } from "../features/chat/agent-thinking";
+import { Dialog } from "../../components/ui/dialog";
+import { Motion, springPress } from "../../components/ui/motion";
+import { SelectionHighlight, SelectionHighlightItem, moveSelectionFocus } from "../../components/ui/selection-list";
+import { Tooltip } from "../../components/ui/tooltip";
+import { availabilityLabel } from "./model-types";
+import { modelMediaLabel, type MediaModel } from "../chat/agent-media";
+import { resolveAgentThinking } from "../chat/agent-thinking";
 
 export type RequestModelChoice = MediaModel & {
   id: string;

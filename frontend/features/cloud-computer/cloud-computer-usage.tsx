@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
-import { request, ApiError } from "../lib/http/api";
-import { formatCredits } from "../lib/credit-format";
+import { request, ApiError } from "../../lib/http/api";
+import { formatCredits } from "../../lib/credit-format";
 import type { Computer } from "./cloud-computer-state";
 
 type UsagePage = { items: Computer[]; next_offset: number | null };

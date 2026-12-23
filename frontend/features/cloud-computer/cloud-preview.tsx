@@ -3,9 +3,9 @@
 import { useEffect, useId, useState } from "react";
 import { ExternalLink, FolderOpen, Loader2, Monitor, RefreshCw, X } from "lucide-react";
 import Link from "next/link";
-import { request } from "../lib/http/api";
-import { Tooltip } from "../components/ui/tooltip";
-import { Motion } from "../components/ui/motion";
+import { request } from "../../lib/http/api";
+import { Tooltip } from "../../components/ui/tooltip";
+import { Motion } from "../../components/ui/motion";
 import { transition as motionTransition } from "@animate-ui/react/utils/motion";
 import { useCloudComputer } from "./cloud-computer-context";
 import { previewReady } from "./cloud-computer-state";

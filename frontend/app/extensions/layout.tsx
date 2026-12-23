@@ -4,7 +4,7 @@ import { WorkspaceShell } from "../workspace-shell";
 import { useAuth } from "../../features/auth/session";
 import { AdminChangesBoundary } from "../../features/admin/admin-changes";
 import "../../features/admin/platform-content.css";
-import "./extensions.css";
+import "../../features/extensions/extensions.css";
 
 export default function ExtensionsLayout({ children }: { children: ReactNode }) {
   const { session } = useAuth();

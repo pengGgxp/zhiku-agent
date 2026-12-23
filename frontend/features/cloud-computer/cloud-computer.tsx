@@ -2,8 +2,8 @@
 
 import { useId, useState } from "react";
 import { CircleAlert, Loader2, Power, RefreshCw } from "lucide-react";
-import { Dialog } from "../components/ui/dialog";
-import { Tooltip } from "../components/ui/tooltip";
+import { Dialog } from "../../components/ui/dialog";
+import { Tooltip } from "../../components/ui/tooltip";
 import { useCloudComputer } from "./cloud-computer-context";
 import "./cloud-computer.css";
 

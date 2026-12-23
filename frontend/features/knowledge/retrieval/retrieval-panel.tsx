@@ -11,7 +11,7 @@ import {
   Search,
   X,
 } from "lucide-react";
-import { request } from "../lib/http/api";
+import { request } from "../../../lib/http/api";
 import "./retrieval.css";
 
 type TraceResult = {

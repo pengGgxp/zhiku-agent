@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import { WorkspaceHeader } from "../../../../features/workspace/workspace-header";
-import { SkillImport } from "../../skill-import";
+import { SkillImport } from "../../../../features/extensions/skill-import";
 import { SkillDetail } from "../../../../features/extensions/extension-list/skill-detail";
 import { extensionReturnTo, skillAction, skillBackLabel } from "../../../../features/extensions/extension-list/list-state";
 

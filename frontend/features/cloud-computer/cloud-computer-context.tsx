@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode } from "react";
-import { request } from "../lib/http/api";
+import { request } from "../../lib/http/api";
 import { CloudComputerStore, type CloudScope } from "./cloud-computer-state";
 
 const CloudContext = createContext<CloudComputerStore | null>(null);
