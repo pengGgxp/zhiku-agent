@@ -155,6 +155,26 @@ def mapping_price_configured(row, capability):
     return bool(quote and (quote["credits_per_unit"] is not None or quote["specs"]))
 
 
+def has_search_route(db, identifier, capability):
+    """按原检索默认模型口径校验线路、价格和凭据，不调用上游。"""
+    from .providers import _decrypt_api_key, mcp_client, validate_base_url
+
+    mappings = db.execute(select(SiteModelProvider, ModelConnection).join(ModelConnection)
+                          .where(SiteModelProvider.model_id == identifier, SiteModelProvider.enabled.is_(True),
+                                 ModelConnection.enabled.is_(True)).execution_options(populate_existing=True))
+    for mapping, connection in mappings:
+        if (not mapping.model.strip() or not connection.base_url or not connection.encrypted_api_key
+                or capability not in configured_capabilities(mapping, connection)):
+            continue
+        try:
+            validate_base_url(connection.base_url)
+            if mapping_price_configured(mapping, capability) and _decrypt_api_key(connection.encrypted_api_key):
+                return True
+        except (HTTPException, mcp_client.MCPError, TypeError, ValueError):
+            continue
+    return False
+
+
 def mapping_availability(row, connection):
     if not row.enabled:
         return "model_disabled"

@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import create_engine, event, select
 
 from app import main
-from app.billing import model_readiness
+from app.model_catalog import providers
 from app.billing.catalog_prices import CHAT, resolve_mapping_cost, resolve_model_quote
 from app.identity import auth
 from app.infra.db import Base, Session
@@ -134,13 +134,13 @@ def test_batched_readiness_filters_before_pagination_and_never_exposes_credentia
         if statement.lstrip().upper().startswith("SELECT"):
             reads.append(statement)
 
-    decrypt = model_readiness._decrypt_api_key
+    decrypt = providers._decrypt_api_key
 
     def count_decrypt(value):
         decryptions.append(value)
         return decrypt(value)
 
-    monkeypatch.setattr(model_readiness, "_decrypt_api_key", count_decrypt)
+    monkeypatch.setattr(providers, "_decrypt_api_key", count_decrypt)
     event.listen(engine, "before_cursor_execute", count_queries)
     result = get_json(admin.get(URL))
     # 3 次鉴权 + 总数/页各一次 + 一次批量关联；不按模型、线路或供应商查询。

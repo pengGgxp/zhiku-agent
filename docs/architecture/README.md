@@ -42,6 +42,12 @@ python -B -m unittest discover -s scripts/architecture -v
 | 模型调用与结算 | model_catalog 拥有能力、线路和配置版本，model_runtime 执行调用，billing 拥有计价快照、预留和账本。新图像路径通过 `settle_catalog_usage` 结算；[旧图片任务](../../backend/app/images/tasks.py) 的冻结报价不能随迁移重算。`_entry` 仅 flush，不替用例提交 | 人工追踪调用者提交与回滚；同一任务重复执行、失败回滚、报价更新后恢复均不得二次扣费或丢失预留 |
 | 支付回调、后台变更 | payments 决定订单状态，billing 记账；admin/router 仅装配，不替代域内授权与事务。账本、订单不能由页面或后台装配直接写入 | 复核重复回调、并发与部分失败时订单和积分一致，区分站点与工作区权限 |
 
+## 后端跨域调用约定（第三期）
+
+- 计费读取配置走 `providers.connection_ready`（批内按连接缓存布尔值）；设置默认检索模型走 `shared_providers.has_search_route`（按能力、价格和凭据筛选）。两者保留各自既有判断，不把密钥交给计费模块。这两条替代导入仍按 BE-004 报告，未设置例外。
+- 云电脑、套餐购买和旧图片任务分别调用 [charge_cloud_interval、charge_storage_package、settle_legacy_images](../../backend/app/billing/credits.py)。计费持有扣款符号、流水键和事件格式；调用者仍负责锁、状态推进和事务提交。旧图片零产出释放预留，保留零用量事件，见[回归测试](../../backend/tests/test_legacy_image_boundary.py)。
+- 调用者先完成授权；插件、技能通过 [current_storage_key 和 bind_mounted_key](../../backend/app/files/workspace.py) 读当前键或更新挂载指针。图片交付通过 `stage_generated_file` 暂存，仍由任务在失败时回滚并清理已上传对象。
+
 ## 评审与基线维护
 
 1. 先运行检查。在 PR 中列出新增、加深、移除、未解析项和相关行为证据。对已有记录也检查调用时机、事务和写权限；零增量只代表依赖身份未变化。

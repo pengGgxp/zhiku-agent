@@ -13,7 +13,7 @@ from sqlalchemy.orm import contains_eager
 from app.billing.amounts import amount, decimal_string, effective_multiplier, exact_charge
 from app.billing.catalog_prices import CHAT, context_band, cost_basis, inherited_price, margin_fields, price_for, rate, sale_basis
 from app.model_catalog.capabilities import ImageConfig
-from app.model_catalog.providers import _decrypt_api_key, mcp_client, validate_base_url
+from app.model_catalog.providers import connection_ready
 from app.model_catalog.shared_providers import configured_capabilities
 from app.model_catalog.thinking import resolve_thinking
 from app.model_runtime.responses import validate_thinking
@@ -69,12 +69,7 @@ def _sale(model, mapping, key, spec_key=None):
 def _connected(connection, credentials):
     # 只保留可用性布尔值。同一个供应商在同一批读取中仅尝试解密一次。
     if connection.id not in credentials:
-        try:
-            key = (connection.encrypted_api_key and validate_base_url(connection.base_url)
-                   and _decrypt_api_key(connection.encrypted_api_key))
-            credentials[connection.id] = isinstance(key, str) and bool(key.strip())
-        except (HTTPException, mcp_client.MCPError, AttributeError, TypeError, ValueError):
-            credentials[connection.id] = False
+        credentials[connection.id] = connection_ready(connection)
     return credentials[connection.id]
 
 

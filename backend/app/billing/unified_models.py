@@ -331,27 +331,14 @@ def _read_search_defaults(row) -> SearchDefaults:
 
 
 def _validate_search_default(db, identifier: UUID, capability: Literal["embedding", "rerank"]):
-    from app.model_catalog.providers import _decrypt_api_key, mcp_client, validate_base_url
-    from app.model_catalog.shared_providers import configured_capabilities, mapping_price_configured
+    from app.model_catalog.shared_providers import has_search_route
 
     label = "Embedding" if capability == "embedding" else "Rerank"
     model = db.get(CatalogModel, identifier, populate_existing=True)
     if model is None or model.retired_at is not None or capability not in (model.capabilities or []):
         raise HTTPException(422, f"请选择支持 {label} 的标准模型")
-    mappings = db.execute(select(SiteModelProvider, ModelConnection).join(ModelConnection)
-                          .where(SiteModelProvider.model_id == identifier, SiteModelProvider.enabled.is_(True),
-                                 ModelConnection.enabled.is_(True)).execution_options(populate_existing=True))
-    for mapping, connection in mappings:
-        if (not mapping.model.strip() or not connection.base_url or not connection.encrypted_api_key
-                or capability not in configured_capabilities(mapping, connection)):
-            continue
-        try:
-            validate_base_url(connection.base_url)
-            if mapping_price_configured(mapping, capability) and _decrypt_api_key(connection.encrypted_api_key):
-                return
-        except (HTTPException, mcp_client.MCPError, TypeError, ValueError):
-            continue
-    raise HTTPException(422, f"{label} 模型没有可用的供应商线路和有效价格")
+    if not has_search_route(db, identifier, capability):
+        raise HTTPException(422, f"{label} 模型没有可用的供应商线路和有效价格")
 
 
 @router.get("/search-defaults", response_model=SearchDefaults)

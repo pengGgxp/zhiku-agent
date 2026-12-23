@@ -16,9 +16,9 @@ from sqlalchemy import func, select, text, update
 
 from app.identity.auth import Access, aware, get_access, now
 from app.billing.amounts import CreditRate, amount
-from app.billing.credits import CreditError, _entry, authorization_hold, ensure_account, release_hold
+from app.billing.credits import CreditError, charge_cloud_interval, authorization_hold, ensure_account, release_hold
 from app.infra.db import SessionLocal, get_db
-from app.models import CloudComputerCommand as Command, CloudComputerSession as Computer, CloudComputerSettings as Settings, Conversation, UsageEvent
+from app.models import CloudComputerCommand as Command, CloudComputerSession as Computer, CloudComputerSettings as Settings, Conversation
 from app.identity.site_auth import protect, reveal, site_admin
 from app.cloud_computer.adapter import adapter
 
@@ -217,13 +217,9 @@ def reconcile(db, row, end, final=False) -> ReconcileResult:
         release_hold(db, row.account_id, row.user_id, uuid5(row.id, f"hold:{row.billing_sequence}"), row.held_credits)
     row.held_credits = Decimal(0)
     if delta:
-        _entry(db, ensure_account(db, row.account_id), actor_user_id=row.user_id, amount=-delta,
-            kind="usage_settlement", idempotency_key=f"cloud:{row.id}:charge:{row.billing_sequence}",
-            metadata={"capability": "cloud_computer", "computer_id": str(row.id), "seconds": seconds - row.billed_seconds})
-        db.add(UsageEvent(account_id=row.account_id, actor_user_id=row.user_id, request_id=row.id,
-            capability="cloud_computer", units=max(0, seconds-row.billed_seconds), credits=delta,
-            policy_version=row.snapshot["version"], policy_snapshot={k: v for k, v in row.snapshot.items() if k != "blocked_hosts"},
-            idempotency_key=f"cloud:{row.id}:usage:{row.billing_sequence}", metadata_json={"computer_id": str(row.id)}))
+        charge_cloud_interval(db, account_id=row.account_id, actor_id=row.user_id, computer_id=row.id,
+                              sequence=row.billing_sequence, seconds=seconds - row.billed_seconds,
+                              delta=delta, snapshot=row.snapshot)
     row.charged_credits, row.billed_seconds = total, seconds
     row.billing_sequence += 1
     if not final and not row.billing_stopped_at:

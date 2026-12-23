@@ -122,6 +122,43 @@ def _entry(
     return entry
 
 
+def charge_storage_package(db, account, *, actor_id, request_id, entitlement_id, name, package_id, price):
+    """在权益创建事务内按购买请求记账，零价购买也保留流水。"""
+    return _entry(db, account, actor_user_id=actor_id, amount=-price, kind="storage_package_purchase",
+                  idempotency_key=f"storage:{actor_id}:{request_id}",
+                  metadata={"entitlement_id": str(entitlement_id), "name": name, "package_id": package_id})
+
+
+def charge_cloud_interval(db, *, account_id, actor_id, computer_id, sequence, seconds, delta, snapshot):
+    """按云电脑结算序号写入扣款与用量；生命周期由云电脑模块推进。"""
+    _entry(db, ensure_account(db, account_id), actor_user_id=actor_id, amount=-delta,
+           kind="usage_settlement", idempotency_key=f"cloud:{computer_id}:charge:{sequence}",
+           metadata={"capability": "cloud_computer", "computer_id": str(computer_id), "seconds": seconds})
+    db.add(UsageEvent(account_id=account_id, actor_user_id=actor_id, request_id=computer_id,
+                      capability="cloud_computer", units=max(0, seconds), credits=delta,
+                      policy_version=snapshot["version"],
+                      policy_snapshot={k: v for k, v in snapshot.items() if k != "blocked_hosts"},
+                      idempotency_key=f"cloud:{computer_id}:usage:{sequence}",
+                      metadata_json={"computer_id": str(computer_id)}))
+
+
+def settle_legacy_images(db, *, account_id, actor_id, task_id, model_id, operation, count, snapshot, held):
+    """沿用迁移前图片任务的冻结报价、扣款键和事件口径，不提交事务。"""
+    account = ensure_account(db, account_id)
+    credits = credit_amount(Decimal(snapshot["rate"]) * count)
+    release_hold(db, account_id, actor_id, task_id, held)
+    if credits:
+        _entry(db, account, actor_user_id=actor_id, amount=-credits, kind="usage_settlement",
+               idempotency_key=f"image:{task_id}:charge",
+               metadata={"capability": "image_generation", "task_id": str(task_id), "images": count})
+    db.add(UsageEvent(account_id=account_id, actor_user_id=actor_id, request_id=task_id,
+                      capability="image_generation" if operation == "generate" else "image_edit", units=count,
+                      credits=credits, policy_version=snapshot["model_version"], policy_snapshot=snapshot,
+                      idempotency_key=f"image:{task_id}:usage",
+                      metadata_json={"task_id": str(task_id), "model_id": str(model_id)}))
+    return credits
+
+
 def adjust_balance(db, account_id, actor_user_id, request_id, amount, reason, expected_balance):
     """Serialize manual adjustments with all existing debit and recharge paths."""
     account = ensure_account(db, account_id, initial=0)

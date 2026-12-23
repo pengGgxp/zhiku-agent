@@ -186,7 +186,7 @@ def manifest_value(db, value, *, resolved=None):
     Raises:
         HTTPException: 文件已删除 404、正文超限 413、存储不可用 503。
     """
-    from app.files.workspace import _current_file_version
+    from app.files.workspace import current_storage_key
     from app.models import WorkspaceFile
     from app.skills.discovery import parse
     row = db.get(WorkspaceFile, UUID(value["id"]))
@@ -196,7 +196,7 @@ def manifest_value(db, value, *, resolved=None):
     if store is None:
         raise HTTPException(503, "工作区存储暂不可用，请稍后重试")
     if resolved is None:
-        key = _current_file_version(db, row).storage_key
+        key = current_storage_key(db, row)
         metadata = _head_metadata(store, key)
         if metadata is None:
             # 纯读路径不因对象消失写台账；删除可见性由文件层对账维护。
@@ -239,7 +239,7 @@ def resolve_manifest(db, access, path):
     """
     from app.files import shared as shared_resources
     from app.files.operations import storage, workspace_lock
-    from app.files.workspace import _current_file_version, read_file
+    from app.files.workspace import bind_mounted_key, current_storage_key, read_file
     access = access.revalidate(db)
     with workspace_lock(db, access.user_id):
         row = db.scalar(select(WorkspaceFile).where(
@@ -251,7 +251,7 @@ def resolve_manifest(db, access, path):
         key = canonical
         metadata = _head_metadata(store, canonical)
         if metadata is None and row is not None and not row.deleted_at:
-            historical = _current_file_version(db, row).storage_key
+            historical = current_storage_key(db, row)
             if historical != canonical:
                 metadata = _head_metadata(store, historical)
                 if metadata is not None:
@@ -267,12 +267,7 @@ def resolve_manifest(db, access, path):
                 WorkspaceFile.deleted_at.is_(None)))
             row.live_etag = metadata.get("ETag")
         else:
-            version = _current_file_version(db, row)
-            if version.storage_key != key:
-                # canonical 对象是当前真实对象：把当前版本指回挂载键，保证详情
-                # 返回的 UUID 在编辑、附件和下载链路读到同一份内容；保留旧物理
-                # 键（object_key）作为迁移元数据，不被 setter 覆盖。
-                version.mounted_object_key = key
+            bind_mounted_key(db, row, key)
             row = shared_resources.refresh_current_metadata(db, access, row,
                 metadata={**metadata, "Content-Length": size})
         db.commit()
