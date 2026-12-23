@@ -144,6 +144,35 @@ def test_direct_completion_admission_is_idempotent_and_reuses_download(direct):
     assert owner.post(f"/uploads/{row.id}/complete").json()["document_id"] == str(document.id)
 
 
+def test_publication_failure_does_not_block_recovery_scan(direct, monkeypatch):
+    owner, _, db, _, kb, storage, _, _ = direct
+    identifiers = []
+    for index in range(3):
+        content = f"document {index}".encode()
+        row = send(owner, db, storage, create(owner, kb, content, f"file{index}.txt"), content)
+        identifiers.append(str(row.id))
+        assert owner.post(f"/uploads/{row.id}/complete").status_code == 202
+    for identifier in identifiers[:2]:
+        uploads.finalize_upload(identifier)
+    jobs = {str(job.id) for job in db.scalars(select(IngestionJob))}
+    assert len(jobs) == 2
+    attempted = []
+
+    def offline(identifier):
+        attempted.append(identifier)
+        raise OSError("队列不可用")
+
+    monkeypatch.setattr(tasks.verify_upload, "delay", offline)
+    monkeypatch.setattr(tasks.process_document, "delay", offline)
+    uploads.recover_uploads()
+    assert set(attempted) == jobs | {identifiers[-1]}
+    attempted.clear()
+    monkeypatch.setattr(tasks.verify_upload, "delay", attempted.append)
+    monkeypatch.setattr(tasks.process_document, "delay", attempted.append)
+    uploads.recover_uploads()
+    assert set(attempted) == jobs | {identifiers[-1]}
+
+
 def test_docx_recovers_dispatch_and_keeps_retrieval_offsets(direct, monkeypatch):
     from docx import Document as WordDocument
     from types import SimpleNamespace

@@ -215,6 +215,52 @@ def test_rerank_runs_after_scope_cap_and_preserves_fallback(isolated_retrieval_c
         assert snapshot.status == "usage_missing"
 
 
+def test_reindex_failed_commit_never_publishes(isolated_retrieval_client, monkeypatch):
+    client, db, account_id = isolated_retrieval_client
+    document = add_document(db, add_library(db, account_id), "not committed")
+    db.commit()
+    identifier = document.id
+    deliveries = []
+
+    def fail_commit():
+        raise RuntimeError("提交失败")
+
+    monkeypatch.setattr(db, "commit", fail_commit)
+    monkeypatch.setattr("app.knowledge.routes.embed_document.delay", lambda *args: deliveries.append(args))
+    response = client.post(f"/documents/{identifier}/reindex")
+    db.rollback()
+    assert response.status_code == 500
+    assert not deliveries
+    assert db.scalar(select(IngestionJob.id).where(IngestionJob.document_id == identifier)) is None
+
+
+def test_reindex_lost_publish_ack_reuses_queued_job(isolated_retrieval_client, monkeypatch):
+    from sqlalchemy.orm import Session
+    from app.knowledge.ingestion import uploads
+
+    client, db, account_id = isolated_retrieval_client
+    document = add_document(db, add_library(db, account_id), "keep existing index")
+    db.commit()
+    deliveries = []
+
+    def lose_ack(*args):
+        deliveries.append(args)
+        raise OSError("发布确认丢失")
+
+    monkeypatch.setattr("app.knowledge.routes.embed_document.delay", lose_ack)
+    monkeypatch.setattr(uploads, "SessionLocal", lambda: Session(db.get_bind()))
+    response = client.post(f"/documents/{document.id}/reindex")
+    assert response.status_code == 202, response.text
+    identifier = response.json()["id"]
+    job = db.get(IngestionJob, UUID(identifier))
+    assert job.state == JobState.QUEUED and job.submission_pending
+    assert client.post(f"/documents/{document.id}/reindex").status_code == 409
+    uploads.recover_uploads()
+    monkeypatch.setattr("app.knowledge.routes.embed_document.delay", lambda *args: deliveries.append(args))
+    uploads.recover_uploads()
+    assert deliveries == [(str(document.id), identifier)] * 3
+
+
 def test_explicit_rebuild_preserves_legacy_until_atomic_success(isolated_retrieval_client, monkeypatch):
     client, db, account_id = isolated_retrieval_client
     with_provider(monkeypatch)
@@ -252,7 +298,10 @@ def test_explicit_rebuild_preserves_legacy_until_atomic_success(isolated_retriev
     replacement, _ = configure(db, monkeypatch, "embedding", "other-rebuild", unit="requests")
     select_default(db, "embedding", replacement.id)
 
+    calls = []
+
     def finish(url, **kwargs):
+        calls.append(url)
         assert url == "https://rebuild.invalid/v1/embeddings"
         assert db.get(type(document), document_id).status == DocumentStatus.READY
         assert db.get(type(chunk), chunk_id).embedding[0] == 1
@@ -261,6 +310,7 @@ def test_explicit_rebuild_preserves_legacy_until_atomic_success(isolated_retriev
     monkeypatch.setattr(httpx, "post", finish)
     pipeline._embed_document(db, document_id, retry_id)
     pipeline._embed_document(db, document_id, retry_id)
+    assert len(calls) == 1
     doc = db.get(type(document), document_id)
     indexed = db.get(type(chunk), chunk_id)
     assert doc.status == DocumentStatus.READY and doc.embedding_space["type"] == "managed"
