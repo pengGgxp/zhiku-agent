@@ -1,5 +1,6 @@
 "use client";
 
+import { LibrarySettings } from "../knowledge/library-settings";
 import { DocumentTable } from "../knowledge/document-table";
 import { extension, formatDate } from "../knowledge/document-metadata";
 import Link from "next/link";
@@ -39,7 +40,6 @@ import { spring } from "@animate-ui/react/utils/motion";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
-  Archive,
   BookOpen,
   Check,
   ChevronRight,
@@ -50,9 +50,7 @@ import {
   MessageSquare,
   Plus,
   RefreshCw,
-  RotateCcw,
   Search,
-  Settings2,
   Trash2,
   Upload,
   X,
@@ -692,87 +690,9 @@ export default function KnowledgeWorkspace({ libraryId: libraryIdProp, view: vie
               </nav>
             )}
             {screen === "knowledge" && view === "settings" ? (
-              <section className="configuration" aria-label="知识库配置">
-                <h2>基本信息</h2>
-                <dl className="configuration-fields">
-                  <div>
-                    <dt>名称</dt>
-                    <dd>{selected.name}</dd>
-                  </div>
-                  <div>
-                    <dt>描述</dt>
-                    <dd>{selected.description || "暂无描述"}</dd>
-                  </div>
-                  <div>
-                    <dt>标签</dt>
-                    <dd>
-                      {selected.tags.length ? (
-                        <span className="configuration-tags">
-                          {selected.tags.map((tag) => (
-                            <span key={tag}>{tag}</span>
-                          ))}
-                        </span>
-                      ) : (
-                        "暂无标签"
-                      )}
-                    </dd>
-                  </div>
-                </dl>
-                {canEdit && (
-                  <div className="configuration-actions">
-                    <button className="secondary" onClick={openEditLibrary}>
-                      <Settings2 size={15} />
-                      编辑知识库
-                    </button>
-                    {selected.status === "archived" ? (
-                      <button
-                        className="secondary"
-                        disabled={busy}
-                        onClick={() => void changeLibraryArchive("restore")}
-                      >
-                        <RotateCcw size={15} />
-                        恢复知识库
-                      </button>
-                    ) : (
-                      <button
-                        className="secondary danger-action"
-                        disabled={busy}
-                        onClick={() => setConfirmArchive(true)}
-                      >
-                        <Archive size={15} />
-                        归档知识库
-                      </button>
-                    )}
-                  </div>
-                )}
-                <h2>当前服务配置</h2>
-                <dl className="configuration-fields">
-                  <div>
-                    <dt>检索方式</dt>
-                    <dd>混合检索</dd>
-                  </div>
-                  <div>
-                    <dt>向量模型</dt>
-                    <dd>
-                      {healthLoading
-                        ? "加载中…"
-                        : !health
-                          ? "无法获取配置"
-                          : health.embedding.model || "未配置"}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>回答模型</dt>
-                    <dd>
-                      {healthLoading
-                        ? "加载中…"
-                        : !health
-                          ? "无法获取配置"
-                          : health.llm.model || "未配置"}
-                    </dd>
-                  </div>
-                </dl>
-              </section>
+              <LibrarySettings selected={selected} busy={busy} canEdit={canEdit} health={health}
+                healthLoading={healthLoading} openEditLibrary={openEditLibrary}
+                restore={() => void changeLibraryArchive("restore")} archive={() => setConfirmArchive(true)} />
             ) : screen === "knowledge" && view === "retrieval" ? (
               <RetrievalPanel
                 key={selectedId}
