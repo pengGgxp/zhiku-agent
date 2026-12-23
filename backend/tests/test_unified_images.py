@@ -172,9 +172,11 @@ def test_tool_does_not_hide_primary_spec_or_change_it_during_fallback(configured
 
 def test_agent_tool_exposes_only_authorized_image_models(configured):
     client, db, _uid, model = configured
+    from types import SimpleNamespace
     from test_agent_inline_tools import invocation
     from test_resources import access_for
     actor = access_for(client, db)
+    db.add(ImageModelSettings(id=1, version=1, generate_model_id=model.id))
     db.add(ImageModelOption(operation="generate", model_id=model.id, enabled=True,
         sort_order=1, description="Portraits", agent_selectable=True, user_selectable=False))
     db.commit()
@@ -183,6 +185,13 @@ def test_agent_tool_exposes_only_authorized_image_models(configured):
     db.scalar(select(ImageModelOption).where(ImageModelOption.model_id == model.id)).agent_selectable = False
     db.commit()
     assert "model_id" not in image_tools.tools(db, actor)[0]["function"]["parameters"]["properties"]
+    tool, _ = invocation(db, actor)
+    runtime = SimpleNamespace(factory=sessionmaker(bind=db.get_bind()), access=actor, request_id=tool.request_id)
+    for value in (model.name, str(model.id)):
+        response = image_tools.execute(runtime, "generate_image", {"prompt": "海报", "model_id": value},
+            agent_tool_execution_id=tool.id)
+        assert response["error_code"] == "image_arguments"
+    assert db.scalar(select(ImageTask)) is None
 
 
 def test_worker_never_sends_to_unpublished_saved_candidates(configured, monkeypatch):
