@@ -271,7 +271,7 @@ def reindex_document(document_id: UUID, request: Request, db: Session = Depends(
     )
     db.commit()
     db.refresh(job)
-    embed_document.delay(str(document.id), str(job.id))
+    jobs.dispatch_pending(embed_document, str(document.id), str(job.id))
     return job
 
 

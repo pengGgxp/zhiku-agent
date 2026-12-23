@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import tasks
-from app.knowledge.ingestion import pipeline
+from app.knowledge.ingestion import document_parsing, pipeline
 from app.knowledge import routes as knowledge_routes
 from app.knowledge.ingestion.docmind import DocMindError, normalize_layouts
 from app.models import (
@@ -51,8 +51,8 @@ def pdf_job(accounts, monkeypatch):
     db.commit()
     monkeypatch.setattr(pipeline, "SessionLocal", lambda: Session(db.get_bind(), expire_on_commit=False))
     monkeypatch.setattr(pipeline, "download_fileobj", lambda _: io.BytesIO(content.getvalue()))
-    settings = pipeline.get_settings().model_copy(update={"pdf_parser": "aliyun"})
-    monkeypatch.setattr(pipeline, "get_settings", lambda: settings)
+    settings = document_parsing.get_settings().model_copy(update={"pdf_parser": "aliyun"})
+    monkeypatch.setattr(document_parsing, "get_settings", lambda: settings)
     embedded = []
     monkeypatch.setattr(tasks.embed_document, "delay", lambda *args: embedded.append(args))
     monkeypatch.setattr("app.knowledge.routes.process_document.delay", lambda *_: None)
@@ -83,7 +83,7 @@ def fake_provider(monkeypatch, *, collect=None, submit=None, original=None):
                  "pos": [{"x": 10, "y": 20}, {"x": 120, "y": 40}]},
             ], 2)
 
-    monkeypatch.setattr(pipeline, "AliyunDocMind", Provider)
+    monkeypatch.setattr(document_parsing, "AliyunDocMind", Provider)
     return calls
 
 
@@ -204,8 +204,8 @@ def test_cos_pdf_is_submitted_by_url_and_resume_reuses_paid_task(pdf_job, monkey
         def collect(self, identifier, count, check):
             check()
             return normalize_layouts([{"pageNum": 0, "text": "URL parsed document", "type": "text"}], count)
-    monkeypatch.setattr(pipeline, "ocr_storage", lambda _: SimpleNamespace(read_url=lambda key: "https://cos.invalid/" + key))
-    monkeypatch.setattr(pipeline, "AliyunDocMind", Provider)
+    monkeypatch.setattr(document_parsing, "ocr_storage", lambda _: SimpleNamespace(read_url=lambda key: "https://cos.invalid/" + key))
+    monkeypatch.setattr(document_parsing, "AliyunDocMind", Provider)
     tasks.process_document.run(str(job_id))
     tasks.process_document.run(str(job_id))
     assert len(calls) == 1 and calls[0][1] == 2
@@ -254,8 +254,8 @@ def test_pdf_ingestion_preserves_original_version_and_single_processing(pdf_job,
     document.content_hash = hashlib.sha256(content).hexdigest()
     document.size_bytes = len(content)
     db.commit()
-    settings = pipeline.get_settings().model_copy(update={"pdf_parser": parser})
-    monkeypatch.setattr(pipeline, "get_settings", lambda: settings)
+    settings = document_parsing.get_settings().model_copy(update={"pdf_parser": parser})
+    monkeypatch.setattr(document_parsing, "get_settings", lambda: settings)
     document = db.get(Document, doc_id)
     document.size_bytes, document.content_hash = len(content), hashlib.sha256(content).hexdigest()
     db.commit()
@@ -300,8 +300,8 @@ def test_pdf_failure_reason_survives_retry_without_paid_work(pdf_job, monkeypatc
     document.content_hash = hashlib.sha256(content).hexdigest()
     document.size_bytes = len(content)
     db.commit()
-    settings = pipeline.get_settings().model_copy(update={"pdf_parser": parser})
-    monkeypatch.setattr(pipeline, "get_settings", lambda: settings)
+    settings = document_parsing.get_settings().model_copy(update={"pdf_parser": parser})
+    monkeypatch.setattr(document_parsing, "get_settings", lambda: settings)
     before = [(row.user_id, row.balance, row.lifetime_spent) for row in db.scalars(select(UserCreditAccount))]
     ledger_before = list(db.scalars(select(CreditLedgerEntry.id)))
     calls = fake_provider(monkeypatch)
@@ -445,7 +445,7 @@ def test_pdf_beyond_former_page_cap_preserves_final_page(pdf_job, monkeypatch):
             check()
             return normalize_layouts([{"pageNum": page_count - 1, "text": "Last page evidence"}], page_count)
 
-    monkeypatch.setattr(pipeline, "AliyunDocMind", Provider)
+    monkeypatch.setattr(document_parsing, "AliyunDocMind", Provider)
     tasks.process_document.run(str(job_id))
     assert calls == [500, 1]
     db.expire_all()
@@ -459,7 +459,7 @@ def test_ingestion_options_are_authenticated_and_never_include_keys(accounts, mo
     (owner, _, anonymous), _ = accounts
     assert anonymous.get("/ingestion/options").status_code == 401
     register(owner)
-    monkeypatch.setattr(knowledge_routes, "get_settings", lambda: pipeline.get_settings().model_copy(update={"pdf_parser": "aliyun"}))
+    monkeypatch.setattr(knowledge_routes, "get_settings", lambda: document_parsing.get_settings().model_copy(update={"pdf_parser": "aliyun"}))
     data = owner.get("/ingestion/options").json()
     assert data == {
         "pdf_parser": "aliyun", "max_pdf_pages": None, "max_upload_bytes": 200 * 1024 * 1024,
@@ -499,7 +499,7 @@ def test_batch_retry_keeps_completed_results_task_ids_and_original_pages(pdf_job
             return normalize_layouts([{"pageNum": 0, "text": f"Evidence {task_id}",
                                       "pos": [{"x": 10, "y": 20}, {"x": 30, "y": 40}]}], page_count)
 
-    monkeypatch.setattr(pipeline, "AliyunDocMind", Provider)
+    monkeypatch.setattr(document_parsing, "AliyunDocMind", Provider)
     with pytest.raises(DocMindError):
         tasks.process_document.run(str(job_id))
     db.expire_all()
@@ -555,7 +555,7 @@ def test_batch_interruption_does_not_submit_next_part_or_create_chunks(pdf_job, 
             check()
             raise AssertionError("Cancelled work continued")
 
-    monkeypatch.setattr(pipeline, "AliyunDocMind", Provider)
+    monkeypatch.setattr(document_parsing, "AliyunDocMind", Provider)
     tasks.process_document.run(str(job_id))
     db.expire_all()
     assert calls == ["submit", "collect"]

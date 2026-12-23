@@ -22,18 +22,19 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { Filemanager, Willow } from "@svar-ui/react-filemanager";
-import type { IApi, IEntity, IFileMenuOption, IParsedEntity, TContextMenuType } from "@svar-ui/react-filemanager";
+import type { IApi, IEntity } from "@svar-ui/react-filemanager";
 import { Locale } from "@svar-ui/react-core";
 import {
   Check, Download, Edit3, Eye, File as FileIcon, Folder, FolderOpen,
   Loader2, Pencil, Plus, RefreshCw, Trash2, Upload,
 } from "lucide-react";
-import { Dialog } from "../../../components/ui/dialog";
+import { DeleteDialog, TransferConflictDialog, type TransferRequest } from "./willow-operation-dialogs";
+import { WillowNameDialog, type CreateState } from "./willow-name-dialog";
 import { SearchInput } from "../../../components/ui/search-input";
 import { Tooltip } from "../../../components/ui/tooltip";
-import { ResourcePreview } from "../../../app/resource-preview";
-import { useAuth } from "../../../app/auth";
-import { workspaceFileId } from "../../../app/workspace-file-link";
+import { ResourcePreview } from "../resource-preview";
+import { useAuth } from "../../auth/session";
+import { workspaceFileId } from "../workspace-file-link";
 import { useResourceNavigation } from "../resource-navigation";
 import * as api from "./willow-api";
 import { normalizeDeepPath } from "./willow-location";
@@ -42,240 +43,15 @@ import {
   sourceLabel, type ResourceEntry,
 } from "./willow-entries";
 
+import { words } from "./willow-locale";
+import { createMenuOptions, pickerMenuOptions } from "./willow-context-menu";
+import { entryOf, readSelection, toId, toPath } from "./willow-selection";
+
 /** 每次向一层的取多少条；继续加载时按游标取下一页。 */
 const PAGE_SIZE = 100;
 
-/**
- * 界面文案统一用中文。
- *
- * SVAR 自带 `cn` 包是机翻（“添新”“伯爵”“成立”），这里按官方 `en` 包的键逐条覆盖；
- * 键必须与 `@svar-ui/filemanager-locales/locales/en.js` 和 grid / uploader 包一致，
- * 漏键会直接回落到英文原文，因此宁可写全，不按“当前用到”裁剪。
- */
-const words = {
-  filemanager: {
-    "My files": "我的资源",
-    "Add New": "新建",
-    Ok: "确定",
-    Cancel: "取消",
-    "Delete files": "删除文件",
-    Files: "文件",
-    Folder: "文件夹",
-    "Back to parent folder": "返回上一级",
-    Information: "信息",
-    Found: "找到",
-    "Are you sure you want to delete these items:": "确认删除以下项目：",
-    "Enter file name": "输入文件名",
-    "Enter folder name": "输入文件夹名",
-    Result: "结果",
-    Search: "搜索",
-    "Search results in": "搜索范围",
-    "Add new file": "新建文件",
-    "Add new folder": "新建文件夹",
-    "Upload file": "上传文件",
-    Size: "大小",
-    Name: "名称",
-    Type: "类型",
-    Date: "修改时间",
-    Rename: "重命名",
-    Cut: "剪切",
-    Delete: "删除",
-    Copy: "复制",
-    Paste: "粘贴",
-    Download: "下载",
-    Count: "数量",
-    folder: "文件夹",
-    folders: "文件夹",
-    file: "文件",
-    files: "文件",
-    "Multiple files": "多个文件",
-    multiple: "多个",
-    Preview: "预览",
-    of: "共",
-    used: "已用",
-    "Select file or folder to view details": "选择一个文件或文件夹查看详情",
-    "Looks like nothing is here": "这里还没有内容",
-    "Unknown file": "未知文件",
-    "A miniature file preview": "文件预览",
-    "New folder": "新建文件夹",
-    "New file": "新建文件",
-  },
-  grid: { selected: "已选中" },
-  uploader: {
-    "Drop files here or": "把文件拖到这里，或",
-    "select files": "选择文件",
-  },
-};
-
-/**
- * 右键菜单只保留真实接口支持、且其它入口没有承载的动作。
- *
- * - 「add」是 SVAR 给侧栏「新建」按钮用的菜单模式。本页把创建统一收敛到工具栏的
- *   「新建」下拉和空白区右键菜单，这里返回空数组（必须是数组，lib 会对它调用
- *   `.map`），不重复露出创建入口。
- * - 「body」（在文件列表空白处右键）除了粘贴，还提供新建文件夹与新建文件：这是用户
- *   在空白区最直接的下一个动作，点击后走本页的新建对话框（`handler`），不使用 SVAR
- *   自带的命名弹窗。空白区没有选中项，所以复制/剪切/重命名/下载/删除都不会出现。
- * - 其余动作（复制/剪切/粘贴/重命名/下载/删除）仍然可用，快捷键沿用正式资源页口径：
- *   Ctrl+C、Ctrl+X、Ctrl+V、F2、Delete；下载不占快捷键。
- * - SVAR 会在窄容器下自动往菜单里塞一个「预览」项（切换它自带的预览面板），
- *   而本页的显式预览入口只有详情区主操作，那一项由 willow-menu.css 隐藏。
- *
- * 图标只用 `wxi-*`：官方 `wx-icons.css` 是唯一引入的图标字体，默认菜单里的
- * `mdi mdi-*` 会因为没加载 Material Design Icons 而显示成空块。
- */
-export const menuOptions = (mode: TContextMenuType): IFileMenuOption[] => {
-  if (mode === "add") return [];
-  if (mode === "body") {
-    return [
-      { icon: "wxi-folder", text: "新建文件夹", id: "new-folder" },
-      { icon: "wxi-file", text: "新建文件", id: "new-file" },
-      { comp: "separator" },
-      { icon: "wxi-content-paste", text: "粘贴", hotkey: "Ctrl+V", id: "paste" },
-    ];
-  }
-  if (mode === "multiselect") {
-    return [
-      { icon: "wxi-content-copy", text: "复制", hotkey: "Ctrl+C", id: "copy" },
-      { icon: "wxi-content-cut", text: "剪切", hotkey: "Ctrl+X", id: "move" },
-      { comp: "separator" },
-      { icon: "wxi-download", text: "下载", id: "download" },
-      { comp: "separator" },
-      { icon: "wxi-close", text: "删除", hotkey: "Delete", id: "delete" },
-    ];
-  }
-  return [
-    ...(mode === "folder" ? [] : [{ icon: "wxi-download", text: "下载", id: "download" }]),
-    { icon: "wxi-edit", text: "重命名", hotkey: "F2", id: "rename" },
-    { icon: "wxi-content-copy", text: "复制", hotkey: "Ctrl+C", id: "copy" },
-    { icon: "wxi-content-cut", text: "剪切", hotkey: "Ctrl+X", id: "move" },
-    { icon: "wxi-content-paste", text: "粘贴", hotkey: "Ctrl+V", id: "paste" },
-    { comp: "separator" },
-    { icon: "wxi-close", text: "删除", hotkey: "Delete", id: "delete" },
-  ];
-};
-
-/** 菜单项 handler 收到的上下文：快捷键分发给实体，菜单点击给的是 id。 */
-type MenuActionContext = { context?: IParsedEntity | string | number | null };
-
-/**
- * 给菜单项补上实际执行函数。
- *
- * SVAR 的 `hotkeys()` 只对内置按键（Ctrl+C / Ctrl+X / Ctrl+V / Delete，以及它自己
- * 写死的 Ctrl+R / Ctrl+D）走内部 switch，其余自定义快捷键一律转交菜单项的
- * `handler`。F2 重命名要沿用正式资源页的习惯，就必须在这里显式实现；同一份
- * handler 也让右键菜单的「重命名」点击走本页的对话框，而不是 SVAR 的命名弹窗。
- *
- * Args:
- *   rename: 打开本页重命名对话框；传 null 表示上下文已失效，什么都不做。
- *   resolve: 按 id 取实体，用于菜单点击回调只给 id 的情况。
- *   create: 打开本页新建对话框；kind 明确是文件夹还是文件。
- *
- * Returns:
- *   可直接交给 `<Filemanager menuOptions={...}>` 的函数。
- */
-export function createMenuOptions(
-  rename: (entry: ResourceEntry | null) => void,
-  resolve: (id: string) => IParsedEntity | null,
-  create: (kind: "directory" | "file") => void,
-) {
-  return (mode: TContextMenuType): IFileMenuOption[] => {
-    const options = menuOptions(mode);
-    // 空白区的两个创建项继续走本页对话框：SVAR 内建的命名弹窗不落真实接口，
-    // 也没有失败保留输入，这里用 handler 直接接过去。
-    if (mode === "body") {
-      return options.map((option) => {
-        if (option.id !== "new-folder" && option.id !== "new-file") return option;
-        const kind = option.id === "new-folder" ? "directory" : "file";
-        return { ...option, handler: () => create(kind) };
-      });
-    }
-    if (mode !== "file" && mode !== "folder") return options;
-    return options.map((option) => {
-      if (option.id !== "rename") return option;
-      return {
-        ...option,
-        handler: ({ context }: MenuActionContext) => {
-          const entity = typeof context === "string" || typeof context === "number"
-            ? resolve(String(context))
-            : context ?? null;
-          rename(entity ? entryOf(entity, entity.type === "folder" ? "directory" : "file") : null);
-        },
-      };
-    });
-  };
-}
-
-/**
- * 选择器模式的右键菜单：只留下载。
- *
- * 聊天附件选文件只需要「找到并选中它」；新建、上传、重命名、删除、移动/复制
- * 都是资源页的整理动作，在选择器里出现只会让人误以为会改动资源库。下载不改变
- * 任何数据，保留它是为了在选择前能把文件取到本地看。
- *
- * Args:
- *   mode: SVAR 给出的菜单场景（add/body/file/folder/multiselect）。
- *
- * Returns:
- *   仅文件可用的下载项；其余场景返回空数组（lib 会对返回值调用 `.map`）。
- */
-export const pickerMenuOptions = (mode: TContextMenuType): IFileMenuOption[] => {
-  if (mode === "file") return [{ icon: "wxi-download", text: "下载", id: "download" }];
-  return [];
-};
-
-/** SVAR 用带前导斜杠的路径当 id，资源库接口用不带斜杠的相对路径。 */
-function toPath(id: string) {
-  return id === "/" ? "" : id.replace(/^\//, "");
-}
-
-function toId(path: string) {
-  return path ? `/${path}` : "/";
-}
-
-/** 从 SVAR 实体还原一个用于详情与操作的条目。 */
-function entryOf(entity: IParsedEntity | null | undefined, kind: "file" | "directory"): ResourceEntry | null {
-  if (!entity) return null;
-  const path = toPath(String(entity.id));
-  const name = entity.name || path.split("/").pop() || "我的资源";
-  return {
-    kind,
-    name,
-    path,
-    size_bytes: typeof entity.size === "number" ? entity.size : undefined,
-    updated_at: entity.date instanceof Date && !Number.isNaN(entity.date.getTime()) ? entity.date.toISOString() : undefined,
-    content_type: typeof entity.contentType === "string" ? entity.contentType : undefined,
-    source: typeof entity.source === "string" ? entity.source : undefined,
-    revision: typeof entity.revision === "string" ? entity.revision : null,
-  };
-}
-
-/** 列表中当前选中的项目；多选时返回多个，空选中返回空数组。 */
-function readSelection(directory: IApi) {
-  const state = directory.getState();
-  const panel = state.panels?.[state.activePanel ?? 0];
-  const ids = (panel?.selected ?? []).filter(Boolean);
-  return {
-    path: toPath(String(panel?.path ?? "/")),
-    entries: ids
-      .map((id) => directory.getFile(String(id)))
-      .filter((entity): entity is IParsedEntity => Boolean(entity))
-      .map((entity) => entryOf(entity, entity.type === "folder" ? "directory" : "file")!),
-  };
-}
-
-type TransferRequest = {
-  kind: "move" | "copy";
-  paths: string[];
-  destination: string;
-  detail: api.TransferConflictDetail;
-};
 
 type NewMenuState = { anchor: HTMLElement; path: string; left: number; top: number } | null;
-type CreateState =
-  | { mode: "create"; kind: "directory" | "file"; parent: string; value: string }
-  | { mode: "rename"; kind: "directory" | "file"; path: string; value: string }
-  | null;
 
 /**
  * 深链接辅助：把地址拆成本页需要的样子。
@@ -326,7 +102,6 @@ export function WillowExplorer({ select }: { select?: (item: api.ResourceFile) =
   const [error, setError] = useState<string | null>(null);
   const [pager, setPager] = useState<{ path: string; more: boolean; loaded: number }>({ path: "", more: false, loaded: 0 });
   const [transfer, setTransfer] = useState<TransferRequest | null>(null);
-  const [transferBusy, setTransferBusy] = useState(false);
   const [selection, setSelection] = useState<ResourceEntry[]>([]);
   const [currentPath, setCurrentPath] = useState("");
   const [filter, setFilter] = useState("");
@@ -341,7 +116,6 @@ export function WillowExplorer({ select }: { select?: (item: api.ResourceFile) =
   const [quota, setQuota] = useState<{ used_bytes: number; limit_bytes: number } | null>(null);
   const uploadInput = useRef<HTMLInputElement>(null);
   const newMenuRef = useRef<HTMLDivElement>(null);
-  const createInput = useRef<HTMLInputElement>(null);
   const { session } = useAuth();
   const scope = session?.user.id ?? "";
   // 回调放在 ref 里：选择器的 select 由调用方每次渲染重新创建，直接进 useCallback
@@ -787,16 +561,6 @@ export function WillowExplorer({ select }: { select?: (item: api.ResourceFile) =
     return () => window.removeEventListener("pointerdown", onVisible);
   }, []);
 
-  // 新建/重命名对话框打开后把焦点放进名称输入框。
-  useEffect(() => {
-    if (!create) return;
-    const frame = requestAnimationFrame(() => {
-      createInput.current?.focus();
-      createInput.current?.select();
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [create]);
-
   // 菜单：Escape 关闭并把焦点还给触发按钮，方向键在条目间移动。
   useEffect(() => {
     if (!newMenu) return;
@@ -1236,111 +1000,15 @@ export function WillowExplorer({ select }: { select?: (item: api.ResourceFile) =
       ) : null}
 
       {create ? (
-        <Dialog
-          title={create.mode === "create"
-            ? (create.kind === "directory" ? "新建文件夹" : "新建文本文档")
-            : `重命名${create.kind === "directory" ? "文件夹" : "文件"}`}
-          busy={createBusy}
-          onClose={() => { setCreate(null); setCreateError(""); }}
-        >
-          <form
-            className="workspace-dialog-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void submitCreate();
-            }}
-          >
-            <label>
-              {create.mode === "create" ? "名称" : "新名称"}
-              <input
-                ref={createInput}
-                value={create.value}
-                aria-label="名称"
-                spellCheck={false}
-                autoComplete="off"
-                disabled={createBusy}
-                onChange={(event) => setCreate({ ...create, value: event.target.value })}
-              />
-            </label>
-            {/*
-              保存位置是名称输入的辅助说明，不是下一个字段：与输入框贴得比字段之间更近，
-              路径值单独提为正文色，避免「保存到.x」连成一串读不出落点。
-            */}
-            <p className="willow-dialog-path">
-              {"保存到 "}
-              <span className="willow-dialog-path-value">
-                {create.mode === "create" ? joinPath(create.parent, "") || "我的资源" : parentPath(create.path) || "我的资源"}
-              </span>
-            </p>
-            {createError ? <p className="willow-dialog-error" role="alert">{createError}</p> : null}
-            <div className="modal-footer">
-              <button type="button" className="secondary" disabled={createBusy} onClick={() => { setCreate(null); setCreateError(""); }}>取消</button>
-              <button type="submit" className="primary" disabled={createBusy}>
-                {createBusy ? <><Loader2 size={16} className="spin" aria-hidden="true" />正在保存</> : create.mode === "create" ? "创建" : "保存"}
-              </button>
-            </div>
-          </form>
-        </Dialog>
+        <WillowNameDialog create={create} createBusy={createBusy} createError={createError}
+          setCreate={setCreate} submitCreate={submitCreate} close={() => { setCreate(null); setCreateError(""); }} />
       ) : null}
 
       {deleting ? (
-        <Dialog title="删除确认" busy={busy !== null} onClose={() => setDeleting(null)}>
-          <p>
-            将删除 {deleting.preview.files} 个文件和 {deleting.preview.directories} 个文件夹，云电脑也将无法再访问这些内容。
-          </p>
-          <div className="modal-footer">
-            <button type="button" className="secondary" onClick={() => setDeleting(null)}>取消</button>
-            <button type="button" className="danger" disabled={busy !== null} onClick={() => void confirmDelete()}>确认删除</button>
-          </div>
-        </Dialog>
+        <DeleteDialog preview={deleting.preview} busy={busy !== null} close={() => setDeleting(null)}
+          confirmDelete={confirmDelete} />
       ) : null}
-
-      <Dialog open={transfer !== null} title="目标位置有同名项目" busy={transferBusy} onClose={() => setTransfer(null)}>
-        {transfer ? (
-          <div className="willow-explorer-conflict">
-            <p>以下项目在目标位置已经存在，请选择处理方式。</p>
-            <ul>
-              {transfer.detail.conflicts.map((item) => (
-                <li key={`${item.kind}:${item.path}`}>
-                  <span>{item.path}</span>
-                  <em>{item.kind === "file" ? "文件" : item.kind === "directory" ? "文件夹" : "类型冲突"}</em>
-                </li>
-              ))}
-            </ul>
-            <div className="willow-explorer-conflict-actions">
-              <button
-                type="button"
-                disabled={transferBusy}
-                onClick={() => {
-                  const request = transfer;
-                  setTransferBusy(true);
-                  setTransfer(null);
-                  void runTransfer(request.kind, request.paths, request.destination, "keep_both").finally(() => setTransferBusy(false));
-                }}
-              >
-                保留两份
-              </button>
-              {transfer.detail.conflicts.every((item) => item.kind !== "type_mismatch") ? (
-                <button
-                  type="button"
-                  disabled={transferBusy}
-                  onClick={() => {
-                    const request = transfer;
-                    const expected: Record<string, string> = {};
-                    request.detail.conflicts.forEach((item) => { if (item.revision) expected[item.path] = item.revision; });
-                    setTransferBusy(true);
-                    setTransfer(null);
-                    void runTransfer(request.kind, request.paths, request.destination, "replace", expected).finally(() => setTransferBusy(false));
-                  }}
-                >
-                  {transfer.detail.conflicts.some((item) => item.kind === "directory") ? "合并并替换" : "替换"}
-                </button>
-              ) : null}
-              <button type="button" disabled={transferBusy} onClick={() => setTransfer(null)}>取消</button>
-            </div>
-          </div>
-        ) : null}
-      </Dialog>
+      <TransferConflictDialog transfer={transfer} close={() => setTransfer(null)} runTransfer={runTransfer} />
 
       {preview ? (
         <ResourcePreview

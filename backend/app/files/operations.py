@@ -92,8 +92,8 @@ def copy_object(store, source, target, *, etag=None, create=False):
         return store.put(target, body, metadata.get("Content-Type", "application/octet-stream"))
 
 
-def _cleanup(store, operation):
-    for step in operation.steps:
+def _cleanup(store, steps):
+    for step in steps:
         for key in (step.get("backup"), step.get("staged")):
             if key:
                 store.delete(key)
@@ -129,10 +129,18 @@ def restore(db, store, operation):
     db.commit()
     if not failed:
         try:
-            _cleanup(store, operation)
+            _cleanup(store, operation.steps)
         except Exception:
             pass  # The maintenance task also cleans terminal-operation materials.
     return not failed
+
+
+def _locked_operation(db, account_id, identifier):
+    """在工作区锁内从数据库重读操作，不能用会话里尚未确认的状态。"""
+    return db.scalar(select(WorkspaceFileOperation).where(
+        WorkspaceFileOperation.account_id == account_id,
+        WorkspaceFileOperation.id == identifier,
+    ).with_for_update().execution_options(populate_existing=True))
 
 
 def replay(db, access, request_id, fingerprint):
@@ -140,7 +148,7 @@ def replay(db, access, request_id, fingerprint):
         return None
     operation = db.scalar(select(WorkspaceFileOperation).where(
         WorkspaceFileOperation.account_id == access.user_id,
-        WorkspaceFileOperation.request_id == request_id))
+        WorkspaceFileOperation.request_id == request_id).with_for_update().execution_options(populate_existing=True))
     if operation is None:
         return None
     if operation.fingerprint != fingerprint:
@@ -182,7 +190,8 @@ def execute(db, access, changes, update_metadata, *, request_id=None, signature=
             # Do not let later compensation undo a new write to the same file.
             raise HTTPException(409, "目标文件有尚未完成的操作，请先核对该文件的操作结果")
     identifier = uuid4()
-    root = f"accounts/{access.user_id}/file-operations/{identifier}/"
+    account_id = access.user_id
+    root = f"accounts/{account_id}/file-operations/{identifier}/"
     operation = WorkspaceFileOperation(id=identifier, account_id=access.user_id, user_id=access.user_id,
         request_id=request_id or str(identifier), fingerprint=signature, state="pending", steps=[], result={})
     # Persist an empty intent before preparing materials, so crashes during
@@ -228,34 +237,50 @@ def execute(db, access, changes, update_metadata, *, request_id=None, signature=
                 copy_object(store, step["staged"], step["key"], etag=step.get("staged_etag"), create=step["before"] is None)
         result = update_metadata()
         operation.state, operation.result = "completed", result or {}
+        receipt, steps = operation.result, operation.steps
         db.commit()
-    except BaseException:
+    except BaseException as cause:
+        # 提交回执丢失不等于未提交。结束原事务后锁读日志，无法确认时保留全部恢复材料。
+        pending_error = HTTPException(503, "文件操作结果待核对，请稍后重试，勿重复覆盖")
+        try:
+            db.rollback()
+            operation = _locked_operation(db, account_id, identifier)
+        except Exception:
+            raise pending_error from None
+        if operation is None or operation.state not in ("pending", "completed"):
+            db.rollback()
+            raise pending_error from None
+        if operation.state == "pending":
+            if not restore(db, store, operation):
+                raise HTTPException(503, "操作未完成且文件恢复待处理，请稍后重试，勿重复覆盖") from None
+            raise
+        receipt, steps = operation.result, operation.steps
         db.rollback()
-        # Process death is recovered by maintenance; ordinary failures compensate
-        # before returning. Do not turn failed compensation into a success.
-        if not restore(db, store, operation):
-            raise HTTPException(503, "操作未完成且文件恢复待处理，请稍后重试，勿重复覆盖") from None
-        raise
+        if not isinstance(cause, Exception):
+            raise
+        # 完成记录和元数据已一起持久化，按原回执返回，不再撤销对象。
     try:
-        _cleanup(store, operation)
+        _cleanup(store, steps)
     except Exception:
         pass
-    return operation.result
+    return receipt
 
 
 def recover_pending(db):
-    identifiers = list(db.scalars(select(WorkspaceFileOperation.id).where(
-        WorkspaceFileOperation.state.in_(("pending", "recovery_required", "completed", "rolled_back")))))
-    for identifier in identifiers:
-        operation = db.get(WorkspaceFileOperation, identifier)
-        with workspace_lock(db, operation.account_id):
-            db.refresh(operation)
+    identifiers = db.execute(select(WorkspaceFileOperation.id, WorkspaceFileOperation.account_id).where(
+        WorkspaceFileOperation.state.in_(("pending", "recovery_required", "completed", "rolled_back")))).all()
+    for identifier, account_id in identifiers:
+        with workspace_lock(db, account_id):
+            operation = _locked_operation(db, account_id, identifier)
+            if operation is None:
+                # 同键重试可能在扫描后、取得工作区锁前删除已补偿的旧日志。
+                continue
             store = storage(db)
             if operation.state in ("pending", "recovery_required"):
                 restore(db, store, operation)
             else:
                 try:
-                    _cleanup(store, operation)
+                    _cleanup(store, operation.steps)
                     operation.steps = []
                     db.commit()
                 except Exception:

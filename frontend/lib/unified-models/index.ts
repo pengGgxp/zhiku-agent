@@ -1,4 +1,4 @@
-import { ApiError, request } from "../../app/api";
+import { ApiError, request } from "../http/api";
 import type {
   CatalogModel, ConnectionTestResult, ConnectionWrite, ImageModelDefaults, MappingTestInput, MappingTestResult,
   MappingWrite, ModelConnection, ModelList, ModelListQuery, ModelMapping, ModelPriceApply, ModelPriceDraft,
@@ -8,7 +8,7 @@ import type {
 
 export type * from "./types";
 export { MODEL_CAPABILITIES } from "./types";
-export { ApiError } from "../../app/api";
+export { ApiError } from "../http/api";
 
 const models = "/site/admin/unified-models";
 const connections = "/site/admin/model-connections";

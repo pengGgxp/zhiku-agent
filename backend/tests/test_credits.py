@@ -3,12 +3,91 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
+from app.billing import credits
 from app.billing.credits import (
     CreditError, authorization_hold, release, reserve, settle_model_usage,
 )
 from app.models import CreditLedgerEntry, UsageEvent, User, UserCreditAccount
 from test_auth import accounts, register
+
+
+@pytest.mark.parametrize("mode", ["chat", "hold", "ocr", "embedding", "release_before_settle", "settle_before_release"])
+def test_competing_credit_operations_recheck_after_lock(accounts, monkeypatch, mode):
+    (owner, _, _), db = accounts
+    user = UUID(register(owner)["user"]["id"])
+    request = uuid4()
+    (reserve if mode == "chat" else authorization_hold)(db, user, user, request, 5)
+    db.commit()
+
+    def apply(session):
+        if (mode in ("chat", "hold") or (mode == "release_before_settle" and session is not db)
+                or (mode == "settle_before_release" and session is db)):
+            return (release if mode == "chat" else credits.release_hold)(session, user, user, request, 5)
+        capability = "ocr_pages" if mode == "ocr" else "embedding_tokens"
+        context = {"prices": {capability: {"unit_size": 1, "credits_per_unit": 2, "version": 1}},
+                   "source_mode": "shared", "multiplier_percent": 100, "multiplier_version": 1}
+        return credits.settle_usage(session, user, user, request, capability, 2, pricing_context=context)
+
+    # 模拟另一事务在当前事务取得账号锁之前提交，固定两个会话的执行顺序。
+    lock = credits.ensure_account
+    first = []
+
+    def interleave(session, *args, **kwargs):
+        if session is db and not first:
+            with Session(db.get_bind(), autoflush=False) as other:
+                first.append(apply(other).id)
+                other.commit()
+        return lock(session, *args, **kwargs)
+
+    monkeypatch.setattr(credits, "ensure_account", interleave)
+    result = apply(db)
+    if mode in ("chat", "hold", "ocr", "embedding"):
+        assert result.id == first[0]
+    db.commit()
+    spent = 0 if mode in ("chat", "hold") else 4
+    with Session(db.get_bind()) as observer:
+        account = observer.get(UserCreditAccount, user)
+        assert (account.balance, account.lifetime_granted, account.lifetime_spent) == (1000 - spent, 1000, spent)
+        assert sum(observer.scalars(select(CreditLedgerEntry.amount))) == account.balance
+        assert list(observer.scalars(select(UsageEvent.credits))) == ([spent] if spent else [])
+
+
+def test_second_hold_rechecks_available_balance(accounts):
+    (owner, _, _), db = accounts
+    user = UUID(register(owner)["user"]["id"])
+    stale = db.get(UserCreditAccount, user)
+    assert stale.balance == 1000
+    with Session(db.get_bind()) as other:
+        authorization_hold(other, user, user, uuid4(), 800)
+        other.commit()
+    with pytest.raises(CreditError):
+        authorization_hold(db, user, user, uuid4(), 300)
+    db.rollback()
+    assert stale.balance == 200
+
+
+@pytest.mark.parametrize("mode", ["cloud", "image"])
+def test_replay_after_committed_charge(accounts, mode):
+    (owner, _, _), db = accounts
+    user = UUID(register(owner)["user"]["id"])
+    request, model = uuid4(), uuid4()
+    if mode == "image":
+        authorization_hold(db, user, user, request, 5)
+    db.commit()
+    for _ in range(2):
+        with Session(db.get_bind(), autoflush=False) as session:
+            if mode == "cloud":
+                credits.charge_cloud_interval(session, account_id=user, actor_id=user, computer_id=request,
+                    sequence=1, seconds=60, delta=Decimal(4), snapshot={"version": 1})
+            else:
+                assert credits.settle_legacy_images(session, account_id=user, actor_id=user, task_id=request,
+                    model_id=model, operation="generate", count=2, snapshot={"rate": "2", "model_version": 1}, held=5) == 4
+            session.commit()
+    assert db.get(UserCreditAccount, user, populate_existing=True).balance == 996
+    assert list(db.scalars(select(UsageEvent.credits))) == [4]
+    assert list(db.scalars(select(CreditLedgerEntry.amount).where(CreditLedgerEntry.kind == "usage_settlement"))) == [-4]
 
 def test_workspace_admin_cannot_mint_credits(accounts):
     (owner, _, _), db = accounts

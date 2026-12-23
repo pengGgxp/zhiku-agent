@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 
 _SCHEMA_NAMES = {
-    "app__cloud_computer__runtime__SettingsInput": "app__cloud_computer__SettingsInput",
+    "app__cloud_computer__settings__SettingsInput": "app__cloud_computer__SettingsInput",
     "app__files__settings__TestInput": "app__storage_settings__TestInput",
     "app__model_catalog__thinking_admin__TestInput": "app__thinking_admin__TestInput",
     "app__site__settings__SettingsInput": "app__site_settings__SettingsInput",

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import test from "node:test";
 
-// app/api.ts 在构建期要求 NEXT_PUBLIC_API_URL；测试只验证参数转换与源码契约，不发真实请求。
+// lib/http/api.ts 在构建期要求 NEXT_PUBLIC_API_URL；测试只验证参数转换与源码契约，不发真实请求。
 process.env.NEXT_PUBLIC_API_URL ||= "http://127.0.0.1:1";
 
 // 源文件按 Next 约定省略扩展名；这里只为原生 Node 测试补齐解析。
@@ -22,11 +22,14 @@ const {
   buildFeedbackQuery,
   normalizeFeedbackFilter,
   readFeedbackFilter,
-} = await import("../features/admin-people/feedback-filters.ts");
-const { defaultModelOptionsPath, getUser, saveUserModelPolicy } = await import("../features/admin-people/api.ts");
-const { preferenceDraft, preferenceUpdate, validMultiplier } = await import("../features/admin-people/user-model-preferences.ts");
+} = await import("../features/site/feedback-filters.ts");
+const { defaultModelOptionsPath, getUser, saveUserModelPolicy } = await import("../features/auth/users/api.ts");
+const { preferenceDraft, preferenceUpdate, validMultiplier } = await import("../features/auth/users/user-model-preferences.ts");
 
-const feature = (name) => readFileSync(new URL(`../features/admin-people/${name}`, import.meta.url), "utf8");
+const feature = (name) => {
+  const folder = /^(feedback|announcements|site-settings)/.test(name) ? 'site' : 'auth/users';
+  return readFileSync(new URL(`../features/${folder}/${name}`, import.meta.url), "utf8");
+};
 const page = (name) => readFileSync(new URL(`../app/admin/${name}`, import.meta.url), "utf8");
 
 test("反馈默认项与非法值不写入查询参数，避免后端 422", () => {
@@ -81,7 +84,7 @@ test("反馈页用规范化筛选构造请求与导航 URL", () => {
   assert.equal(feedback.includes("/site/admin/suggestions?${new URLSearchParams"), false);
 });
 
-test("用户、反馈、公告、站点设置页面只做装配，业务实现在 features/admin-people", () => {
+test("用户、反馈、公告、站点设置页面只做装配，业务实现归账号和站点", () => {
   const users = page("users/page.tsx");
   const userDetail = page("users/[id]/page.tsx");
   const feedback = page("feedback/page.tsx");
@@ -95,7 +98,7 @@ test("用户、反馈、公告、站点设置页面只做装配，业务实现�
   assert.ok(settings.includes("AdminSiteSettingsContent"));
 
   // 用户详情在更深一层，使用四层相对路径。
-  assert.ok(userDetail.includes("../../../../features/admin-people/user-detail"));
+  assert.ok(userDetail.includes("../../../../features/auth/users/user-detail"));
 
   // app 层不内联业务实现。
   for (const [name, source] of [["用户列表", users], ["用户详情", userDetail], ["反馈", feedback], ["公告", announcements], ["站点设置", settings]]) {

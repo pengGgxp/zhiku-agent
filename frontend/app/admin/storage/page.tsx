@@ -5,9 +5,9 @@
 import { useState } from "react";
 import { HardDrive, PlugZap } from "lucide-react";
 import * as Tabs from "../../../components/ui/tabs";
-import { AdminHeading } from "../admin-ui";
-import { StorageConnectionBoard } from "../../../features/admin-resources/storage-connection-board";
-import { StorageQuotaBoard } from "../../../features/admin-resources/storage-quota-board";
+import { AdminHeading } from "../../../features/admin/admin-ui";
+import { StorageConnectionBoard } from "../../../features/resources/storage/storage-connection-board";
+import { StorageQuotaBoard } from "../../../features/resources/storage/storage-quota-board";
 
 type BoardState = { dirty: boolean; busy: boolean };
 

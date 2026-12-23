@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import * as catalog from "../app/extensions/skill-catalog.ts";
+import * as catalog from "../features/extensions/skill-catalog.ts";
 import {
   filterSkills, skillDirectory, skillDisplayName, skillKey, skillManifestPath, skillNeedsRepair,
-} from "../app/extensions/skill-catalog.ts";
+} from "../features/extensions/skill-catalog.ts";
 
 const summary = {
   path: ".skills/资料归纳/SKILL.md",

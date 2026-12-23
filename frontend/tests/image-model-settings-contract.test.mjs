@@ -5,7 +5,7 @@ import { runInNewContext } from "node:vm";
 import { loadBindings, transform } from "next/dist/build/swc/index.js";
 
 const filename = "image-model-settings.tsx";
-const source = await readFile(new URL(`../app/${filename}`, import.meta.url), "utf8");
+const source = await readFile(new URL(`../features/models/${filename}`, import.meta.url), "utf8");
 await loadBindings();
 const { code } = await transform(source, {
   filename,
@@ -48,8 +48,8 @@ function harness() {
     },
     "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: Symbol() },
     "lucide-react": {},
-    "./auth": { useAuth: () => ({ session: { user: { id: "administrator" } } }) },
-    "./api": { ApiError, async request(path, options) {
+    "../auth/session": { useAuth: () => ({ session: { user: { id: "administrator" } } }) },
+    "../../lib/http/api": { ApiError, async request(path, options) {
       const body = options?.body === undefined ? undefined : JSON.parse(options.body);
       calls.push({ path, body, method: options?.method ?? "GET" });
       if (path === settingsPath && options?.method === "PUT") {
@@ -62,12 +62,12 @@ function harness() {
       if (reply instanceof Error) throw reply;
       return reply;
     } },
-    "./admin/admin-ui": { AdminLoad: Symbol(), json: (body, method = "POST") => ({ body: JSON.stringify(body), method }),
+    "../admin/admin-ui": { AdminLoad: Symbol(), json: (body, method = "POST") => ({ body: JSON.stringify(body), method }),
       useAdminResource: path => {
         assert.ok([settingsPath, "/site/admin/model-mappings"].includes(path), path);
         return { data: path === settingsPath ? settings : mappings, reload: async () => {}, loading: false, error: "" };
       } },
-    "./image-task-result": { ImageTaskActivity: Symbol() },
+    "../images/image-task-result": { ImageTaskActivity: Symbol() },
   };
   const exports = {};
   runInNewContext(code, { exports, require: id => { assert.ok(deps[id], id); return deps[id]; }, crypto,

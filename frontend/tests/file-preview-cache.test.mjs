@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cachedPreview, clearPreviewCache } from "../app/resource-preview-cache.ts";
+import { cachedPreview, clearPreviewCache } from "../features/resources/resource-preview-cache.ts";
 
 test("cache isolates account, workspace, identity, revision and byte ranges", async () => {
   await clearPreviewCache();

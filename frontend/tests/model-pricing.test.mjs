@@ -14,7 +14,7 @@ import {
   pricingPayload,
   usesOverride,
   validMultiplier,
-} from "../app/model-pricing.ts";
+} from "../features/billing/pricing/model-pricing.ts";
 
 const price = (capability, credits_per_unit, extra = {}) => ({
   capability, unit: "tokens", unit_size: 1000, credits_per_unit, enabled: true, version: 1, ...extra,

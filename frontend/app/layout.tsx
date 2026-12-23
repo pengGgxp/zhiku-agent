@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
 import "./styles.css";
-import { AuthBoundary, AuthBootstrapScreen } from "./auth";
+import { AuthBoundary, AuthBootstrapScreen } from "../features/auth/auth";
 import { TooltipProvider } from "../components/ui/tooltip";
 import { MotionProvider } from "../components/ui/motion-provider";
 import { Suspense, type ReactNode } from "react";
-import { SettingsNavigation } from "./settings/settings-navigation";
+import { SettingsNavigation } from "../features/settings/settings-navigation";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://fastyoupu.com"),

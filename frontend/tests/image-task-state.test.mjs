@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { latestImageTask } from "../app/image-task-state.ts";
+import { latestImageTask } from "../features/images/image-task-state.ts";
 const task = (status, seconds) => ({ status, terminal: !["running", "saving"].includes(status),
   updated_at: `2026-11-16T03:00:0${seconds}Z` });
 

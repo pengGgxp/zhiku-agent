@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { SettingsWorkspaceHost } from "../settings/settings-workspace-host";
+import { SettingsWorkspaceHost } from "../../features/settings/settings-workspace-host";
 
 export default function WorkspaceLayout({ children, settings }: {
   children: ReactNode;

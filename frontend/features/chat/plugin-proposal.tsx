@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { Download, Package } from "lucide-react";
-import { ApiError, downloadFile } from "../../app/api";
+import { ApiError, downloadFile } from "../../lib/http/api";
 import { fetchPluginPreview, installPlugin, pluginFailure, pluginPreviewPath } from "../extensions/plugins/plugin-api";
 import { PluginPreviewContents } from "../extensions/plugins/plugin-preview";
 import { pluginHref, pluginUuid, type PluginPreview } from "../extensions/plugins/plugin-state";

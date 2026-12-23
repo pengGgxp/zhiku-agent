@@ -9,7 +9,7 @@ globalThis.window = {
   clearTimeout,
   dispatchEvent: event => events.push(event.type),
 };
-const { ApiError, request } = await import("../app/api.ts");
+const { ApiError, request } = await import("../lib/http/api.ts");
 
 test("non-JSON error responses preserve status and hide response bodies", async () => {
   for (const response of [

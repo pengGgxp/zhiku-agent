@@ -2,13 +2,13 @@
 
 import { useEffect, useState } from "react";
 import { CheckCircle2, CircleAlert, Loader2, Save } from "lucide-react";
-import { request } from "../../../api";
-import { policyPayload, type Policy } from "../../../model-types";
-import { PolicyTable } from "../../../policy-table";
-import { AdminHeading, AdminLoad, json, useAdminResource } from "../../admin-ui";
-import { useAdminChanges } from "../../admin-changes";
-import { validCredits } from "../../../credit-format";
-import "../../../billing.css";
+import { request } from "../../../../lib/http/api";
+import { policyPayload, type Policy } from "../../../../features/models/model-types";
+import { PolicyTable } from "../../../../features/billing/policy-table";
+import { AdminHeading, AdminLoad, json, useAdminResource } from "../../../../features/admin/admin-ui";
+import { useAdminChanges } from "../../../../features/admin/admin-changes";
+import { validCredits } from "../../../../lib/credit-format";
+import "../../../../features/billing/billing.css";
 
 type Template = { version: number; configured: boolean; billing_enabled: boolean; shared_pricing_enabled: boolean; policies: Policy[] };
 

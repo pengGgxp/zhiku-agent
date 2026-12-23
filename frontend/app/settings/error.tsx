@@ -1,3 +1,3 @@
 "use client";
 
-export { default } from "./settings-error";
+export { default } from "../../features/settings/settings-error";

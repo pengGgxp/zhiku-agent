@@ -1,9 +1,9 @@
 "use client";
 
 import { useParams } from "next/navigation";
-import { PreviewSurface } from "../../cloud-preview";
-import { CloudComputerProvider } from "../../cloud-computer-context";
-import { useAuth } from "../../auth";
+import { PreviewSurface } from "../../../features/cloud-computer/cloud-preview";
+import { CloudComputerProvider } from "../../../features/cloud-computer/cloud-computer-context";
+import { useAuth } from "../../../features/auth/session";
 
 export default function PreviewPage() {
   const { id } = useParams<{ id: string }>();

@@ -62,8 +62,8 @@ export type CatalogModel = {
   canonical_model_id: string | null;
   name: string;
   technical_parameters: ModelTechnicalParameters & {
-    thinking?: import("../../app/model-types").ThinkingConfig | null;
-    image_config?: import("../../app/model-types").ImageConfig | null;
+    thinking?: import("../../features/models/model-types").ThinkingConfig | null;
+    image_config?: import("../../features/models/model-types").ImageConfig | null;
   };
   capabilities: ModelCapability[];
   prices: ModelPrices;
@@ -334,9 +334,9 @@ export type MappingWrite = {
   capabilities?: ModelCapability[] | null;
   embedding_revision?: string | null;
   embedding_dimension?: number | null;
-  chat_protocol?: import("../../app/model-types").ChatProtocol | null;
-  image_config?: import("../../app/model-types").ImageConfig;
-  thinking?: import("../../app/model-types").ThinkingConfig;
+  chat_protocol?: import("../../features/models/model-types").ChatProtocol | null;
+  image_config?: import("../../features/models/model-types").ImageConfig;
+  thinking?: import("../../features/models/model-types").ThinkingConfig;
   supports_images?: boolean;
   supports_chat?: boolean;
   context_capacity?: number | null;
@@ -384,7 +384,7 @@ export type SupplierSyncMapping = { upstream_model: string; mapping_id: string; 
 
 export type ChatInputModality = "text" | "image" | "pdf" | "audio";
 export type ChatInputProfile = { input_modalities: ChatInputModality[]; supports_attachments?: boolean | null; supports_tools?: boolean };
-export type ChatThinkingCapability = import("../../app/model-types").ThinkingCapability & {
+export type ChatThinkingCapability = import("../../features/models/model-types").ThinkingCapability & {
   source?: "manual" | "inherited" | "provider_default" | "unconfigured" | "restricted";
 };
 

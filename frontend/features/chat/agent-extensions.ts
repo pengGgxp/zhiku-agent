@@ -1,4 +1,4 @@
-import type { ExtensionSelection } from "../../app/extensions/extension-data";
+import type { ExtensionSelection } from "../extensions/extension-data";
 
 export type DraftExtensionSelection = { scope: string; selected: ExtensionSelection };
 

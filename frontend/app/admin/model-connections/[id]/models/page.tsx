@@ -1,7 +1,7 @@
 "use client";
 
 import { useParams } from "next/navigation";
-import { SupplierModels } from "../../../../../features/suppliers/supplier-models";
+import { SupplierModels } from "../../../../../features/models/providers/supplier-models";
 
 export default function ModelConnectionModelsPage() {
   const { id } = useParams<{ id: string }>();

@@ -2,7 +2,7 @@
  * Skill 市场的前端纯逻辑：本地搜索与筛选、按工作区同名清单判断已安装、
  * 安装失败分类。这里不直接发请求，也不依赖浏览器对象，便于单元测试。
  */
-import type { SkillManifest } from "../../../app/extensions/skill-catalog";
+import type { SkillManifest } from "../skill-catalog";
 
 export type MarketVersion = number;
 

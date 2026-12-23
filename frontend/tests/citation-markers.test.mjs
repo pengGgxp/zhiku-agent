@@ -3,7 +3,7 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
-import { citationMarkers } from "../app/citation-markers.ts";
+import { citationMarkers } from "../features/chat/citation-markers.ts";
 
 const id = "76c20d93-5f9a-41c5-998e-9962bd76cd53";
 const other = "second-chunk";

@@ -26,6 +26,26 @@ def _decrypt_api_key(value):
     return mcp_client.decrypt_headers(value).get("api_key", "")
 
 
+def connection_ready(connection):
+    """仅返回线路配置是否完整，不在计费域传递凭据。"""
+    try:
+        key = (connection.encrypted_api_key and validate_base_url(connection.base_url)
+               and _decrypt_api_key(connection.encrypted_api_key))
+        return isinstance(key, str) and bool(key.strip())
+    except (HTTPException, mcp_client.MCPError, AttributeError, TypeError, ValueError):
+        return False
+
+
+def image_transport_key(connection):
+    """读取已通过线路绑定校验的图片调用凭据。"""
+    return _decrypt_api_key(connection.encrypted_api_key)
+
+
+def frozen_image_key(task):
+    """读取旧版排队图片任务的冻结凭据。"""
+    return _decrypt_api_key(task.encrypted_credentials)
+
+
 def lock_model_admission(db):
     """在冻结线路和提交在途记录前，与管理员归档事务互斥。"""
     from app.models import ModelBillingSettings

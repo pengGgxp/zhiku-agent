@@ -85,6 +85,24 @@ def _current_file_version(db, row, *, fresh=False):
     return version
 
 
+def current_storage_key(db, row):
+    """返回已授权文件的当前有效对象键，不向调用方暴露可写版本行。"""
+    return _current_file_version(db, row).storage_key
+
+
+def bind_mounted_key(db, row, key):
+    """仅更新当前版本的挂载指针；保留迁移前的物理键。"""
+    version = _current_file_version(db, row)
+    if version.storage_key != key:
+        version.mounted_object_key = key
+
+
+def stage_generated_file(db, access, path, data, content_type, *, uploaded):
+    """在调用方事务中暂存新文件，返回资源视图，失败由调用方按上传清单清理。"""
+    row = _stage_bytes(access.user_id, access, db, path, data, content_type, None, uploaded=uploaded)
+    return read_file(row)
+
+
 def _stage_bytes(account_id, access, db, path, data, content_type, expected_version, uploaded=None):
     path = valid_path(path)
     if len(data) > MAX_BYTES:

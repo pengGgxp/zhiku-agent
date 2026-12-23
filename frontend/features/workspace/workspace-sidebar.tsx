@@ -1,0 +1,98 @@
+"use client";
+
+import Link from "next/link";
+import { useState } from "react";
+import { BookOpen, Files, MessageSquare, Puzzle } from "lucide-react";
+import { AccountButton } from "../auth/auth";
+import type { WorkspaceScreen } from "./workspace-types";
+import { UploadTaskEntry } from "../knowledge/uploads/document-uploads";
+import { SiteAnnouncementEntry } from "./site-announcement";
+import { SuggestionEntry } from "../site/suggestion";
+import { Dialog } from "../../components/ui/dialog";
+import { Tooltip } from "../../components/ui/tooltip";
+
+/**
+ * 主工作台上下文面板的显式声明。
+ *
+ * 面板是否出现由壳体按 screen 声明，不通过 DOM 内容探测：业务模块只负责向
+ * `.workspace-context-navigation` 这个 portal 宿主填充内容，面板的有无、
+ * 列宽和主区占位都由壳体的声明决定。
+ */
+export type WorkspaceContextPane = {
+  /** 面板的无障碍名称。 */
+  label: string;
+  /** 面板顶部的可见标题；省略时面板直接展示业务内容（如知识库局部导航）。 */
+  heading?: string;
+};
+
+const destinations = [
+  { mode: "chat", href: "/?chat=1", label: "知识问答", icon: MessageSquare },
+  { mode: "catalog", href: "/knowledge", label: "知识库", icon: BookOpen },
+  { mode: "files", href: "/resources", label: "我的资源", icon: Files },
+  { mode: "extensions", href: "/extensions", label: "扩展", icon: Puzzle },
+] as const;
+
+/**
+ * 工作台统一侧栏。
+ *
+ * 所有页面都渲染同一套图标导轨（品牌、产品导航、意见反馈与账户）；
+ * 仅当壳体声明了上下文面板时，才在导轨右侧追加面板列并挂载业务 portal 内容。
+ */
+export function WorkspaceSidebar({ screen, pane, navigationTargetRef, onNavigate }: {
+  screen: WorkspaceScreen;
+  pane?: WorkspaceContextPane;
+  navigationTargetRef?: (element: HTMLDivElement | null) => void;
+  onNavigate: () => void;
+}) {
+  const mode = screen === "knowledge" ? "catalog" : screen;
+  const [versionOpen, setVersionOpen] = useState(false);
+  return <>
+    <aside className={`workspace-sidebar${pane ? "" : " workspace-sidebar-rail-only"}`}
+      aria-label="工作空间导航">
+      <div className="workspace-navigation-rail">
+        <Tooltip content="有谱" side="right">
+          <Link className="workspace-rail-brand" href="/" aria-label="有谱，进入对话" onClick={onNavigate}>
+            <span className="brand-mark"><img src="/icon.svg" alt="" /></span>
+          </Link>
+        </Tooltip>
+        <nav className="workspace-rail-navigation" aria-label="产品导航">
+          {destinations.map(({ mode: itemMode, href, label, icon: Icon }) => (
+            <Tooltip key={itemMode} content={label} side="right">
+              <Link href={href} scroll={false} onClick={onNavigate}
+                className="navigation-item workspace-rail-item"
+                aria-label={label} aria-current={mode === itemMode ? "page" : undefined}>
+                <Icon size={18} />
+              </Link>
+            </Tooltip>
+          ))}
+        </nav>
+        <div className="workspace-rail-spacer" />
+        {/* 公告与上传任务固定收在图标导轨底部，与意见反馈、账户并列：
+            它们属于跨页面的次级入口，不占据上下文面板的业务内容区。 */}
+        <div className="workspace-rail-utilities">
+          <SiteAnnouncementEntry compact onOpen={onNavigate} />
+          <UploadTaskEntry compact onOpen={onNavigate} />
+          <SuggestionEntry compact onOpen={onNavigate} />
+          <AccountButton />
+        </div>
+      </div>
+      {pane && <section className="workspace-context-panel" aria-label={pane.label}>
+        {pane.heading && <header className="workspace-context-header">
+          <h2>{pane.heading}</h2>
+        </header>}
+        <div className="workspace-context-navigation" ref={navigationTargetRef} />
+        {process.env.NEXT_PUBLIC_TEST_VERSION && <div className="sidebar-footer workspace-context-footer">
+          <button type="button"
+            className="test-environment-version"
+            onClick={() => setVersionOpen(true)}>
+            测试环境 · {process.env.NEXT_PUBLIC_TEST_VERSION} · {process.env.NEXT_PUBLIC_GIT_COMMIT?.slice(0, 7)}
+          </button>
+        </div>}
+      </section>}
+    </aside>
+    {versionOpen && <Dialog title="测试环境" onClose={() => setVersionOpen(false)}>
+      <p>{process.env.NEXT_PUBLIC_TEST_VERSION}</p>
+      <p style={{ overflowWrap: "anywhere" }}>{process.env.NEXT_PUBLIC_GIT_COMMIT}</p>
+    </Dialog>}
+  </>;
+}

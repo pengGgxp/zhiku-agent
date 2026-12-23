@@ -3,8 +3,8 @@ import { Suspense, useCallback, useEffect, useRef, useState, type ReactNode } fr
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { useSearchParams } from "next/navigation";
-import { ApiError, request } from "../../../api";
-import { WorkspaceHeader, WorkspaceSkeleton } from "../../../workspace-header";
+import { ApiError, request } from "../../../../lib/http/api";
+import { WorkspaceHeader, WorkspaceSkeleton } from "../../../../features/workspace/workspace-header";
 import { SkillDetail, type SkillDetailData } from "../../../../features/extensions/extension-list/skill-detail";
 import { readWorkspaceSkillSearch, skillBackLabel } from "../../../../features/extensions/extension-list/list-state";
 import { extensionDetailError } from "../../../../features/extensions/extension-list/detail-errors";

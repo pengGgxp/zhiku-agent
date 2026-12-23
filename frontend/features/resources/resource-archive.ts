@@ -1,6 +1,6 @@
 "use client";
 
-import { API_URL, ApiError, sessionHeaders } from "../../app/api";
+import { API_URL, ApiError, sessionHeaders } from "../../lib/http/api";
 
 export const RESOURCE_ARCHIVE_ENDPOINT = "/resources/by-path/archive";
 const DEFAULT_ARCHIVE_NAME = "资源库.zip";
