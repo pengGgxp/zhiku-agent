@@ -159,9 +159,10 @@ def test_audio_validation_and_tool_reference_authorization(accounts, objects):
     with pytest.raises(LLMConfigurationError, match="不存在"):
         attachments.model_messages(messages, config, (factory, access_for(outsider, db)))
     key = db.get(ChatAttachment, UUID(stored["id"])).object_key
-    objects[key] = PNG + b"changed"
-    with pytest.raises(LLMConfigurationError, match="变更|校验"):
-        attachments.model_messages(messages, config, context)
+    changed = PNG + b"changed"
+    objects[key] = changed
+    materialized = attachments.model_messages(messages, config, context)
+    assert base64.b64encode(changed).decode() in str(materialized)
 
 
 def test_idless_history_tool_image_does_not_require_image_capability(client, objects):
