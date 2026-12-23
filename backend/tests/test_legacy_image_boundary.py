@@ -19,12 +19,13 @@ def test_legacy_image_settlement_once(monkeypatch, count):
                           settled=False, snapshot={'rate': '1.25', 'model_version': 3},
                           held_credits=4, payload={'operation': 'edit'})
     db = Mock()
+    db.scalar.return_value = None
     for name in ('ensure_account', 'release_hold', '_entry'):
         monkeypatch.setattr(credits, name, getattr(db, name))
     tasks.settle(db, row, count)
     tasks.settle(db, row, count)
     assert [call[0] for call in db.method_calls] == (
-        ['ensure_account', 'release_hold'] + (['_entry'] if count else []) + ['add'])
+        ['ensure_account', 'scalar', 'release_hold'] + (['_entry'] if count else []) + ['add', 'flush'])
     db.release_hold.assert_called_once_with(db, row.account_id, row.actor_user_id, row.id, 4)
     event = db.add.call_args.args[0]
     assert event.capability == 'image_edit' and event.units == count
