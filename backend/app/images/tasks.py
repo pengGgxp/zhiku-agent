@@ -139,7 +139,8 @@ def create(db, access, payload, key, *, agent_tool_execution_id=None):
     existing = db.scalar(lookup.execution_options(populate_existing=True))
     if existing:
         return replay(existing)
-    size, quality, options = request_candidates(db, access.user_id, payload)
+    size, quality, options = request_candidates(db, access.user_id, payload,
+        agent_only=agent_tool_execution_id is not None)
     primary, _ = options[0]
     from app.files.quotas import check_capacity
     check_capacity(db, access.user_id, 1)
@@ -155,6 +156,7 @@ def create(db, access, payload, key, *, agent_tool_execution_id=None):
     transports = [{**transport_snapshot(quote, config), "cost": resolve_mapping_cost(
         db, quote.mapping_id, capability, spec_key=key_for_price)} for quote, config in options]
     snapshot = {"standard_model_id": str(primary.model_id), "model_version": primary.model_version,
+                "requested_model_id": str(payload.model_id) if payload.model_id else None,
                 "timeout": sum(item["timeout"] for item in transports), "candidates": transports,
                 "billing_context": billing.context}
     row = ImageTask(id=identifier, account_id=access.user_id, actor_user_id=access.user_id,
