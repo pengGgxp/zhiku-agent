@@ -1,0 +1,100 @@
+import { FileText } from "lucide-react";
+import { DocumentRowMenu } from "./document-row-menu";
+import { DocumentTableSkeleton } from "./document-table-skeleton";
+import { extension, formatDate } from "./document-metadata";
+import { bytes as formatBytes } from "../resources/storage-types";
+import { documentIssue, documentRetryLabel, type SourceDocument } from "../workspace/workspace-types";
+
+const STATUS: Record<string, string> = {
+  ready: "已就绪",
+  queued: "排队中",
+  processing: "处理中",
+  failed: "处理失败",
+  deleted: "已删除",
+};
+
+export function DocumentTable({ loading, visibleDocuments, trash, busy, canEdit,
+  showDocument, updateDocument, updateJob, openReplacement }: {
+  loading: boolean;
+  visibleDocuments: SourceDocument[];
+  trash: boolean;
+  busy: boolean;
+  canEdit: boolean;
+  showDocument: (doc: SourceDocument, trigger?: string) => void;
+  updateDocument: (doc: SourceDocument, action: "restore" | "delete") => void;
+  updateJob: (doc: SourceDocument, action: "retry" | "cancel") => void;
+  openReplacement: (doc: SourceDocument) => void;
+}) {
+  return (
+    <table>
+      <thead>
+        <tr>
+          <th>文档名称</th>
+          <th>状态</th>
+          <th className="date-column">更新时间</th>
+          <th className="actions-column">
+            <span className="sr-only">操作</span>
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        {loading
+          ? <DocumentTableSkeleton rows={4} />
+          : visibleDocuments.map((doc) => {
+            const issue = documentIssue(doc);
+            return (
+              <tr key={doc.id} data-document-row={doc.id}>
+                <td>
+                  <button
+                    className="document-name"
+                    data-document-preview={doc.id}
+                    onClick={() => showDocument(doc)}
+                    title={doc.filename}
+                  >
+                    <span
+                      className={`file-symbol file-${extension(doc.filename).toLowerCase()}`}
+                    >
+                      <FileText size={20} strokeWidth={1.5} />
+                    </span>
+                    <span className="filename">
+                      <strong>{doc.filename}</strong>
+                      <small>
+                        {extension(doc.filename)} · {formatBytes(doc.size_bytes)}
+                      </small>
+                    </span>
+                  </button>
+                </td>
+                <td>
+                  <span
+                    className={`document-status ${doc.status}`}
+                    title={issue}
+                  >
+                    <span className="status-dot" />
+                    {documentRetryLabel(doc.status, doc.job?.state, doc.job?.retry_after, doc.job?.retry_progress)
+                      || STATUS[doc.status] || doc.status}
+                  </span>
+                  {issue && <small className="document-error">{issue}</small>}
+                </td>
+                <td className="date-column metadata">
+                  {formatDate(doc.updated_at ?? doc.created_at)}
+                </td>
+                <td>
+                  <DocumentRowMenu
+                    doc={doc}
+                    trash={trash}
+                    busy={busy}
+                    canEdit={canEdit}
+                    onPreview={() => showDocument(doc, `[id="document-actions-${doc.id}"]`)}
+                    onDelete={() => updateDocument(doc, trash ? "restore" : "delete")}
+                    onRetry={() => updateJob(doc, "retry")}
+                    onCancel={() => updateJob(doc, "cancel")}
+                    onReplace={() => openReplacement(doc)}
+                  />
+                </td>
+              </tr>
+            );
+          })}
+      </tbody>
+    </table>
+  );
+}

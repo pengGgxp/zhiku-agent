@@ -1,6 +1,7 @@
 "use client";
 
-import { DocumentRowMenu } from "../knowledge/document-row-menu";
+import { DocumentTable } from "../knowledge/document-table";
+import { extension, formatDate } from "../knowledge/document-metadata";
 import Link from "next/link";
 import { ChatWorkspace } from "../chat/chat-workspace";
 import { Modal } from "../../components/ui/modal";
@@ -13,9 +14,8 @@ import { WorkspaceNavigation, WorkspaceShell } from "./workspace-shell";
 import { KnowledgeNavigation } from "../knowledge/knowledge-navigation";
 import { WorkspaceHeader, WorkspaceSkeleton } from "./workspace-header";
 import { useDocumentUploads } from "../knowledge/uploads/document-uploads";
-import { documentIssue, documentRetryLabel, viewFromParams, workspaceScreen } from "./workspace-types";
+import { viewFromParams, workspaceScreen } from "./workspace-types";
 import { bytes as formatBytes } from "../resources/storage-types";
-import { DocumentTableSkeleton } from "../knowledge/document-table-skeleton";
 import { ParsedDocumentView } from "../knowledge/parsed-document-view";
 import { cacheDocuments, cacheLibraries, readCachedDocuments, readCachedLibraries } from "../knowledge/workspace-cache";
 import type {
@@ -58,13 +58,6 @@ import {
   X,
 } from "lucide-react";
 
-const STATUS: Record<string, string> = {
-  ready: "已就绪",
-  queued: "排队中",
-  processing: "处理中",
-  failed: "处理失败",
-  deleted: "已删除",
-};
 const LIBRARY_STATUS: Record<string, string> = {
   draft: "草稿",
   processing: "处理中",
@@ -72,32 +65,6 @@ const LIBRARY_STATUS: Record<string, string> = {
   error: "处理失败",
   archived: "已归档",
 };
-
-function extension(filename: string) {
-  return filename.split(".").pop()?.toUpperCase() ?? "FILE";
-}
-
-/**
- * 把时间格式化为元数据带里的短日期。
- *
- * 当年内的日期省略年份，避免「最近检索 2026-12-01」占用过宽；
- * 跨年时保留年份，防止读者误判时间。
- *
- * Args:
- *   value: ISO 时间字符串。
- *
- * Returns:
- *   形如「12-01」或「2025-12-01」的短日期。
- */
-function formatDate(value: string) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "—";
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return date.getFullYear() === new Date().getFullYear()
-    ? `${month}-${day}`
-    : `${date.getFullYear()}-${month}-${day}`;
-}
 
 /**
  * 知识库目录的标签筛选。
@@ -954,76 +921,9 @@ export default function KnowledgeWorkspace({ libraryId: libraryIdProp, view: vie
                   tabIndex={-1}
                   aria-busy={loading || documentsRevalidating}
                 >
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>文档名称</th>
-                        <th>状态</th>
-                        <th className="date-column">更新时间</th>
-                        <th className="actions-column">
-                          <span className="sr-only">操作</span>
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {loading
-                        ? <DocumentTableSkeleton rows={4} />
-                        : visibleDocuments.map((doc) => {
-                          const issue = documentIssue(doc);
-                          return (
-                            <tr key={doc.id} data-document-row={doc.id}>
-                              <td>
-                                <button
-                                  className="document-name"
-                                  data-document-preview={doc.id}
-                                  onClick={() => showDocument(doc)}
-                                  title={doc.filename}
-                                >
-                                  <span
-                                    className={`file-symbol file-${extension(doc.filename).toLowerCase()}`}
-                                  >
-                                    <FileText size={20} strokeWidth={1.5} />
-                                  </span>
-                                  <span className="filename">
-                                    <strong>{doc.filename}</strong>
-                                    <small>
-                                      {extension(doc.filename)} · {formatBytes(doc.size_bytes)}
-                                    </small>
-                                  </span>
-                                </button>
-                              </td>
-                              <td>
-                                <span
-                                  className={`document-status ${doc.status}`}
-                                  title={issue}
-                                >
-                                  <span className="status-dot" />
-                                  {documentRetryLabel(doc.status, doc.job?.state, doc.job?.retry_after, doc.job?.retry_progress)
-                                    || STATUS[doc.status] || doc.status}
-                                </span>
-                                {issue && <small className="document-error">{issue}</small>}
-                              </td>
-                              <td className="date-column metadata">
-                                {formatDate(doc.updated_at ?? doc.created_at)}
-                              </td>
-                              <td>
-                                <DocumentRowMenu
-                                  doc={doc}
-                                  trash={trash}
-                                  busy={busy}
-                                  canEdit={canEdit}
-                                  onPreview={() => showDocument(doc, `[id="document-actions-${doc.id}"]`)}
-                                  onDelete={() => updateDocument(doc, trash ? "restore" : "delete")}
-                                  onRetry={() => updateJob(doc, "retry")}
-                                  onCancel={() => updateJob(doc, "cancel")}
-                                  onReplace={() => openReplacement(doc)}
-                                />
-                              </td>
-                            </tr>
-                          );
-                        })}
-                    </tbody>
-                  </table>
+                  <DocumentTable loading={loading} visibleDocuments={visibleDocuments} trash={trash}
+                    busy={busy} canEdit={canEdit} showDocument={showDocument} updateDocument={updateDocument}
+                    updateJob={updateJob} openReplacement={openReplacement} />
                   {!loading && !documentError && !visibleDocuments.length && (
                     trash || documentSearch ? (
                       <div className="empty-state">
