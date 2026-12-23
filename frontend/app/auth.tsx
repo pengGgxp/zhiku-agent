@@ -29,7 +29,7 @@ import { Authentication } from "./authentication";
 import { AuthFrame } from "./auth-frame";
 import "./auth.css";
 import { useSettingsNavigation } from "./settings/settings-navigation";
-import { DocumentUploadProvider } from "./document-uploads";
+import { DocumentUploadProvider } from "../features/knowledge/uploads/document-uploads";
 import { clearPreviewCache } from "../features/resources/resource-preview-cache";
 
 import { AuthContext, useAuth, type AuthOptions, type Session } from "../features/auth/session";

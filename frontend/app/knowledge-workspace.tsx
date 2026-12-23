@@ -11,7 +11,7 @@ import { useUiStore } from "../features/workspace/ui-store";
 import { WorkspaceNavigation, WorkspaceShell } from "./workspace-shell";
 import { KnowledgeNavigation } from "./knowledge-navigation";
 import { WorkspaceHeader, WorkspaceSkeleton } from "../features/workspace/workspace-header";
-import { useDocumentUploads } from "./document-uploads";
+import { useDocumentUploads } from "../features/knowledge/uploads/document-uploads";
 import { documentIssue, documentRetryLabel, viewFromParams, workspaceScreen } from "../features/workspace/workspace-types";
 import { bytes as formatBytes } from "../features/resources/storage-types";
 import { DocumentTableSkeleton } from "../features/knowledge/document-table-skeleton";

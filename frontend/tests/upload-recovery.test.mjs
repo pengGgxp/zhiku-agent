@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { canPollUploadTask, canResumeTransfer, isRestorableUploadTask, isUploadTaskPending, restoreUploadState, requiresFreshUpload, uploadIssue } from "../app/upload-recovery.ts";
+import { canPollUploadTask, canResumeTransfer, isRestorableUploadTask, isUploadTaskPending, restoreUploadState, requiresFreshUpload, uploadIssue } from "../features/knowledge/uploads/upload-recovery.ts";
 import { documentIssue, documentRetryLabel } from "../features/workspace/workspace-types.ts";
 
 test("keeps recoverable verification failures actionable after reload", () => {

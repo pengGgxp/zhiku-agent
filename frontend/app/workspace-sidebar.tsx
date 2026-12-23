@@ -5,7 +5,7 @@ import { useState } from "react";
 import { BookOpen, Files, MessageSquare, Puzzle } from "lucide-react";
 import { AccountButton } from "./auth";
 import type { WorkspaceScreen } from "../features/workspace/workspace-types";
-import { UploadTaskEntry } from "./document-uploads";
+import { UploadTaskEntry } from "../features/knowledge/uploads/document-uploads";
 import { SiteAnnouncementEntry } from "../features/workspace/site-announcement";
 import { SuggestionEntry } from "./suggestion";
 import { Dialog } from "../components/ui/dialog";

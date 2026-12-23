@@ -3,12 +3,12 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { BookOpen, Check, CircleAlert, FileText, FolderOpen, Loader2, Pause, Play, RefreshCw, Upload, X } from "lucide-react";
 import Link from "next/link";
-import { Dialog } from "../components/ui/dialog";
-import { Tooltip } from "../components/ui/tooltip";
-import { ApiError, documentFailure, isTemporary, logDocumentFailure, request, retryAfterMs, type DocumentFailure } from "../lib/http/api";
+import { Dialog } from "../../../components/ui/dialog";
+import { Tooltip } from "../../../components/ui/tooltip";
+import { ApiError, documentFailure, isTemporary, logDocumentFailure, request, retryAfterMs, type DocumentFailure } from "../../../lib/http/api";
 import { canPollUploadTask, canResumeTransfer, isRestorableUploadTask, isUploadTaskPending, requiresFreshUpload, restoreUploadState, uploadIssue } from "./upload-recovery";
-import { useAuth } from "../features/auth/session";
-import { documentRetryLabel, type IngestionRetryProgress } from "../features/workspace/workspace-types";
+import { useAuth } from "../../auth/session";
+import { documentRetryLabel, type IngestionRetryProgress } from "../../workspace/workspace-types";
 import { BATCH_COUNT, BATCH_LIMIT, DOCUMENT_ACCEPT, DOCUMENT_LIMIT, droppedDocuments, prepareDocuments, type ImportFile, type ImportIssue } from "./document-import";
 import "./uploads.css";
 

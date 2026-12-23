@@ -27,7 +27,7 @@ test('会话消费者只能读取所在 Provider 的账号', () => {
 
 test('上传按账号重新挂载并隔离本地任务键', () => {
   assert.match(read('../app/auth.tsx'), /<DocumentUploadProvider key=\{session\.user\.id\}/);
-  const uploads = read('../app/document-uploads.tsx');
-  assert.match(uploads, /from "\.\.\/features\/auth\/session"/);
+  const uploads = read('../features/knowledge/uploads/document-uploads.tsx');
+  assert.match(uploads, /from "\.\.\/\.\.\/auth\/session"/);
   assert.ok(uploads.includes('`rag-uploads-v1:${session.user.id}`'));
 });

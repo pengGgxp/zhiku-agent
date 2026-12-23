@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BlobWriter, TextReader, ZipWriter } from "@zip.js/zip.js";
-import { prepareDocuments, droppedDocuments } from "../app/document-import.ts";
+import { prepareDocuments, droppedDocuments } from "../features/knowledge/uploads/document-import.ts";
 
 const prepare = files => prepareDocuments(files, new AbortController().signal);
 async function archive(entries, options = {}) {
