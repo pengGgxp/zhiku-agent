@@ -5,7 +5,7 @@ on:
 permissions: {}
 jobs:
   mirror:
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -18,7 +18,7 @@ jobs:
             target: web
             digest: sha256:6b89dd4ac059b32a41b5d6264188e087b29d1f37f1c4167dfc6889778484d316
     steps:
-      - run: brew install skopeo
+      - run: command -v skopeo || (sudo apt-get update && sudo apt-get install -y skopeo)
       - name: Login to SWR
         env:
           SWR_USER: ${{ secrets.SWR_USERNAME }}
