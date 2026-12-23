@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Download, FileAudio, FileImage, FileText, Files, Loader2, Paperclip, RotateCw, X } from "lucide-react";
+import { Download, FileAudio, FileImage, FileText, Files, Film, Loader2, Paperclip, RotateCw, X } from "lucide-react";
 import { downloadFile, request } from "../../lib/http/api";
 import { Tooltip } from "../../components/ui/tooltip";
 import { Motion, springPress } from "../../components/ui/motion";
@@ -10,7 +10,7 @@ import { WillowExplorer } from "../resources/willow/willow-explorer";
 import type { ResourceFile } from "../resources/willow/willow-api";
 import { ResourceNotice } from "../resources/resource-notice";
 import { FilePreview, InlineFileImage } from "../resources/resource-preview";
-import { audioExtensions, documentExtensions, imageExtensions } from "./attachment-formats";
+import { audioExtensions, documentExtensions, imageExtensions, videoExtensions } from "./attachment-formats";
 import { mediaKind, pdfModeLabel, supportsMedia, validateMediaBatch,
   type ChatAttachment, type MediaModel, type PdfInputMode } from "./agent-media";
 import { useAuth } from "../auth/session";
@@ -141,10 +141,10 @@ export function DraftAttachments({ items, disabled, onRemove, onRetry, modes }: 
   return <><ResourceNotice /><ul className="chat-attachments" aria-label="待发送附件" aria-live="polite">{items.map(item => {
     const kind = item.attachment?.kind ?? mediaKind(item.file.name, item.file.type);
     const mode = item.attachment && modes[item.attachment.id];
-    const label = mode ? pdfModeLabel(mode) : kind === "audio" ? "音频" : "";
+    const label = mode ? pdfModeLabel(mode) : kind === "audio" ? "音频" : kind === "video" ? "视频" : "";
     return <li key={item.key}>
     <span className="chat-attachment-thumb">{kind === "image" ? item.existing ? <FileImage size={22} /> : <LocalThumbnail file={item.file} />
-      : kind === "audio" ? <FileAudio size={22} /> : <FileText size={22} />}</span>
+      : kind === "audio" ? <FileAudio size={22} /> : kind === "video" ? <Film size={22} /> : <FileText size={22} />}</span>
     <span className="chat-attachment-copy"><strong title={item.file.name}>{item.file.name}</strong>
       <small className={item.error ? "form-error" : ""}>{item.status === "uploading" ? "正在上传" : item.error || [label, size(item.file.size)].filter(Boolean).join(" · ")}</small></span>
     {item.status === "uploading" && <Loader2 size={15} className="spin" aria-label="正在上传" />}
@@ -161,7 +161,7 @@ function SentAttachment({ item }: { item: ChatAttachment }) {
   const [open, setOpen] = useState(false);
   const file = { type: "attachment" as const, id: item.id, name: item.filename };
   const scope = session.user.id;
-  const label = item.input_mode ? pdfModeLabel(item.input_mode) : item.kind === "audio" ? "音频" : "";
+  const label = item.input_mode ? pdfModeLabel(item.input_mode) : item.kind === "audio" ? "音频" : item.kind === "video" ? "视频" : "";
   async function download() {
     setError("");
     try { await downloadFile(`/chat/attachments/${encodeURIComponent(item.id)}/content`, item.filename); }
@@ -171,7 +171,7 @@ function SentAttachment({ item }: { item: ChatAttachment }) {
     {item.kind === "image" && item.available !== false && <InlineFileImage file={file} scope={scope} onOpen={() => setOpen(true)} />}
     <button type="button" className="chat-attachment-open" disabled={item.available === false}
       onClick={() => item.kind === "audio" ? void download() : setOpen(true)} aria-label={item.kind === "audio" ? `下载音频 ${item.filename}` : `查看 ${item.filename}`}>
-      <span className="chat-attachment-thumb">{item.kind === "audio" ? <FileAudio size={22} /> : <FileText size={22} />}</span>
+      <span className="chat-attachment-thumb">{item.kind === "audio" ? <FileAudio size={22} /> : item.kind === "video" ? <Film size={22} /> : <FileText size={22} />}</span>
       <span className="chat-attachment-copy"><strong>{item.filename}</strong><small>{item.available === false ? "资源已删除" : error || [label, size(item.size_bytes)].filter(Boolean).join(" · ")}</small></span>
     </button>
     {item.kind !== "audio" && <Tooltip content={`下载 ${item.filename}`}><button type="button" className="icon-button" disabled={item.available === false} aria-label={`下载 ${item.filename}`} onClick={() => void download()}><Download size={17} /></button></Tooltip>}
@@ -190,7 +190,7 @@ export function AttachmentButton({ disabled, add, select, model, disabledReason 
   const input = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
   const [library, setLibrary] = useState(false);
-  const formats = [supportsMedia(model, "image") && imageExtensions, documentExtensions, supportsMedia(model, "audio") && audioExtensions]
+  const formats = [supportsMedia(model, "image") && imageExtensions, documentExtensions, videoExtensions, supportsMedia(model, "audio") && audioExtensions]
     .filter(Boolean).join(",");
   return <><input ref={input} type="file" className="chat-attachment-input" accept={formats} multiple
     tabIndex={-1} disabled={disabled} onChange={event => { add(Array.from(event.target.files ?? [])); event.target.value = ""; }} />

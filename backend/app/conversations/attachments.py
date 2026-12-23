@@ -78,7 +78,7 @@ def _create_upload(file, db, access, *, source, directory):
     suffix = Path(filename).suffix.lower()
     if (not filename or len(filename) > 255 or "/" in filename or "\\" in filename
             or any(ord(c) < 32 for c in filename) or suffix not in ATTACHMENT_SUFFIXES):
-        raise HTTPException(415, "请选择 PNG、JPEG、WebP、PDF、WAV、MP3、TXT、Markdown、CSV、Word 或 Excel 文件")
+        raise HTTPException(415, "请选择 PNG、JPEG、WebP、PDF、WAV、MP3、MP4、M4V、MOV、WebM、MKV、AVI、TXT、Markdown、CSV、Word 或 Excel 文件")
     from app.files.quotas import lock_workspace
     lock_workspace(db, access.user_id)
     # 按用户串行校验暂存配额。
@@ -293,6 +293,9 @@ def user_content(text, attachments, manifest=None, *, legacy_at=None):
         content_type = saved.get("content_type", row.content_type)
         mode = saved.get("input_mode")
         reference = f"资源 ID：{getattr(row, 'resource_file_id', None) or row.id}，执行路径：{getattr(row, 'resource_path', None) or row.filename}"
+        if row.kind == "video":
+            parts.append({"type": "text", "text": f"附件视频：{row.filename}；{reference}"})
+            continue
         if row.kind == "image" or content_type in IMAGE_TYPES.values():
             kind, label = "chat_image", "图片"
         elif row.kind == "audio" or content_type in AUDIO_TYPES.values():
@@ -406,11 +409,21 @@ def materialize_tool_image(part, resource_context):
     if resource_context:
         factory, access = resource_context
         with factory() as db:
+            checked = access.revalidate(db)
             try:
-                raw = checked_tool_image(db, access.revalidate(db), part, read=True, historical=part.get("historical", False))
+                raw = checked_tool_image(db, checked, part, read=True, historical=part.get("historical", False))
             except HTTPException as exc:
                 if part.get("historical") and exc.status_code in (404, 409):
                     return None
+                # 同一轮后续命令可能清理临时图。文件层也用 404 隐藏越权访问，
+                # 仅对本人已删除的资源省略配图，不能回退到内存中的旧字节。
+                if exc.status_code == 404 and part.get("resource_id"):
+                    deleted = db.scalar(select(WorkspaceFile.id).where(
+                        WorkspaceFile.id == UUID(part["resource_id"]),
+                        WorkspaceFile.owner_user_id == checked.user_id,
+                        WorkspaceFile.deleted_at.is_not(None)))
+                    if deleted is not None:
+                        return None
                 raise LLMConfigurationError(exc.detail) from None
             if not part.get("historical"):
                 # 本次 read_image 以资源当前版本为准；同步身份字段，避免
@@ -506,7 +519,8 @@ def model_messages(messages, config, resource_context=None):
             if part.get("type") == "model_image":
                 raw = materialize_tool_image(part, resource_context)
                 if raw is None:
-                    message["content"][index] = {"type": "text", "text": HISTORY_UNAVAILABLE}
+                    notice = HISTORY_UNAVAILABLE if part.get("historical") else "工具读取的图片已删除，本轮不再附图。"
+                    message["content"][index] = {"type": "text", "text": notice}
                     continue
                 content_type = part.get("content_type")
                 url = f"data:{content_type};base64,{base64.b64encode(raw).decode('ascii')}"
