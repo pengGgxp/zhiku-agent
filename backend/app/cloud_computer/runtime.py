@@ -2,25 +2,24 @@
 import hashlib
 import json
 import logging
-import math
 from datetime import timedelta
-from decimal import Decimal, ROUND_FLOOR
-from enum import Enum
+from decimal import Decimal
 from contextlib import contextmanager
 import threading
 from uuid import UUID, uuid4, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Query
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
-from sqlalchemy import func, select, text, update
+from sqlalchemy import select, text
 
 from app.identity.auth import Access, aware, get_access, now
-from app.billing.amounts import CreditRate, amount
-from app.billing.credits import CreditError, charge_cloud_interval, authorization_hold, ensure_account, release_hold
+from app.billing.amounts import amount
+from app.billing.credits import authorization_hold
 from app.infra.db import SessionLocal, get_db
 from app.models import CloudComputerCommand as Command, CloudComputerSession as Computer, CloudComputerSettings as Settings, Conversation
 from app.identity.site_auth import protect, reveal, site_admin
 from app.cloud_computer.adapter import adapter
+from .metering import (ReconcileResult, set_stop_reason, renewal_reserve, charge_at, reconcile)
+from .settings import (Configuration, SettingsInput, settings_read)
 
 router = APIRouter(tags=["cloud-computer"])
 admin_router = APIRouter(tags=["cloud-computer"])
@@ -39,64 +38,6 @@ STOP_REASONS = {
     "provider_ended": "运行环境已停止",
     "startup_failed": "云电脑未能启动",
 }
-
-
-class ReconcileResult(Enum):
-    CONTINUE = "continue"
-    INSUFFICIENT_BALANCE = "insufficient_balance"
-    RESERVATION_EXPIRED = "reservation_expired"
-    STOPPED = "stopped"
-
-
-def set_stop_reason(db, row, reason):
-    # A manual end and maintenance can race; preserve the first persisted cause.
-    db.execute(update(Computer).where(Computer.id == row.id, Computer.stop_reason.is_(None))
-        .values(stop_reason=reason).execution_options(synchronize_session=False))
-    db.refresh(row, ["stop_reason"])
-
-
-def renewal_reserve(row):
-    return amount(Decimal(str(row.snapshot["credits_per_minute"])) * row.snapshot["idle_seconds"] / 60)
-
-
-class Configuration(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    region: str = Field(default="", max_length=60, pattern=r"^([a-z0-9]+(-[a-z0-9]+)*)?$")
-    template: str = Field(default="", max_length=200, pattern=r"^[a-zA-Z0-9._/-]*$")
-    specification: str = Field(default="", max_length=120)
-    credits_per_minute: CreditRate | None = Decimal("1")
-    idle_seconds: int = Field(default=600, ge=60, le=1800)
-    max_seconds: int = Field(default=3600, ge=300, le=3600)
-    blocked_hosts: list[str] = Field(default_factory=list, max_length=100)
-    oss_role_arn: str = Field(default="", max_length=256,
-        pattern=r"^(acs:ram::[0-9]+:role/[A-Za-z0-9._/-]+)?$")
-
-    @model_validator(mode="after")
-    def valid(self):
-        import ipaddress
-        import re
-        if self.idle_seconds > self.max_seconds:
-            raise ValueError("闲置时间不能超过最长运行时间")
-        for host in self.blocked_hosts:
-            try:
-                ipaddress.ip_network(host, strict=False)
-            except ValueError:
-                if not re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?", host):
-                    raise ValueError("禁止访问地址只能填写域名、IP 或网段")
-        return self
-
-
-class SettingsInput(Configuration):
-    version: int = Field(ge=0)
-    enabled: bool
-    api_key: SecretStr | None = None
-    clear_api_key: bool = False
-
-
-def settings_read(row):
-    return {"version": row.version if row else 0, "enabled": bool(row and row.enabled),
-        "has_api_key": bool(row and row.encrypted_api_key),
-        **Configuration.model_validate(row.config if row else {}).model_dump(mode="json")}
 
 
 def serialize_admission(db):
@@ -186,53 +127,6 @@ def owned_computer(db, access, identifier, *, write=False):
     if row is None or row.user_id != access.user_id:
         raise HTTPException(404, "云电脑不存在或无权访问")
     return row
-
-
-def charge_at(row, end):
-    if not row.started_at:
-        return 0, Decimal(0)
-    end = min(aware(end), aware(row.started_at) + timedelta(seconds=row.snapshot["max_seconds"]))
-    if row.billing_stopped_at:
-        end = min(end, aware(row.billing_stopped_at))
-    seconds = max(0, math.floor((end - aware(row.started_at)).total_seconds()))
-    rate = Decimal(str(row.snapshot["credits_per_minute"]))
-    return seconds, amount(rate * seconds / 60)
-
-
-def reconcile(db, row, end, final=False) -> ReconcileResult:
-    """Round cumulative usage once; intervals book only the cumulative delta."""
-    result = ReconcileResult.STOPPED if final or row.billing_stopped_at else ReconcileResult.CONTINUE
-    seconds, total = charge_at(row, end)
-    limit = row.charged_credits + row.held_credits
-    if total > limit:
-        rate = Decimal(str(row.snapshot["credits_per_minute"]))
-        seconds = int((limit * 60 / rate).to_integral_value(rounding=ROUND_FLOOR)) if rate else seconds
-        if not row.billing_stopped_at:
-            result = ReconcileResult.RESERVATION_EXPIRED
-            set_stop_reason(db, row, "reservation_expired")
-        row.billing_stopped_at = aware(row.started_at) + timedelta(seconds=seconds)
-        total = amount(rate * seconds / 60)
-    delta = max(Decimal(0), total - row.charged_credits)
-    if row.held_credits:
-        release_hold(db, row.account_id, row.user_id, uuid5(row.id, f"hold:{row.billing_sequence}"), row.held_credits)
-    row.held_credits = Decimal(0)
-    if delta:
-        charge_cloud_interval(db, account_id=row.account_id, actor_id=row.user_id, computer_id=row.id,
-                              sequence=row.billing_sequence, seconds=seconds - row.billed_seconds,
-                              delta=delta, snapshot=row.snapshot)
-    row.charged_credits, row.billed_seconds = total, seconds
-    row.billing_sequence += 1
-    if not final and not row.billing_stopped_at:
-        reserve = renewal_reserve(row)
-        account = ensure_account(db, row.account_id)
-        if account.balance < reserve:
-            row.billing_stopped_at = end
-            set_stop_reason(db, row, "insufficient_balance")
-            return ReconcileResult.INSUFFICIENT_BALANCE
-        if reserve:
-            authorization_hold(db, row.account_id, row.user_id, uuid5(row.id, f"hold:{row.billing_sequence}"), reserve)
-        row.held_credits = reserve
-    return result
 
 
 def read(row, db=None):
