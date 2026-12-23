@@ -24,7 +24,8 @@ from .tool_errors import tool_outcome
 
 from .model_turn import prepare_model_turn
 from .retrieval_instructions import AGENT_SYSTEM_PROMPT, DISCOVER_TOOL, SEARCH_TOOL
-from .tool_feedback import FILE_TOOL_NAMES, tool_failure_summary
+from .tool_feedback import FILE_TOOL_NAMES
+from .tool_result_events import build_tool_result
 
 
 class AgentState(TypedDict, total=False):
@@ -429,56 +430,9 @@ def stream_retrieval_agent(
                             if extensions:
                                 extensions.verified_citations = list(citations.values())
                             write(("sources", {"citations": list(citations.values()), "traces": traces}))
-                    candidates = result.get("files", []) or (result.get("generated_files", [])
-                        if call.name == "run_command" else [result]
-                        if call.name in ("write_file", "apply_patch", "read_file", "get_workspace_file_link") else [])
-                    from app.files.links import file_reference
-                    output_files = [file_reference(file)
-                        for file in candidates if isinstance(file, dict) and file.get("id") and file.get("path")]
-                    saved_file_summary = (f"已生成 {len(output_files)} 个文件"
-                        if output_files and call.name in ("write_file", "apply_patch", "run_command") else None)
-                    saved_document = result if result.get("save_id") and result.get("document_id") else None
-                    image_task = result if result.get("task_id") and "files" in result else None
-                    tool_results.append({
-                        "call_id": call.id, "name": call.name,
-                        "label": label,
-                        "kind": kind,
-                        "status": "uncertain" if result.get("uncertain") else "cancelled" if result.get("status") == "cancelled"
-                        else "error" if result.get("error") or result.get("isError") else "completed",
-                        **({"error": result["error"]} if result.get("error") else {}),
-                        **({"skill_id": result["id"], "skill_name": result["name"], "skill_version": result["version"]}
-                           if call.name in ("load_skill", "read_skill_resource") and result.get("id") else {}),
-                        **({"extension": result["_extension"]} if result.get("_extension") else {}),
-                    })
-                    emit_tool_result({**activity, "status": tool_results[-1]["status"],
-                        "summary": tool_failure_summary(call.name, result) if tool_results[-1]["status"] in ("error", "uncertain", "cancelled")
-                        else f"已读取图片「{result['filename']}」" if call.name == "read_image" and result.get("filename")
-                        else result.get("summary", "操作已完成") if call.name in KNOWLEDGE_TOOL_LABELS
-                         else result["summary"] if (call.name == MCP_CONNECTION_TOOL and result.get("mcp_connection_proposal")
-                             or call.name == PLUGIN_PREVIEW_TOOL and result.get("plugin_install_preview_id"))
-                        else result.get("summary", "预览状态已更新") if result.get("preview") else result["summary"] if saved_document or image_task else saved_file_summary if saved_file_summary
-                        else result.get("summary", "计划已更新") if call.name == "update_plan"
-                        else "已读取保存的工具结果" if call.name == "read_tool_result"
-                        else f"已回查 {result['result_count']} 条消息" if call.name == "read_conversation_history"
-                        else f"已读取「{result['name']}」的补充资料" if call.name == "read_skill_resource" and result.get("name")
-                        else f"已读取「{result['name']}」的方法" if kind == "skill" and result.get("name")
-                        else "已读取内容" if kind == "skill" else "操作已完成",
-                        **({"files": output_files} if output_files else {}),
-                        **({"deliverables": output_files} if output_files and call.name in (
-                            "write_file", "apply_patch", "run_command") else {}),
-                        **({"saved_document": saved_document} if saved_document else {}),
-                        **({"image_task": image_task} if image_task else {}),
-                        **({"cloud_computer": result["cloud_computer"]} if result.get("cloud_computer") else {}),
-                        **({"computer_id": result["computer_id"]} if result.get("computer_id") else {}),
-                        **({"command_id": result["command_id"]} if result.get("command_id") else {}),
-                        **({"preview": result["preview"]} if result.get("preview") else {}),
-                        **({"knowledge_base": result["knowledge_base"]} if call.name in KNOWLEDGE_TOOL_LABELS and result.get("knowledge_base") else {}),
-                         **({"mcp_connection_proposal": True}
-                            if call.name == MCP_CONNECTION_TOOL and result.get("mcp_connection_proposal") else {}),
-                         **({"plugin_install_preview_id": result["plugin_install_preview_id"]}
-                            if call.name == PLUGIN_PREVIEW_TOOL and result.get("plugin_install_preview_id") else {}),
-                        **({"skill_id": result["id"], "skill_name": result["name"], "skill_version": result["version"]}
-                           if call.name in ("load_skill", "read_skill_resource") and result.get("id") else {})}, result)
+                    record, event = build_tool_result(call, result, label=label, kind=kind, activity=activity)
+                    tool_results.append(record)
+                    emit_tool_result(event, result)
                     check_active()
                     continue
                 requested = call.arguments.get("knowledge_base_ids")
