@@ -8,7 +8,7 @@ import { request } from "../lib/http/api";
 import { useAuth } from "../features/auth/session";
 import { RetrievalPanel } from "../features/knowledge/retrieval/retrieval-panel";
 import { useUiStore } from "../features/workspace/ui-store";
-import { WorkspaceNavigation, WorkspaceShell } from "./workspace-shell";
+import { WorkspaceNavigation, WorkspaceShell } from "../features/workspace/workspace-shell";
 import { KnowledgeNavigation } from "../features/knowledge/knowledge-navigation";
 import { WorkspaceHeader, WorkspaceSkeleton } from "../features/workspace/workspace-header";
 import { useDocumentUploads } from "../features/knowledge/uploads/document-uploads";

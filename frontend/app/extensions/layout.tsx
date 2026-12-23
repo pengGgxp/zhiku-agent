@@ -1,6 +1,6 @@
 "use client";
 import type { ReactNode } from "react";
-import { WorkspaceShell } from "../workspace-shell";
+import { WorkspaceShell } from "../../features/workspace/workspace-shell";
 import { useAuth } from "../../features/auth/session";
 import { AdminChangesBoundary } from "../../features/admin/admin-changes";
 import "../../features/admin/platform-content.css";

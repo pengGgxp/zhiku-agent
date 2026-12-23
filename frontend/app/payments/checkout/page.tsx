@@ -8,7 +8,7 @@ import { ApiError, request } from "../../../lib/http/api";
 import { useAuth } from "../../../features/auth/session";
 import { formatCredits } from "../../../lib/credit-format";
 import { WorkspaceHeader } from "../../../features/workspace/workspace-header";
-import { WorkspaceShell } from "../../workspace-shell";
+import { WorkspaceShell } from "../../../features/workspace/workspace-shell";
 import "../../../features/billing/billing.css";
 
 type Preview = { id: string; name: string; amount_fen: number; credits: number; quote: string;

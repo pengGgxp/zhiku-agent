@@ -3,13 +3,13 @@
 import Link from "next/link";
 import { useState } from "react";
 import { BookOpen, Files, MessageSquare, Puzzle } from "lucide-react";
-import { AccountButton } from "./auth";
-import type { WorkspaceScreen } from "../features/workspace/workspace-types";
-import { UploadTaskEntry } from "../features/knowledge/uploads/document-uploads";
-import { SiteAnnouncementEntry } from "../features/workspace/site-announcement";
-import { SuggestionEntry } from "./suggestion";
-import { Dialog } from "../components/ui/dialog";
-import { Tooltip } from "../components/ui/tooltip";
+import { AccountButton } from "../auth/auth";
+import type { WorkspaceScreen } from "./workspace-types";
+import { UploadTaskEntry } from "../knowledge/uploads/document-uploads";
+import { SiteAnnouncementEntry } from "./site-announcement";
+import { SuggestionEntry } from "../site/suggestion";
+import { Dialog } from "../../components/ui/dialog";
+import { Tooltip } from "../../components/ui/tooltip";
 
 /**
  * 主工作台上下文面板的显式声明。

@@ -2,13 +2,13 @@
 
 import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Dialog } from "../components/ui/dialog";
+import { Dialog } from "../../components/ui/dialog";
 import { WorkspaceSidebar, type WorkspaceContextPane } from "./workspace-sidebar";
-import { useUiStore } from "../features/workspace/ui-store";
-import type { WorkspaceScreen } from "../features/workspace/workspace-types";
+import { useUiStore } from "./ui-store";
+import type { WorkspaceScreen } from "./workspace-types";
 import { usePathname } from "next/navigation";
-import { SiteAnnouncementProvider } from "../features/workspace/site-announcement";
-import { SuggestionProvider } from "./suggestion";
+import { SiteAnnouncementProvider } from "./site-announcement";
+import { SuggestionProvider } from "../site/suggestion";
 
 // 面板由壳体按 screen 显式声明：只有声明上下文面板的页面才多出一列。
 // 知识库目录（catalog）用面板承载分类与标签筛选；我的资源、扩展与收银台没有局部上下文，只保留图标导轨，主区占满。

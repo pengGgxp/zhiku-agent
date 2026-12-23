@@ -37,7 +37,7 @@ import { ConversationHistory, InlineConversationTitle, type HistoryItem } from "
 import { useAuth } from "../features/auth/session";
 import { listPublicModels, type PublicModelList } from "../lib/unified-models";
 import { Modal } from "../components/ui/modal";
-import { WorkspaceInspector, WorkspaceNavigation, useWorkspaceInspector } from "./workspace-shell";
+import { WorkspaceInspector, WorkspaceNavigation, useWorkspaceInspector } from "../features/workspace/workspace-shell";
 import * as Tabs from "../components/ui/tabs";
 import { WorkspaceHeader, WorkspaceSkeleton } from "../features/workspace/workspace-header";
 import { useUiStore } from "../features/workspace/ui-store";

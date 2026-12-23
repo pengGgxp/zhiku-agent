@@ -15,9 +15,9 @@ import {
   AuthOptions,
   Session,
   useAuth,
-} from "../../features/auth/session";
-import { BillingPanel } from "../../features/billing/billing-panel";
-import { StoragePanel } from "../../features/resources/storage-panel";
+} from "../auth/session";
+import { BillingPanel } from "../billing/billing-panel";
+import { StoragePanel } from "../resources/storage-panel";
 import { sectionFromPath } from "./settings-routes";
 import { useSettingsForm } from "./standalone-settings";
 type AuditLog = {

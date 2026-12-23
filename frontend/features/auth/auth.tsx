@@ -19,20 +19,20 @@ import {
   ShieldCheck,
   UserRound,
 } from "lucide-react";
-import { request, setCsrfToken } from "../lib/http/api";
-import { Dialog } from "../components/ui/dialog";
-import { FullScreenLoader } from "../features/workspace/full-screen-loader";
+import { request, setCsrfToken } from "../../lib/http/api";
+import { Dialog } from "../../components/ui/dialog";
+import { FullScreenLoader } from "../workspace/full-screen-loader";
 import { Highlight, HighlightItem } from "@animate-ui/react/primitives/effects/highlight";
 import { spring } from "@animate-ui/react/utils/motion";
-import { moveSelectionFocus } from "../components/ui/selection-list";
+import { moveSelectionFocus } from "../../components/ui/selection-list";
 import { Authentication } from "./authentication";
 import { AuthFrame } from "./auth-frame";
 import "./auth.css";
-import { useSettingsNavigation } from "./settings/settings-navigation";
-import { DocumentUploadProvider } from "../features/knowledge/uploads/document-uploads";
-import { clearPreviewCache } from "../features/resources/resource-preview-cache";
+import { useSettingsNavigation } from "../settings/settings-navigation";
+import { DocumentUploadProvider } from "../knowledge/uploads/document-uploads";
+import { clearPreviewCache } from "../resources/resource-preview-cache";
 
-import { AuthContext, useAuth, type AuthOptions, type Session } from "../features/auth/session";
+import { AuthContext, useAuth, type AuthOptions, type Session } from "./session";
 
 const json = (body: unknown, method = "POST") => ({
   method,

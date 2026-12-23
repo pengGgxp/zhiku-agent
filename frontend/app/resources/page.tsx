@@ -9,7 +9,7 @@ import "../../features/resources/willow/willow.css";
 import "../../features/resources/willow/willow-menu.css";
 import { WillowExplorer } from "../../features/resources/willow/willow-explorer";
 import { WorkspaceHeader } from "../../features/workspace/workspace-header";
-import { WorkspaceShell } from "../workspace-shell";
+import { WorkspaceShell } from "../../features/workspace/workspace-shell";
 import { AdminChangesBoundary } from "../../features/admin/admin-changes";
 import "../../features/admin/platform-content.css";
 

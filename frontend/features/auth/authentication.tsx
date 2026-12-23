@@ -4,9 +4,9 @@ import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight, Loader2, Mail, MessageCircle, ShieldCheck } from "lucide-react";
-import * as Tabs from "../components/ui/tabs";
-import { request } from "../lib/http/api";
-import type { AuthOptions, Session } from "../features/auth/session";
+import * as Tabs from "../../components/ui/tabs";
+import { request } from "../../lib/http/api";
+import type { AuthOptions, Session } from "./session";
 import { AuthFrame } from "./auth-frame";
 
 type Flow = { purpose: "register" | "login" | "verify" | "wechat"; stage: string; email: string; retry_after: number; return_to: string };

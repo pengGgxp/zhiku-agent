@@ -1,1 +1,1 @@
-export { default } from "../../../settings/settings-loading";
+export { default } from "../../../../features/settings/settings-loading";
