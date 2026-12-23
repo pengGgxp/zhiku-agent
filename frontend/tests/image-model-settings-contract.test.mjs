@@ -30,11 +30,10 @@ function harness(optionsList = []) {
   const reloads = [];
   const storage = new Map();
   const queue = [];
-  const mapping = (id, model_id, op, available = true) => ({ id, model_id, model_name: op === "generate" ? "标准生成" : "标准编辑",
-    connection_name: "private-provider", available, effective_capabilities: [op === "generate" ? "image_generation" : "image_edit"],
-    image_config: { [op]: true } });
-  const mappings = [mapping("internal-1", generation, "generate"), mapping("internal-2", generation, "generate"),
-    mapping("internal-3", editing, "edit"), mapping("internal-disabled", "disabled", "generate", false)];
+  const candidate = (model_id, operation, model_name, unavailable_reason = null) =>
+    ({ model_id, operation, model_name, available: !unavailable_reason, unavailable_reason });
+  const candidates = [candidate(generation, "generate", "GPT Image 2.5 Flare"), candidate(generation, "generate", "GPT Image 2.5 Flare"),
+    candidate(editing, "edit", "标准编辑"), candidate("disabled", "generate", "待配置", "缺少默认规格报价")];
   class ApiError extends Error { constructor(status) { super(`HTTP ${status}`); this.status = status; } }
   const element = (type, props) => ({ type, props });
   const deps = {
@@ -50,6 +49,8 @@ function harness(optionsList = []) {
     },
     "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: Symbol() },
     "lucide-react": {},
+    "../../components/ui/tabs": { Root: "tabs", Trigger: "trigger", List: "list", Content: "panel" },
+    "./image-model-settings.css": {},
     "../auth/session": { useAuth: () => ({ session: { user: { id: "administrator" } } }) },
     "../../lib/http/api": { ApiError, async request(path, options) {
       const body = options?.body === undefined ? undefined : JSON.parse(options.body);
@@ -72,9 +73,9 @@ function harness(optionsList = []) {
     } },
     "../admin/admin-ui": { AdminLoad: Symbol(), json: (body, method = "POST") => ({ body: JSON.stringify(body), method }),
       useAdminResource: path => {
-        assert.ok([settingsPath, poolPath, "/site/admin/model-mappings"].includes(path), path);
-        return { data: path === settingsPath ? settings : path === poolPath ? { version: settings.version, options: optionsList.map(item =>
-          ({ ...item, model_name: "标准模型", capabilities: ["image_edit"], image_config: { max_count: 2 } })) } : mappings,
+        assert.ok([settingsPath, poolPath].includes(path), path);
+        return { data: path === settingsPath ? settings : { version: settings.version, candidates, options: optionsList.map(item =>
+          ({ ...item, model_name: "标准模型", capabilities: ["image_edit"], image_config: { max_count: 2 } })) },
           reload: async () => { reloads.push(path); }, loading: false, error: "" };
       } },
     "../images/image-task-result": { ImageTaskActivity: Symbol() },
@@ -101,7 +102,7 @@ function find(node, type) {
   return [...(node.type === type ? [node] : []), ...find(node.props.children, type)];
 }
 const choose = (node, value) => node.props.onChange({ target: { value } });
-const button = (tree, text) => find(tree, "button").find(node => node.props.children === text);
+const button = (tree, text) => find(tree, "button").find(node => [node.props.children].flat().includes(text));
 const tick = () => new Promise(resolve => setImmediate(resolve));
 async function save(h) { find(h.render(), "form")[0].props.onSubmit({ preventDefault() {} }); await tick(); }
 
@@ -110,7 +111,7 @@ test("生成、编辑按标准模型去重并分别保存或清空，不提交�
   let [generate, edit] = find(h.render(), "select");
   assert.deepEqual(find(generate, "option").map(node => node.props.value), ["", generation]);
   assert.deepEqual(find(edit, "option").map(node => node.props.value), ["", editing]);
-  assert.equal(find(generate, "option")[1].props.children, "标准生成");
+  assert.equal(find(generate, "option")[1].props.children, "GPT Image 2.5 Flare");
   choose(generate, generation);
   await save(h);
   [, edit] = find(h.render(), "select");
@@ -137,24 +138,45 @@ test("模型池整池 PUT 只改删对应操作与模型，过滤只读字段，
   const h = harness([first, second]);
   const rows = () => find(h.render(), "div").filter(node => node.props.className === "image-model-pool-row");
   const add = () => find(h.render(), "form")[1];
+  assert.equal(rows().length, 0);
+  button(h.render(), "添加模型").props.onClick();
+  const choices = find(add(), "option");
+  assert.deepEqual(choices.map(item => item.props.value), ["", generation, "disabled"]);
+  assert.equal(choices[1].props.disabled, false);
+  assert.equal(choices[2].props.disabled, true);
+  assert.match(choices[2].props.children, /缺少默认规格报价/);
+  choose(find(add(), "select")[0], "disabled");
+  add().props.onSubmit({ preventDefault() {} }); await tick();
+  assert.equal(h.calls.length, 0);
   choose(find(add(), "select")[0], generation);
   choose(find(add(), "input")[0], " 海报 ");
   assert.equal(find(h.render(), "fieldset")[0].props.disabled, true);
   add().props.onSubmit({ preventDefault() {} }); await tick();
   const put = (version, options) => ({ path: poolPath, method: "PUT", body: { version, options } });
   assert.deepEqual(h.calls[0], put(1, [first, second, added]));
+  assert.equal(rows().length, 1);
+  button(h.render(), "添加模型").props.onClick();
+  assert.deepEqual(find(add(), "option").map(item => item.props.value), ["", "disabled"]);
+  button(add(), "取消").props.onClick();
+  find(h.render(), "tabs")[0].props.onValueChange("edit");
+  assert.equal(rows().length, 2);
   find(rows()[0], "input")[1].props.onChange({ target: { checked: false } }); await tick();
   assert.deepEqual(h.calls[1], put(2, [{ ...first, agent_selectable: false }, second, added]));
-  find(rows()[0], "button")[0].props.onClick(); await tick();
+  button(rows()[0], "移除").props.onClick(); await tick();
   assert.deepEqual(h.calls[2], put(3, [second, added]));
   choose(find(h.render(), "select")[0], generation);
   assert.equal(find(rows()[0], "input")[0].props.disabled, true);
-  find(rows()[0], "button")[0].props.onClick();
+  button(rows()[0], "移除").props.onClick();
   await save(h);
   assert.deepEqual(h.calls[3], { path: settingsPath, method: "PUT", body: { version: 4, generate_model_id: generation } });
-  assert.equal(find(rows()[1], "button")[0].props.disabled, true);
-  assert.equal(find(rows()[1], "input")[0].props.disabled, true);
+  find(h.render(), "tabs")[0].props.onValueChange("generate");
+  assert.equal(button(rows()[0], "移除").props.disabled, true);
+  assert.equal(find(rows()[0], "input")[0].props.disabled, true);
   assert.deepEqual(h.reloads, Array(4).fill([settingsPath, poolPath]).flat());
+  button(rows()[0], "编辑").props.onClick();
+  choose(find(add(), "input")[0], "海报排版");
+  add().props.onSubmit({ preventDefault() {} }); await tick();
+  assert.deepEqual(h.calls[4], put(5, [second, { ...added, description: "海报排版" }]));
 });
 
 test("生成与编辑先读报价，明确确认后才提交默认路由；重试先查原请求", async () => {
