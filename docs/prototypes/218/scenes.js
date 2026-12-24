@@ -21,6 +21,7 @@ function field(label,value){
   box.value=value;wrap.append(box);return wrap
 }
 function scene(name,...rows){
+  closeReader(false)
   if(original.inert)dismiss()
   for(const el of [...pages,home,library,resources])el.hidden=true
   side.forEach(s=>{s.classList.remove('current');s.removeAttribute('aria-current')})

@@ -56,18 +56,20 @@ toggle.onclick=e=>{e.preventDefault();if(small.matches)return dismiss();slim=!sl
 shade.onclick=dismiss
 small.onchange=()=>draw()
 document.addEventListener('keydown',e=>{
-  if(modal.open)return
+  if(modal.open||(!reader.hidden&&small.matches))return
   if(e.key==='Escape'&&root.classList.contains('drawer'))dismiss()
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='b'){e.preventDefault();if(small.matches&&!original.inert)menu.click();else toggle.click()}
 })
 side.forEach((el,i)=>{
   el.title=el.ariaLabel=el.textContent.trim()
   for(const n of [...el.childNodes])if(n.nodeType===3)n.replaceWith(make('span',n.textContent))
-  if(i>0&&i<5)clickable(el,()=>{go(i);if(i===1){finish();thread.replaceChildren();input.focus()}})
+  if(i>0&&i<5)clickable(el,()=>{go(i);if(i===1)input.focus()})
 })
+side[1].title=side[1].ariaLabel=side[1].querySelector('span').textContent='对话'
 draw()
 const resources=make('div');resources.className='library';original.append(resources)
 function go(n){
+  closeReader(false)
   if(original.inert)dismiss()
   pages.forEach(p=>p.hidden=n!==4)
   home.hidden=n!==1;library.hidden=n!==2;resources.hidden=n!==3
@@ -85,10 +87,39 @@ const input=pick('.home textarea'),thread=make('div')
 thread.className='thread';thread.setAttribute('aria-live','polite');home.prepend(thread)
 const [attach,modelButton,libButton,tools,send]=all('.home footer button')
 const files=['品牌视觉规范.pdf','访谈整理.docx','发布会提纲.md']
+const excerpts=[
+  ['第 4 页','品牌色与版式','将主色留给最重要的操作。标题、正文与注释用字号和字重区分，避免用多种颜色同时强调。','在海报、网页和移动端使用同一套字阶，发布前逐一核对。'],
+  ['第 2 节','挑选方案','受访者通常会先标记两到三张候选图，再把它们并排比较。','比较时最常看的细节是主体轮廓、文字留白和光线。'],
+  ['第 3 节','新品亮相','开场先展示完整海报，再依次介绍产品细节和使用场景。','现场屏幕使用横版画面，右侧预留标题位置。']
+]
+const reader=make('section')
+reader.className='reader';reader.hidden=true;reader.ariaLabel='资料原文'
+root.append(reader)
+let returnTo
+function closeReader(restore=true){
+  if(reader.hidden)return
+  reader.hidden=true;draw()
+  if(restore)returnTo?.focus({preventScroll:true})
+}
+function readFile(name,from){
+  returnTo=from
+  const [place,title,quote,note]=excerpts[files.indexOf(name)]
+  const close=button('×',()=>closeReader());close.ariaLabel='关闭原文'
+  const head=make('div');head.append(make('strong',name),close)
+  const use=button('添加到对话',()=>{go(1);attach.textContent=name;input.focus()})
+  reader.replaceChildren(head,make('small','示例资料 · '+place),make('h2',title),make('blockquote',quote),make('p',note),use)
+  reader.hidden=false;original.inert=small.matches
+  close.focus({preventScroll:true})
+}
+small.addEventListener('change',()=>{if(!reader.hidden)original.inert=small.matches})
+document.addEventListener('keydown',e=>{
+  if(!reader.hidden&&!modal.open&&e.key==='Escape'&&!picker.matches(':popover-open'))closeReader()
+})
 resources.append(make('h1','我的资源'))
-files.forEach(name=>{
-  const item=button(name,()=>openBox(name,make('p','示例摘要：保持视觉一致，重点内容优先，次要操作按需展开。'),'添加到对话',()=>{go(1);attach.textContent=name}))
-  item.className='entry';item.style.width='100%';resources.append(item)
+files.forEach((name,i)=>{
+  const item=button('',()=>readFile(name,item))
+  item.append(make('strong',name),make('span',excerpts[i][1]),make('small','↗'))
+  item.className='file-row';resources.append(item)
 })
 // 快捷选项使用非模态浮层；浏览器负责外部点击与 Esc。
 const picker=make('div')
@@ -172,20 +203,44 @@ send.onclick=()=>{
   const answer=make('p'),question=input.value.trim()
   thread.append(make('p',question),answer);input.value=''
   send.textContent='停止';send.ariaLabel='停止'
-  const copy='示例回答：建议先确定品牌主色和字体，再把它们应用到同一组页面上检查阅读体验。'
   let i=0
   const libraryRow=all('.library .entry:not(.head)').find(row=>row.firstElementChild.textContent===libButton.textContent)
   const source=libraryRow?.dataset.file||files.find(name=>attach.textContent===name)||(libraryRow?files[0]:null)
+  const copy=source?'示例回答：'+excerpts[files.indexOf(source)][2]:'示例回答：建议先确定品牌主色和字体，再把它们应用到同一组页面上检查阅读体验。'
   responseTimer=setInterval(()=>{
     answer.textContent=copy.slice(0,++i)
     if(i>=copy.length){
       finish()
-      if(source)answer.append(button('来源 · '+source,()=>resources.children[1+files.indexOf(source)].click()))
+      if(source){
+        const cite=button('来源 · '+source,()=>readFile(source,cite))
+        answer.append(cite)
+      }
     }
   },65)
 }
 input.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!responseTimer)send.click()}}
-all('aside p').forEach(p=>clickable(p,()=>{go(1);finish();thread.replaceChildren(make('p',p.textContent),make('p','上次讨论：保留原有构图，比较不同配色。'))}))
+const recent=all('aside p')
+const sessions=new Map()
+let current=null
+function openChat(key){
+  if(key!==current||!key){
+    if(responseTimer)send.click()
+    if(!current&&(input.value||thread.children.length)){
+      current=make('p',(thread.firstChild?.textContent||input.value).slice(0,24))
+      const saved=current
+      clickable(saved,()=>openChat(saved));recent[0].before(saved)
+    }
+    if(current)sessions.set(current,{nodes:[...thread.children],draft:input.value,file:attach.innerHTML,lib:libButton.innerHTML})
+    const saved=sessions.get(key)
+    thread.replaceChildren(...(saved?.nodes||[]));current=key
+    if(key&&!saved)thread.append(make('p',key.textContent),make('p','上次讨论：保留原有构图，比较不同配色。'))
+    input.value=saved?.draft||'';attach.innerHTML=saved?.file||svg('plus');libButton.innerHTML=saved?.lib||'知识库'
+  }
+  go(1);input.focus()
+}
+recent.forEach(p=>clickable(p,()=>openChat(p)))
+const fresh=button('＋ 新建对话',()=>openChat(null));fresh.className='fresh'
+header.append(fresh)
 const search=pick('.search input'),empty=make('div','没有匹配的知识库')
 empty.className='empty';library.append(empty)
 function filter(){
@@ -232,6 +287,14 @@ go(Number(sessionStorage.getItem('218-page'))||1)
 // 任务卡保留位置；本地演示只复用预绘制的素材。
 const grid=pick('.grid'),cards=all('figure'),images=all('figure canvas')
 const bar=pick('main>section'),compare=bar.lastElementChild
+const clearStars=button('取消选择',()=>{
+  for(const card of selected()){
+    card.dataset.star='false'
+    card.querySelector('b').setAttribute('aria-pressed','false')
+  }
+  view=0;sync();tabs[0].focus()
+})
+compare.before(clearStars)
 const tabs=['全部','进行中','已选'].map((name,i)=>{
   const tab=button(name,()=>{view=i;sync()})
   bar.children[i+1].replaceWith(tab)
@@ -247,6 +310,8 @@ function sync(){
     tab.setAttribute('aria-pressed',i===view)
   })
   compare.disabled=sets[2].length<2
+  clearStars.hidden=!sets[2].length
+  side[4].dataset.running=active.length||''
   compare.lastChild.textContent='并排比较 · '+sets[2].length
   cards.forEach(card=>card.hidden=!sets[view].includes(card))
   gridEmpty.hidden=!!sets[view].length
@@ -311,7 +376,11 @@ selectFor(count,'任务数量',Array.from({length:8},(_,i)=>`${i+1} 个任务`),
 })
 submit.onclick=()=>{
   if(!description.value.trim())return description.focus()
-  for(let i=0;i<qty;i++){const card=make('figure');cards.push(card);grid.prepend(card);running(card)}
+  const batch=document.createDocumentFragment()
+  for(let i=0;i<qty;i++){const card=make('figure');card.dataset.prompt=description.value.trim();cards.push(card);batch.append(card);running(card)}
+  grid.prepend(batch)
+  pick('main>nav').firstChild.textContent=description.value.trim()
+  pick('main>nav time').textContent=`最近提交 · ${qty} 个任务`
   tabs[0].click();grid.scrollIntoView({block:'center'})
 }
 writing.querySelectorAll('span').forEach((el,i)=>clickable(el,()=>{
