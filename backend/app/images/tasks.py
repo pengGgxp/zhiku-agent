@@ -101,7 +101,7 @@ def recover(factory=None, *, agent_only=False):
         save_outputs(identifier, factory)
 
 
-def create(db, access, payload, key, *, agent_tool_execution_id=None):
+def create(db, access, payload, key, *, agent_tool_execution_id=None, confirmed_credits=None):
     access = access.revalidate(db)
     from ..agent.tool_jobs import validate_owner
     validate_owner(db, agent_tool_execution_id, access)
@@ -139,6 +139,9 @@ def create(db, access, payload, key, *, agent_tool_execution_id=None):
     existing = db.scalar(lookup.execution_options(populate_existing=True))
     if existing:
         return replay(existing)
+    if agent_tool_execution_id is None and payload.model_id is not None:
+        from .selection import require_user_model
+        require_user_model(db, payload)
     size, quality, options = request_candidates(db, access.user_id, payload,
         agent_only=agent_tool_execution_id is not None)
     primary, _ = options[0]
@@ -152,6 +155,8 @@ def create(db, access, payload, key, *, agent_tool_execution_id=None):
                                  model_id=primary.model_id, mapping_id=primary.mapping_id, spec_key=key_for_price)
     price = billing.context["prices"][capability]
     held = amount(exact_charge(payload.count, price) * multiplier(billing.context))
+    if confirmed_credits is not None and held != confirmed_credits:
+        raise HTTPException(409, "费用已变化，请重新确认")
     authorization_hold(db, access.user_id, access.user_id, identifier, held)
     transports = [{**transport_snapshot(quote, config), "cost": resolve_mapping_cost(
         db, quote.mapping_id, capability, spec_key=key_for_price)} for quote, config in options]

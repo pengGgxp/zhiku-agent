@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { BookOpen, Files, MessageSquare, Puzzle } from "lucide-react";
+import { BookOpen, Files, ImagePlus, MessageSquare, Puzzle } from "lucide-react";
 import { AccountButton } from "../auth/auth";
 import type { WorkspaceScreen } from "./workspace-types";
 import { UploadTaskEntry } from "../knowledge/uploads/document-uploads";
@@ -29,6 +29,7 @@ const destinations = [
   { mode: "chat", href: "/?chat=1", label: "知识问答", icon: MessageSquare },
   { mode: "catalog", href: "/knowledge", label: "知识库", icon: BookOpen },
   { mode: "files", href: "/resources", label: "我的资源", icon: Files },
+  { mode: "studio", href: "/image-studio", label: "图片工作台", icon: ImagePlus },
   { mode: "extensions", href: "/extensions", label: "扩展", icon: Puzzle },
 ] as const;
 

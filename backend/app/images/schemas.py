@@ -31,6 +31,26 @@ class CreateInput(ImageInput):
     idempotency_key: UUID
 
 
+class StudioQuote(BaseModel):
+    """报价只需要规格与参考资源，不传输未提交的画面描述。"""
+    model_config = ConfigDict(extra="forbid")
+    model_id: UUID
+    size: str = Field(min_length=1, max_length=40)
+    quality: str = Field(min_length=1, max_length=40)
+    count: int = Field(ge=1, le=4, strict=True)
+    references: list[Reference] = Field(default_factory=list, max_length=8)
+
+    @property
+    def operation(self):
+        return "edit" if self.references else "generate"
+
+
+class StudioSubmit(StudioQuote):
+    prompt: str = Field(min_length=1, max_length=12000)
+    idempotency_key: UUID
+    confirmed_credits: str = Field(pattern=r"^[0-9]{1,20}(\.[0-9]{1,16})?$")
+
+
 class SettingsInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     version: int = Field(ge=0)

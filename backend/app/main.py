@@ -50,6 +50,7 @@ from .identity.auth import BrowserRequestGuard, router as auth_router
 from .identity.email_auth import router as email_auth_router
 from .identity.wechat_auth import router as wechat_auth_router
 from .images.routes import router as image_tasks_router
+from .images.studio import router as image_studio_router
 from .knowledge.ingestion import failures as document_failures
 from .knowledge.ingestion.uploads import router as document_uploads_router
 from .knowledge.routes import router as knowledge_router
@@ -241,6 +242,7 @@ app.include_router(workspace_plugins_router)
 app.include_router(plugin_mcp_setup_router)
 app.include_router(suggestions_router)
 app.include_router(image_tasks_router)
+app.include_router(image_studio_router)
 app.include_router(cloud_computer_router)
 app.include_router(cloud_preview_router)
 app.include_router(admin_router)

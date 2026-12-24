@@ -192,13 +192,14 @@ FastAPI 通过 `conversations.routes` 接收请求。Worker 通过原有的
 | 模块 | 职责 |
 | --- | --- |
 | `app.images.routes` | 图片任务与站点图片模型管理 HTTP 路由 |
+| `app.images.studio` | 用户图片工作台的授权模型、报价与确认提交 |
 | `app.images.schemas` | 图片任务、模型设置与结果核对请求模型 |
 | `app.images.tasks` | 任务准入、幂等、状态恢复、供应商调用编排、积分结算与文件交付 |
 | `app.images.adapters` | OpenAI Images、Responses 与 Gemini 图片协议和图片校验 |
 | `app.images.presets` | 图片模型参数预设目录与规格校验 |
 | `app.images.tools` | Agent 生图/编辑工具声明、参数适配与结果回传 |
 
-`app.main` 注册 `images.routes`。原有 `app.tasks.process_image_task` 和
+`app.main` 注册 `images.routes` 和 `images.studio`。原有 `app.tasks.process_image_task` 和
 `app.tasks.recover_image_tasks` 保持任务名及参数不变，并在执行时调用
 `images.tasks`，因此已投递的 Celery 消息仍使用原入口。会话恢复与 Agent
 结果续接直接读取 `images.tasks`。`files/image_reading.py` 提供对话模型输入与云电脑预览共用的图像读取。

@@ -37,6 +37,7 @@ def configured(accounts, monkeypatch):
         cost_prices={"image_generation": image_rate("0.5")}, sales_multiplier=Decimal("1.5"))
     db.add(model)
     db.flush()
+    db.add(ImageModelOption(operation="generate", model_id=model.id, user_selectable=True, agent_selectable=False))
     for name, priority, cost in (("primary", 100, "2"), ("backup", 90, "4")):
         connection = ModelConnection(name=name, base_url=f"https://{name}.example/v1",
             encrypted_api_key=f"enc:{name}-secret", enabled=True, default_multiplier=Decimal(cost))
@@ -177,8 +178,9 @@ def test_agent_tool_exposes_only_authorized_image_models(configured):
     from test_resources import access_for
     actor = access_for(client, db)
     db.add(ImageModelSettings(id=1, version=1, generate_model_id=model.id))
-    db.add(ImageModelOption(operation="generate", model_id=model.id, enabled=True,
-        sort_order=1, description="Portraits", agent_selectable=True, user_selectable=False))
+    option = db.get(ImageModelOption, ("generate", model.id))
+    option.agent_selectable, option.user_selectable = True, False
+    option.description = "Portraits"
     db.commit()
     props = image_tools.tools(db, actor)[0]["function"]["parameters"]["properties"]
     assert props["model_id"]["enum"] == [str(model.id), model.name]
