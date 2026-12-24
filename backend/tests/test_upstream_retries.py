@@ -425,12 +425,17 @@ def test_sdk_retry_changed_image_still_fails_digest_validation(clock):
 
 
 @pytest.mark.parametrize("metering", [False, True])
-def test_durable_agent_retries_only_failed_model_round_and_reconnect_does_not_execute(client, monkeypatch, clock, metering):
+@pytest.mark.parametrize("exhausted", [False, True])
+def test_durable_agent_retries_only_failed_model_round_and_reconnect_does_not_execute(client, monkeypatch, metering, exhausted):
+    from app.model_runtime import sampling
+    from app.models import AgentToolExecution, CreditLedgerEntry, UsageEvent
+    from app.billing.workspace import legacy_call_usage
+    monkeypatch.setattr(sampling, "wait", lambda _, check: check())
     from uuid import UUID, uuid4
     from sqlalchemy import select
     from sqlalchemy.orm import sessionmaker
     from app.conversations import jobs as conversation_jobs, execution as conversations
-    from app.models import BillingSnapshot, ChatMessage, ModelCallUsage, ModelBillingSettings, ModelConnection, SiteModelProvider
+    from app.models import ChatMessage, ModelCallUsage, ModelBillingSettings, ModelConnection, SiteModelProvider
     http, db, _ = client
     conversation = create(http, [])
     if metering:
@@ -451,7 +456,7 @@ def test_durable_agent_retries_only_failed_model_round_and_reconnect_does_not_ex
             return {"status": "completed", "exit_code": 0, "stdout": "命令输出\nAuthorization: Bearer output-secret\n" + "x" * 5000}
     def respond(handler, payload):
         calls.append(payload)
-        if len(calls) in (2, 3):
+        if len(calls) in (2, 3) or (exhausted and len(calls) > 1):
             handler.send_response(429); handler.end_headers()
             return
         handler.send_response(200); handler.send_header("Content-Type", "text/event-stream"); handler.end_headers()
@@ -474,10 +479,16 @@ def test_durable_agent_retries_only_failed_model_round_and_reconnect_does_not_ex
         response = generation_response(http.post(f"/conversations/{conversation['id']}/messages", json={
             "request_id": request_id, "model_id": model_id(http), "query": "执行测试"}))
         assert response.status_code == 200 and "event: done" in response.text
-        assert len(calls) == 2 and tools_run == ["run_command"]
+        count = 7 if exhausted else 4
+        assert len(calls) == count
+        assert tools_run == ["run_command"]
+        assert all(payload == calls[1] for payload in calls[2:])
         message = db.scalar(select(ChatMessage).where(ChatMessage.request_id == UUID(request_id)))
         db.refresh(message)
-        assert message.status == "failed"
+        if exhausted:
+            assert message.status == "failed" and "继续" in message.error_detail
+        else:
+            assert message.status == "completed" and message.content == "完成"
         assert [item["name"] for item in message.tool_events] == ["run_command"]
         tool_id = message.tool_events[0]["execution_id"]
         detail_path = f"/conversations/{conversation['id']}/requests/{request_id}/tools/{tool_id}"
@@ -487,20 +498,43 @@ def test_durable_agent_retries_only_failed_model_round_and_reconnect_does_not_ex
         assert "命令输出" in detail.json()["text"]
         assert http.get(f"{detail_path}?offset=4000").json()["next_offset"] is None
         assert http.get(detail_path.replace(request_id, str(uuid4()))).status_code == 404
-        assert "event: model_resuming" not in response.text
-        snapshots = list(db.scalars(select(BillingSnapshot).where(BillingSnapshot.request_id == UUID(request_id))))
-        uses = [row.context["call_usage"] for row in snapshots if "call_usage" in row.context]
-        if metering:
-            records = list(db.scalars(select(ModelCallUsage).where(ModelCallUsage.request_id == UUID(request_id))
-                .order_by(ModelCallUsage.round)))
-            uses = [item.usage for item in records]
-        assert len(uses) == 2 and sum(item["prompt_tokens"] or 0 for item in uses) == 8
-        assert uses[-1]["thinking_diagnostic"]["upstream"]["attempts"] == 1
+        assert response.text.count("event: model_resuming") == count - 2
+        identifier = UUID(request_id)
+
+        def persisted():
+            db.expire_all()
+            execution = db.scalars(select(AgentToolExecution).where(AgentToolExecution.request_id == identifier)).one()
+            assert str(execution.id) == tool_id and execution.encrypted_result
+            ledger = db.execute(select(CreditLedgerEntry.id, CreditLedgerEntry.kind, CreditLedgerEntry.amount)
+                .where(CreditLedgerEntry.idempotency_key.contains(request_id)).order_by(CreditLedgerEntry.id)).all()
+            events = db.execute(select(UsageEvent.id, UsageEvent.capability, UsageEvent.units, UsageEvent.credits)
+                .where(UsageEvent.request_id == identifier).order_by(UsageEvent.id)).all()
+            if metering:
+                uses = list(db.scalars(select(ModelCallUsage.usage).where(ModelCallUsage.request_id == identifier)
+                    .order_by(ModelCallUsage.round)))
+            else:
+                uses = legacy_call_usage(db, conversation_owner, identifier)
+            return ledger, events, uses
+
+        from app.models import BillingSnapshot
+        conversation_owner = db.scalar(select(BillingSnapshot.account_id).where(BillingSnapshot.request_id == identifier))
+        ledger, events, uses = persisted()
+        assert len(uses) == count
+        assert [item["thinking_diagnostic"]["upstream"]["attempts"] for item in uses] == [1, *range(1, count)]
+        failed = uses[1:] if exhausted else uses[1:-1]
+        assert all(item["retry_failure"] and item["source"] == "unavailable" for item in failed)
+        expected = (8, 2) if exhausted else (18, 5)
+        assert tuple(sum(item[key] or 0 for item in uses) for key in ("prompt_tokens", "completion_tokens")) == expected
+        assert tuple(sum(row.units for row in events if row.capability == key)
+                     for key in ("llm_input_tokens", "llm_output_tokens")) == expected
+        assert sorted(row.kind for row in ledger) == ["usage_hold", "usage_hold_release", "usage_settlement"]
+        assert -sum(row.amount for row in ledger) == sum(row.credits for row in events)
         reconnect = http.get(f"/conversations/{conversation['id']}/requests/{request_id}/events")
         assert reconnect.status_code == 200 and "event: done" in reconnect.text
         assert "event: model_recovering" not in reconnect.text
         conversation_jobs.run(request_id, sessionmaker(bind=db.get_bind()))
-        assert len(calls) == 2 and tools_run == ["run_command"]
+        assert len(calls) == count and tools_run == ["run_command"]
+        assert persisted() == (ledger, events, uses)
 
 
 def test_restart_interrupts_waiting_activity_without_dispatch_or_charging_twice(client, monkeypatch):
