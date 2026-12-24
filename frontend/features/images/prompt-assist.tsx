@@ -10,6 +10,7 @@ type Pending = {
   body: { text: string; references: number; request_id: string; model_id: string;
     action: "generate" | "optimize"; rates: Model["prices"]["chat"] };
   modelName: string;
+  originalText?: string;
   accepted?: boolean;
 };
 
@@ -23,6 +24,8 @@ export function PromptAssist({ account, text, references, apply, preview, setPre
   const recovery: Mode | undefined = pending.生成 ? "生成" : pending.优化 ? "优化" : undefined;
   const mode = recovery ?? confirm ?? (text.trim() ? "优化" : "生成");
   const previous = pending[mode];
+  const visibleText = preview ?? text;
+  const invalid = visibleText.length > 12000 || (mode === "优化" && !visibleText.trim());
   useEffect(() => {
     setPending(JSON.parse(sessionStorage.getItem(storage) || "{}"));
   }, [storage]);
@@ -53,10 +56,12 @@ export function PromptAssist({ account, text, references, apply, preview, setPre
     return () => { active = false; };
   }, [account, revision]);
   async function run() {
-    if (busy || previous?.accepted) return;
+    if (busy || previous?.accepted || (!previous && invalid)) return;
     const entry = previous ?? (model && {
       modelName: model.name,
-      body: { text, references, request_id: crypto.randomUUID(), model_id: model.id,
+      // 撤销用的原稿只留在本地，重新生成时提交确认框里的文字。
+      originalText: preview === undefined ? undefined : text,
+      body: { text: visibleText, references, request_id: crypto.randomUUID(), model_id: model.id,
         action: mode === "优化" ? "optimize" : "generate", rates: model.prices.chat },
     } satisfies Pending);
     if (!entry) return;
@@ -70,7 +75,7 @@ export function PromptAssist({ account, text, references, apply, preview, setPre
       });
       remember(mode);
       // 刷新后重试仍可撤销回原稿，但不覆盖用户在等待期间另写的内容。
-      if (previous && !text) apply(previous.body.text);
+      if (previous && !text && preview === undefined) apply(previous.originalText ?? previous.body.text);
       setResultMode(mode); setPreview(result.text); setConfirm(undefined); showOriginal(false);
       focus();
     } catch (e) {
@@ -97,7 +102,10 @@ export function PromptAssist({ account, text, references, apply, preview, setPre
       {previous.body.text && <details><summary>查看原请求</summary>{previous.body.text}</details>}
       {!previous.accepted && <button type="button" onClick={run}>重试原请求</button>}
       <button type="button" onClick={() => {
-        if (!text) apply(previous.body.text);
+        if (!text && preview === undefined) {
+          apply(previous.originalText ?? previous.body.text);
+          if (previous.originalText !== undefined) setPreview(previous.body.text);
+        }
         remember(mode); fail(""); setConfirm(mode); focus();
       }}>新建{mode}请求</button>
     </> : confirm && model ? <>
@@ -105,7 +113,8 @@ export function PromptAssist({ account, text, references, apply, preview, setPre
         options={models.map(m => ({value:m.id, label:m.name}))}/>
       {references > 0 && <span>仅发送文字和参考图数量，不发送图片。</span>}
       <button type="button" onClick={() => {setConfirm(undefined); fail(""); focus();}}>取消</button>
-      <button type="button" className="prompt-accept" disabled={mode === "优化" && !text.trim()} onClick={run}>
+      {visibleText.length > 12000 && <span>请缩短至 12000 字以内</span>}
+      <button type="button" className="prompt-accept" disabled={invalid} onClick={run}>
         <Sparkles size={15}/>确认{mode}</button>
     </> : reviewing ? <>
       <span role="status"><Sparkles size={15}/> AI 已{resultMode}</span>

@@ -7,6 +7,7 @@ async page => {
   const check = (ok, message) => { if (!ok) throw new Error(message); };
   const requests = [];
   let recover = false;
+  let interruptNext = false;
   await page.route("**/*", route => {
     const { origin, pathname } = new URL(route.request().url());
     if (origin === base && pathname === "/image-studio")
@@ -25,6 +26,10 @@ async page => {
       return send({ providers: ["对话模型", "备用模型"].map(name => ({ id: name, name, prices: { chat: { input: 1 } } })) });
     if (pathname !== "/image-studio/prompt") return send({});
     requests.push(route.request().postData());
+    if (interruptNext) {
+      interruptNext = false;
+      return route.abort("failed");
+    }
     if (requests.length === 1) return route.abort("failed");
     if (requests.length === 2 && !recover) return send({ detail: { code: "prompt_already_accepted", message: "已受理" } }, 409);
     return send({ text: "逆光下的帆船" });
@@ -71,8 +76,30 @@ async page => {
     await button(draft ? "优化描述" : "帮我构思").click();
     await button(`确认${mode}`).click();
     await button("重新生成").click();
+    const preview = page.getByLabel("提示词预览");
+    await preview.fill("海边日落");
     await button("取消").click();
     check(requests.length === 4, "取消重新生成不应增加请求");
+    check(await preview.inputValue() === "海边日落", "取消丢失了手改预览");
+    await button("重新生成").click();
+    if (draft) {
+      await preview.fill("  ");
+      check(await button("确认优化").isDisabled(), "空白预览仍可付费优化");
+    }
+    await preview.fill("雪山清晨");
+    interruptNext = true;
+    await button(`确认${mode}`).click();
+    await button("重试原请求").waitFor();
+    check(JSON.parse(requests[4]).text === "雪山清晨", "重新生成未提交确认时的可见文字");
+    check(JSON.parse(requests[4]).request_id !== JSON.parse(requests[3]).request_id, "重新生成复用了旧请求号");
+    if (draft) await page.reload();
+    else await preview.fill("断线后另改的文字");
+    await button("重试原请求").click();
+    await button("撤销").click();
+    check(requests[4] === requests[5], "重试改变了重新生成的请求快照");
+    check(await page.getByLabel("画面描述").inputValue() === draft, "重新生成后撤销未回到最初原稿");
+    await button(draft ? "优化描述" : "帮我构思").click();
+    await button(`确认${mode}`).click();
     await button("采用").click();
     check(JSON.parse(requests[2]).request_id !== JSON.parse(requests[0]).request_id,
       "新请求未独立提交");
