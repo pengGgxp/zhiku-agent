@@ -14,11 +14,13 @@ jobs:
           - source: backend
             target: api
             digest: sha256:31dce60fefa67c82c30bcf932373d0636779f62aace7c37add5c7449b844c3fe
-          - source: web
-            target: web
-            digest: sha256:501b276ce87f986154d507226e75d5ee6eb1506845c0d033004e5e700ee6b999
     steps:
       - run: command -v skopeo || (sudo apt-get update && sudo apt-get install -y skopeo)
+      - name: Stage backend on runner
+        run: |
+          src="ghcr.io/pengggxp/rag-${{ matrix.source }}@${{ matrix.digest }}"
+          timeout 300 skopeo copy --retry-times 2 --preserve-digests "docker://$src" "dir:$RUNNER_TEMP/backend"
+          echo "${{ matrix.digest }}  $RUNNER_TEMP/backend/manifest.json" | sed 's/^sha256://' | sha256sum -c -
       - name: Login to SWR
         env:
           SWR_USER: ${{ secrets.SWR_USERNAME }}
@@ -32,9 +34,7 @@ jobs:
           REGISTRY_AUTH_FILE: ${{ runner.temp }}/auth.json
         run: |
           set -euo pipefail
-          src="ghcr.io/pengggxp/rag-${{ matrix.source }}@${{ matrix.digest }}"
           dst="swr.cn-south-1.myhuaweicloud.com/str1ct/zhiku-${{ matrix.target }}:v0.1.63"
-          skopeo --override-os linux --override-arch amd64 copy \
-            --retry-times 2 --preserve-digests "docker://$src" "docker://$dst"
+          timeout 900 skopeo copy --retry-times 2 --preserve-digests "dir:$RUNNER_TEMP/backend" "docker://$dst"
           actual=$(skopeo inspect --raw "docker://$dst" | shasum -a 256 | cut -d' ' -f1)
           test "sha256:$actual" = '${{ matrix.digest }}'
