@@ -65,7 +65,8 @@ side.forEach((el,i)=>{
   for(const n of [...el.childNodes])if(n.nodeType===3)n.replaceWith(make('span',n.textContent))
   if(i>0&&i<5)clickable(el,()=>{go(i);if(i===1)input.focus()})
 })
-side[1].title=side[1].ariaLabel=side[1].querySelector('span').textContent='对话'
+side[1].onclick=()=>openChat(null)
+side[2].before(make('small','工作空间'))
 draw()
 const resources=make('div');resources.className='library';original.append(resources)
 function go(n){
@@ -74,7 +75,8 @@ function go(n){
   pages.forEach(p=>p.hidden=n!==4)
   home.hidden=n!==1;library.hidden=n!==2;resources.hidden=n!==3
   side.forEach((s,i)=>{s.classList.toggle('current',i===n);s.setAttribute('aria-current',i===n?'page':'false')})
-  crumb.textContent=side[n].title;document.title='有谱 · '+crumb.textContent
+  crumb.textContent=n===1&&current?current.textContent:side[n].title
+  document.title='有谱 · '+crumb.textContent
   original.scrollTop=0;sessionStorage.setItem('218-page',n)
 }
 switchTo=go
@@ -85,8 +87,10 @@ pick('aside div:last-child a').ariaLabel='外观设置'
 clickable(side.at(-1).querySelector('i'),()=>pick('aside div:last-child a').click())
 const input=pick('.home textarea'),thread=make('div')
 thread.className='thread';thread.setAttribute('aria-live','polite');home.prepend(thread)
-const [attach,modelButton,libButton,tools,send]=all('.home footer button')
+const [attach,libButton,tools,modelButton,send]=all('.home footer button')
+const defaultLibrary=libButton.innerHTML
 const files=['品牌视觉规范.pdf','访谈整理.docx','发布会提纲.md']
+library.querySelectorAll('.entry:not(.head)')[2].dataset.file=files[2]
 const excerpts=[
   ['第 4 页','品牌色与版式','将主色留给最重要的操作。标题、正文与注释用字号和字重区分，避免用多种颜色同时强调。','在海报、网页和移动端使用同一套字阶，发布前逐一核对。'],
   ['第 2 节','挑选方案','受访者通常会先标记两到三张候选图，再把它们并排比较。','比较时最常看的细节是主体轮廓、文字留白和光线。'],
@@ -228,19 +232,42 @@ function openChat(key){
     if(!current&&(input.value||thread.children.length)){
       current=make('p',(thread.firstChild?.textContent||input.value).slice(0,24))
       const saved=current
-      clickable(saved,()=>openChat(saved));recent[0].before(saved)
+      saved.dataset.age='刚刚'
+      clickable(saved,()=>openChat(saved));pick('#filter').after(saved)
     }
     if(current)sessions.set(current,{nodes:[...thread.children],draft:input.value,file:attach.innerHTML,lib:libButton.innerHTML})
     const saved=sessions.get(key)
     thread.replaceChildren(...(saved?.nodes||[]));current=key
     if(key&&!saved)thread.append(make('p',key.textContent),make('p','上次讨论：保留原有构图，比较不同配色。'))
-    input.value=saved?.draft||'';attach.innerHTML=saved?.file||svg('plus');libButton.innerHTML=saved?.lib||'知识库'
+    input.value=saved?.draft||'';attach.innerHTML=saved?.file||svg('plus');libButton.innerHTML=saved?.lib||defaultLibrary
   }
+  for(const p of all('aside p'))p.classList.toggle('active',p===key)
+  recentSearch.hidden=true;recentSearch.value='';recentSearch.oninput()
   go(1);input.focus()
 }
 recent.forEach(p=>clickable(p,()=>openChat(p)))
-const fresh=button('＋ 新建对话',()=>openChat(null));fresh.className='fresh'
-header.append(fresh)
+const recentSearch=pick('#filter')
+recentSearch.oninput=()=>{
+  const rows=all('aside p')
+  for(const row of rows)row.hidden=!row.textContent.includes(recentSearch.value.trim())
+  pick('#no-chat').hidden=rows.some(row=>!row.hidden)
+}
+pick('#find').onclick=()=>{
+  recentSearch.hidden=!recentSearch.hidden
+  recentSearch.value='';recentSearch.oninput()
+  if(!recentSearch.hidden)recentSearch.focus()
+}
+recentSearch.onkeydown=e=>{
+  if(e.key==='Escape'){e.stopPropagation();pick('#find').click();pick('#find').focus()}
+  if(e.key==='Enter')pick('aside p:not([hidden])')?.click()
+}
+all('.suggest button').forEach((el,i)=>el.onclick=()=>{
+  if(i===2)return go(4)
+  if(i)libButton.textContent=names[2]
+  else attach.textContent=files[0]
+  input.value=i?'发布会开场有哪些安排？':'请从文档中提炼品牌设计要点。'
+  input.focus()
+})
 const search=pick('.search input'),empty=make('div','没有匹配的知识库')
 empty.className='empty';library.append(empty)
 function filter(){

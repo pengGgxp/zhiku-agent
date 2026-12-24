@@ -109,7 +109,8 @@ function hub(){
   const routes={'个人设置':settings,'扩展':marketplace,'模型管理':admin,'登录演示':login,'模拟收银台':checkout,'组件中心':()=>location.href='components.html'+location.hash,'切换外观':()=>theme.click()}
   options('体验更多场景',Object.keys(routes),key=>{if(original.inert)dismiss();routes[key]()})
 }
-clickable(badge,hub);badge.textContent='体验场景 ↗'
+clickable(badge,hub);badge.title=badge.ariaLabel='体验场景'
+badge.innerHTML='<svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" fill="none" stroke-width="1.3"><rect x="1.5" y="1.5" width="13" height="13" rx="3"/><path d="M10 2v12"/></svg>'
 pick('aside div:last-child a').onclick=e=>{e.preventDefault();hub()}
 pick('aside div:last-child a').ariaLabel='体验场景与设置'
 function editArt(card){
