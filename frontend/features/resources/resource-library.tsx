@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowUp, Check, ChevronRight, Clipboard, Copy, Download, Edit3, Folder, FolderOpen, FolderInput, LayoutGrid, Link2, List, MoreVertical, Pencil, Plus, RefreshCw, Scissors, Trash2, Upload, X } from "lucide-react";
 import { ApiError, downloadFile, request } from "../../lib/http/api";
 import { useAuth } from "../auth/session";
+import { useResourceUploads } from "./upload-progress";
 import { Modal } from "../../components/ui/modal";
 import { useAdminChanges } from "../admin/admin-changes";
 import { bytes, type StorageAllowances } from "./storage-types";
@@ -137,6 +138,7 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
   }
   useEffect(() => () => cancelLongPress(), []);
   const canWrite = true, scope = session?.user.id ?? "";
+  const uploads = useResourceUploads(scope, () => load(undefined, false, false));
   const linkedFile = useResourceFilePreview(scope);
   const openLinkedFile = linkedFile.open;
   useEffect(() => {
@@ -323,7 +325,13 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
     return () => { clearTimeout(timer); controller.abort(); };
   }, [session?.user.id, path, query, source, sort, select]);
   useEffect(() => { try { setView(localStorage.getItem(`resource-view:${session?.user.id}`) === "list" ? "list" : "grid"); } catch {} }, [session?.user.id]);
-  useEffect(() => { if (select || !session) return; const controller = new AbortController(); void request<StorageAllowances>("/storage/allowances", { signal: controller.signal }).then(value => !controller.signal.aborted && setQuota(value)).catch(() => {}); return () => controller.abort(); }, [session?.user.id, select]);
+  useEffect(() => {
+    if (select || !session) return;
+    const controller = new AbortController();
+    void request<StorageAllowances>("/storage/allowances", { signal: controller.signal })
+      .then(value => !controller.signal.aborted && setQuota(value)).catch(() => {});
+    return () => controller.abort();
+  }, [session?.user.id, select, uploads.uploadRevision]);
   useEffect(() => { if (editingAddress) { addressInput.current?.focus(); if (selectAddress.current) addressInput.current?.select(); } }, [editingAddress]);
 
   function editAddress() {
@@ -496,18 +504,6 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
     const conflicts = detail.conflicts;
     setConflict({ items: conflicts, retry: (choice, resolutions) => retry(choice, Object.fromEntries(conflicts.filter(item => item.revision).map(item => [item.path, item.revision!])), resolutions) });
     return true;
-  }
-  async function upload(files: File[], choice = "error", expected: Record<string, string> = {}) {
-    if (!files.length || busyRef.current || !canWrite) return; setBusy(true); setError("");
-    for (let index = 0; index < files.length; index++) {
-      const file = files[index], target = path ? `${path}/${file.name}` : file.name;
-      try { const body = new FormData(); body.set("file", file); body.set("directory", path); body.set("conflict", choice); body.set("request_id", crypto.randomUUID()); if (expected[target]) body.set("revision", expected[target]); await request("/resources", { method: "POST", body }); }
-      catch (cause) {
-        showConflict(cause, (next, versions) => upload(files.slice(index), next, versions)) || setError(cause instanceof Error ? cause.message : "上传失败，请重新选择文件重试");
-        setBusy(false); await load(undefined, false, false); return;
-      }
-    }
-    setBusy(false); await load(undefined, false, false);
   }
   function createNew(kind: "directory" | "file") {
     if (busy || !canWrite) return;
@@ -727,8 +723,8 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
       {select ? <>{search}{sourceFilter}</> : <>
         <div className="workspace-file-commands">
           <button type="button" className="workspace-command" disabled={!canWrite || busy} aria-expanded={!!newMenu} onClick={event => setNewMenu(event.currentTarget)}><Plus size={17} />新建</button>
-          <input ref={input} type="file" multiple hidden onChange={event => { void upload(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
-          <button type="button" className="primary" disabled={!canWrite || busy} onClick={() => input.current?.click()}><Upload size={16} />上传</button>
+          <input ref={input} type="file" multiple hidden onChange={event => { void uploads.upload(Array.from(event.target.files ?? []), path); event.target.value = ""; }} />
+          <button type="button" className="primary" disabled={!canWrite || busy || uploads.busy} onClick={() => input.current?.click()}><Upload size={16} />上传</button>
           <span className="workspace-command-divider" aria-hidden="true" />
           <Tooltip content="复制（Ctrl + C）"><button type="button" className="icon-button" disabled={!selected.size || busy} aria-label="复制" onClick={() => copySelection("copy")}><Copy size={17} /></button></Tooltip>
           <Tooltip content="剪切（Ctrl + X）"><button type="button" className="icon-button" disabled={!canWrite || !selected.size || busy} aria-label="剪切" onClick={() => copySelection("cut")}><Scissors size={17} /></button></Tooltip>
@@ -745,6 +741,7 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
       </div>
     </div>
     {!select && <ResourceNotice />}
+    {uploads.panel}
     {(select || query || source) && <div className="resource-browser-summary"><span>{select ? "选择文件" : query ? "搜索结果" : sources[source]}<small>{loading ? "正在加载" : `${countText(total, items.length)}${query ? " · 全部资源" : ""}`}</small></span>{!select && <button type="button" className="workspace-command" onClick={() => { updateQuery(""); setSource(""); }}>清除筛选</button>}</div>}
     {!select && notice && <div className="resource-operation-notice"><span role="status">{notice.text}</span>{notice.destination !== undefined && <button type="button" className="workspace-command" onClick={() => navigateTo(notice.destination!)}>前往目标目录</button>}<button type="button" className="icon-button" aria-label="关闭提示" onClick={() => setNotice(null)}><X size={16} /></button></div>}
     {!select && (selectionMode || selected.size > 0) && <div className="resource-selection-bar" role="group" aria-label="所选项目操作">

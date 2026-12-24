@@ -1301,8 +1301,8 @@ export function ChatWorkspace({
             {tooManyMentions && <p className="chat-attachment-warning" role="alert">每条消息最多可以提及 8 项资料。</p>}
             {!modelLoading && (draftMedia.error || webUnavailableError) &&
               <p className="chat-attachment-warning" role="alert">{draftMedia.error || webUnavailableError}</p>}
-            {selectedModel?.available && !acceptsAttachments(selectedModel) && !draftMedia.error &&
-              <p className="chat-attachment-warning" role="status">当前思考设置不支持附件，可切换档位或模型后添加。</p>}
+            {selectedModel?.available && !acceptsAttachments(selectedModel) && !draftMedia.error && !attachments.items.length &&
+              <p className="chat-attachment-warning" role="status">当前思考设置仅支持工作区引用。如需直接读取附件，请切换档位或模型。</p>}
             <DocumentMentionMenu key={`mentions:${session.user.id}:${conversation?.id ?? "draft"}`} ref={mentionMenu}
               draft={question} caret={caret} disabled={draftReferencesDisabled || extensionBusy}
               supportsTools={toolsFit}
@@ -1373,8 +1373,7 @@ export function ChatWorkspace({
             />
             </div>
             <div className="composer-footer">
-              <AttachmentButton disabled={draftReferencesDisabled || modelLoading || !acceptsAttachments(selectedModel)} model={selectedModel}
-                disabledReason={selectedModel?.available && !acceptsAttachments(selectedModel) ? "当前思考设置不支持附件" : undefined}
+              <AttachmentButton disabled={draftReferencesDisabled || modelLoading}
                 select={item => attachments.selectResource(item, selectedModel)} add={addAttachmentFiles} />
               <RequestModelPicker models={modelOptions?.models ?? []} modelId={modelId} thinking={thinking}
                 loading={modelLoading} disabled={running || loading || modelLoading || !!modelError}

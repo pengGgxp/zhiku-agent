@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { ImagePlus, Layers, Ratio, SlidersHorizontal, X } from "lucide-react";
 import { FilterMenu } from "../../components/ui/filter-menu";
 import { request } from "../../lib/http/api";
-import { uploadFile } from "../resources/willow/willow-api";
+import { directUpload } from "../resources/direct-upload";
 import { GeneratedImagePreview } from "./generated-image-preview";
 import { qualities, StudioBoard } from "./studio-board";
 import { message, useStudioTask, type Settings } from "./use-studio-task";
@@ -45,6 +45,8 @@ export function ImageStudio({ account }: { account: string }) {
   }
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
+  const uploadController = useRef<AbortController | null>(null);
+  useEffect(() => () => uploadController.current?.abort("pause"), [account]);
   const [error, setError] = useState("");
   const [expanded, expand] = useState(false);
   const [revision, reload] = useState(0);
@@ -77,6 +79,21 @@ export function ImageStudio({ account }: { account: string }) {
     change({ refs: next, ...(!!next.length !== editing ? { choice: undefined, count: 1 } : {}) });
   }
 
+  async function saveImage(file: File): Promise<Reference> {
+    const controller = new AbortController();
+    uploadController.current = controller;
+    try {
+      const saved = await directUpload<{ id: string; version: number; path: string }>(
+        file, account, { source: "resource_upload", directory: "", conflict: "keep_both" },
+        controller.signal, () => {},
+      );
+      controller.signal.throwIfAborted();
+      return { id: saved.id, version: saved.version, name: saved.path.split("/").at(-1) || file.name };
+    } finally {
+      uploadController.current = null;
+    }
+  }
+
   async function upload(files: File[]) {
     if (!files.length || uploading) return;
     const editors = models.filter(item => item.operation === "edit");
@@ -89,9 +106,7 @@ export function ImageStudio({ account }: { account: string }) {
     const next = [...refs];
     try {
       for (const file of files) {
-        const saved = await uploadFile(file, "", "keep_both");
-        const { version } = await request<{ version: number }>(`/resources/${saved.id}`);
-        next.push({ id: saved.id, version, name: file.name });
+        next.push(await saveImage(file));
         changeRefs([...next]);
       }
     } catch (cause) { setError(message(cause)); }
@@ -102,10 +117,8 @@ export function ImageStudio({ account }: { account: string }) {
     <div className="studio-content">
       {source && <ImageEditor source={source} account={account} close={() => open(undefined)}
         canUse={models.some(m => m.operation === "edit")} save={async (file, use) => {
-          const saved = await uploadFile(file, "", "keep_both");
+          const item = await saveImage(file);
           if (use) {
-            const { version } = await request<{ version: number }>(`/resources/${saved.id}`);
-            const item = { id: saved.id, version, name: file.name };
             const position = source instanceof File ? -1 : refs.findIndex(r => r.id === source.id);
             changeRefs(position < 0 ? [...refs, item] : refs.map((r, i) => i === position ? item : r));
             setQuantity(1);

@@ -20,6 +20,7 @@ from app.files.preview_access import router as file_preview_access_router
 from app.files.quotas import router as storage_billing_router
 from app.files.resource_archive import router as resource_archive_router
 from app.files.resources import router as resources_router
+from app.files.uploads import router as file_uploads_router
 from app.files.workspace import router as workspace_files_router
 from app.infra.config import get_settings
 from app.infra.db import SessionLocal, get_db, init_db
@@ -228,6 +229,7 @@ app.include_router(site_settings_router)
 app.include_router(search_settings_router)
 app.include_router(workspace_files_router)
 app.include_router(resources_router)
+app.include_router(file_uploads_router)
 app.include_router(direct_file_router)
 app.include_router(resource_archive_router)
 app.include_router(file_preview_access_router)

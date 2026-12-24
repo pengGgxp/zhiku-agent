@@ -16,4 +16,4 @@ export type StorageAllowances = { used_bytes: number; limit_bytes: number; downl
   packages: StoragePackage[]; config_version: number;
   breakdown: Record<string, number>; download_usage?: { model_read: number; user_download: number } };
 export type StorageQuota = { version: number; free_storage_bytes: number; free_download_bytes: number;
-  output_limit_bytes: number; retention_days: number; packages: StoragePackage[]; costs: Record<string, string> };
+  output_limit_bytes: number; upload_limit_bytes: number; retention_days: number; packages: StoragePackage[]; costs: Record<string, string> };

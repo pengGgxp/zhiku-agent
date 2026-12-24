@@ -16,7 +16,7 @@ from app.infra.db import get_db
 from app.models import AgentSkill, ChatAttachment, Document, DocumentUpload, KnowledgeBase, User, WorkspaceFile, WorkspaceFileVersion
 from app.identity.site_auth import site_admin
 from app.operations.site_audit import record
-from app.storage_models import StorageEntitlement, StorageQuotaSettings, StorageTransfer, WorkspaceStorageState
+from app.storage_models import FileUpload, StorageEntitlement, StorageQuotaSettings, StorageTransfer, WorkspaceStorageState
 
 router = APIRouter(tags=["storage-allowances"])
 admin_router = APIRouter(tags=["storage-allowances"])
@@ -66,6 +66,7 @@ class QuotaWrite(BaseModel):
     free_storage_bytes: ByteCount = 512 * MIB
     free_download_bytes: ByteCount = 512 * MIB
     output_limit_bytes: ByteCount = 512 * MIB
+    upload_limit_bytes: int = Field(default=5120 * MIB, ge=MIB, le=1024 * GIB, multiple_of=MIB, strict=True)
     retention_days: int = Field(ge=1, le=30, strict=True)
     packages: list[Package] = Field(max_length=30)
     costs: CostInputs = Field(default_factory=CostInputs)
@@ -84,7 +85,7 @@ def settings(db, *, lock=False):
     if row is None:
         # Reads do not create configuration or make packages billable.
         return StorageQuotaSettings(id=1, version=0, free_storage_bytes=512*MIB,
-            free_download_bytes=512*MIB, output_limit_bytes=512*MIB, retention_days=3,
+            free_download_bytes=512*MIB, output_limit_bytes=512*MIB, upload_limit_bytes=5120*MIB, retention_days=3,
             packages=DEFAULT_PACKAGES, costs=CostInputs().model_dump())
     return row
 
@@ -125,6 +126,8 @@ def inventory(db, identifier, *, exclude_key=None):
         )
     )
     sources.append(("reserved", reserved))
+    sources.append(("reserved", db.execute(select(FileUpload.object_key, FileUpload.reserved_bytes).where(
+        FileUpload.account_id == identifier, FileUpload.state == "uploading", FileUpload.expires_at > now()))))
     for group, rows in sources:
         for key, size in rows:
             if key != exclude_key and key not in objects:
@@ -296,7 +299,7 @@ def workspace_read(db, identifier):
 
 def config_read(row):
     return {key: getattr(row, key) for key in ("version", "free_storage_bytes", "free_download_bytes",
-        "output_limit_bytes", "retention_days", "packages", "costs")}
+        "output_limit_bytes", "upload_limit_bytes", "retention_days", "packages", "costs")}
 
 
 @admin_router.get("/site/admin/storage/quotas")

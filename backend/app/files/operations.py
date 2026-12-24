@@ -94,7 +94,7 @@ def copy_object(store, source, target, *, etag=None, create=False):
 
 def _cleanup(store, steps):
     for step in steps:
-        for key in (step.get("backup"), step.get("staged")):
+        for key in (step.get("backup"), None if step.get("upload_source") else step.get("staged")):
             if key:
                 store.delete(key)
 
@@ -111,7 +111,7 @@ def restore(db, store, operation):
                 pass  # This step was not applied, or has already been restored.
             elif current and step.get("delete"):
                 raise RuntimeError("外部文件已变化")
-            elif current and digest_object(store, step["key"]) != step.get("after_hash"):
+            elif current and not matches_write(store, current, step):
                 raise RuntimeError("外部文件已变化")
             elif step.get("backup"):
                 copy_object(store, step["backup"], step["key"], create=current is None)
@@ -133,6 +133,15 @@ def restore(db, store, operation):
         except Exception:
             pass  # The maintenance task also cleans terminal-operation materials.
     return not failed
+
+
+def matches_write(store, current, step):
+    """分片复制可能改变 ETag；回滚时核对长度及服务端校验值。"""
+    if step.get("upload_source"):
+        if step.get("crc64") is not None:
+            return current.get("CRC64") == step["crc64"] and current.get("Content-Length") == step["size"]
+        return revision(current) == step.get("after_revision")
+    return digest_object(store, step["key"]) == step.get("after_hash")
 
 
 def _locked_operation(db, account_id, identifier):
@@ -207,6 +216,9 @@ def execute(db, access, changes, update_metadata, *, request_id=None, signature=
             step = {"key": key, "before": revision(before), "delete": bool(change.get("delete")),
                     "backup": root + f"{index}.before" if before else None,
                     "staged": None if change.get("delete") else root + f"{index}.after"}
+            if change.get("direct_upload"):
+                # 会话持有的私有对象本身就是暂存副本，清理由上传任务负责。
+                step.update(upload_source=True, staged=change["source"])
             operation.steps = [*operation.steps, step]
             db.commit()
             if before:
@@ -219,9 +231,13 @@ def execute(db, access, changes, update_metadata, *, request_id=None, signature=
                     source = store.head(change["source"])
                     if not source or (change.get("source_revision") and revision(source) != change["source_revision"]):
                         raise HTTPException(409, "来源文件已变化，请刷新后重试")
-                    copy_object(store, change["source"], step["staged"], etag=source.get("ETag"), create=True)
-                    step["after_hash"] = digest_object(store, step["staged"])
-                    if change.get("digest") and step["after_hash"] != change["digest"]:
+                    if change.get("direct_upload"):
+                        step.update(after_revision=revision(source), crc64=source.get("CRC64"),
+                                    size=source["Content-Length"])
+                    else:
+                        copy_object(store, change["source"], step["staged"], etag=source.get("ETag"), create=True)
+                        step["after_hash"] = digest_object(store, step["staged"])
+                    if change.get("digest") and step.get("after_hash") != change["digest"]:
                         raise HTTPException(409, "原件摘要校验失败")
                 step["staged_etag"] = store.head(step["staged"]).get("ETag")
             step["prepared"] = True
