@@ -34,6 +34,7 @@ import { SearchInput } from "../../../components/ui/search-input";
 import { Tooltip } from "../../../components/ui/tooltip";
 import { ResourcePreview } from "../resource-preview";
 import { useAuth } from "../../auth/session";
+import { useResourceUploads } from "../upload-progress";
 import { workspaceFileId } from "../workspace-file-link";
 import { useResourceNavigation } from "../resource-navigation";
 import * as api from "./willow-api";
@@ -118,6 +119,7 @@ export function WillowExplorer({ select }: { select?: (item: api.ResourceFile) =
   const newMenuRef = useRef<HTMLDivElement>(null);
   const { session } = useAuth();
   const scope = session?.user.id ?? "";
+  const uploads = useResourceUploads(scope, path => refreshPaths([path]));
   // 回调放在 ref 里：选择器的 select 由调用方每次渲染重新创建，直接进 useCallback
   // 依赖会让 init 与菜单工厂跟着重建，而 SVAR 的 init 只会被执行一次。
   const selectRef = useRef(select);
@@ -725,24 +727,7 @@ export function WillowExplorer({ select }: { select?: (item: api.ResourceFile) =
     const directory = svar.current;
     if (!files.length || !directory) return;
     const path = readSelection(directory).path;
-    await activate(files.length > 1 ? `正在上传 ${files.length} 个文件…` : `正在上传「${files[0].name}」…`, async () => {
-      for (let index = 0; index < files.length; index++) {
-        try {
-          await api.uploadFile(files[index], path, "error");
-        } catch (cause) {
-          const detail = cause instanceof Error && "detail" in cause
-            ? (cause as { detail?: { conflicts?: api.TransferConflict[] } }).detail : undefined;
-          const conflicts = detail?.conflicts;
-          if (conflicts?.length) {
-            setTransfer({ kind: "copy", paths: files.slice(index).map((file) => joinPath(path, file.name)), destination: path, detail: { message: "", conflicts } });
-            throw new Error("目标位置已有同名文件，请选择处理方式后重新上传");
-          }
-          throw cause;
-        }
-      }
-      await refreshPaths([path]);
-      setNotice(files.length > 1 ? `已上传 ${files.length} 个文件` : `已上传「${files[0].name}」`);
-    });
+    await uploads.upload(files, path);
   }
 
   /** 详情面板里操作的对象：单个选中项，或目录面板里正在查看的目录。 */
@@ -793,7 +778,7 @@ export function WillowExplorer({ select }: { select?: (item: api.ResourceFile) =
                 event.target.value = "";
               }}
             />
-            <button type="button" className="primary" disabled={Boolean(busy)} onClick={() => uploadInput.current?.click()}>
+            <button type="button" className="primary" disabled={Boolean(busy) || uploads.busy} onClick={() => uploadInput.current?.click()}>
               <Upload size={16} aria-hidden="true" />上传
             </button>
           </>}
@@ -887,6 +872,7 @@ export function WillowExplorer({ select }: { select?: (item: api.ResourceFile) =
           ) : null}
         </div>
 
+        {uploads.panel}
         {error ? (
           <div className="willow-explorer-error" role="alert">
             <span>{error}</span>

@@ -4,7 +4,7 @@ export type MediaModel = Pick<PublicModel, "available" | "input_modalities" | "s
 export type PdfInputMode = "native_pdf" | "parsed_text";
 export type ChatAttachment = {
   id: string; filename: string; size_bytes: number; content_type: string; kind: "image" | "document" | "audio" | "video";
-  resource_id?: string; version?: number; available?: boolean;
+  resource_id?: string; version?: number; available?: boolean; reference_only?: boolean;
   text_fallback_available?: boolean; input_mode?: PdfInputMode;
 };
 
@@ -43,7 +43,7 @@ export function supportsMedia(model: MediaModel | undefined, kind: ChatInputModa
 }
 
 export function plannedRouteSupportsTools(items: ChatAttachment[], model: MediaModel | undefined, modes: Record<string, PdfInputMode>, requireTools: boolean) {
-  const required = new Set(items.flatMap(item => item.kind === "image" || item.kind === "audio" ? [item.kind] : []));
+  const required = new Set(items.filter(item => !item.reference_only).flatMap(item => item.kind === "image" || item.kind === "audio" ? [item.kind] : []));
   const nativePdf = Object.values(modes).includes("native_pdf");
   const route = profiles(model).find(option => (!items.length || option.supports_attachments !== false)
     && (!requireTools || (option.supports_tools ?? model?.supports_tools) !== false)
@@ -81,16 +81,16 @@ export function validateMediaBatch(incoming: FileInfo[], existing: { size: numbe
   for (const file of incoming) {
     const kind = mediaKind(file.name, file.contentType);
     if (!kind) return "请选择 PNG、JPEG、WebP、PDF、WAV、MP3、MP4、M4V、MOV、WebM、MKV、AVI、TXT、Markdown、CSV、Word 或 Excel 文件。";
+    if (file.size > (kind === "image" ? 10 : 20) * 1024 * 1024) continue;
     const blocked = mediaBlockReason(kind, model);
     if (blocked) return blocked;
-    if (file.size > (kind === "image" ? 10 : 20) * 1024 * 1024) return "图片不能超过 10 MiB，其他附件不能超过 20 MiB。";
   }
-  return [...existing, ...incoming].reduce((total, file) => total + file.size, 0) > 40 * 1024 * 1024
-    ? "每次附件总计不能超过 40 MiB" : "";
+  return "";
 }
 
 export function attachmentDecision(item: ChatAttachment, model?: MediaModel): { error?: string; mode?: PdfInputMode } {
   if (item.available === false) return { error: "附件已不可用，请移除后重试。" };
+  if (item.reference_only) return {};
   const kind = item.kind !== "document" ? item.kind : mediaKind(item.filename, item.content_type) === "pdf" ? "pdf" : "document";
   const error = mediaBlockReason(kind, model, item.text_fallback_available === true);
   if (error) return { error };
@@ -105,6 +105,7 @@ export function planAttachments(items: ChatAttachment[], model?: MediaModel, req
   for (const item of items) {
     const { error, mode } = attachmentDecision(item, model);
     if (error) return { error, modes: {} };
+    if (item.reference_only) continue;
     if (item.kind === "image" || item.kind === "audio") required.add(item.kind);
     if (mode) {
       pdfs.push(item);

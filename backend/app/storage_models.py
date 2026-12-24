@@ -10,6 +10,24 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.infra.db import Base
 
 
+class FileUpload(Base):
+    """用户私有分片任务；暂停时保留分片但释放预占。"""
+    __tablename__ = "file_uploads"
+    id: Mapped[UUID] = mapped_column(PGUUID, primary_key=True)
+    account_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    signature: Mapped[str] = mapped_column(String(64))
+    path: Mapped[str] = mapped_column(String(512))
+    source: Mapped[str] = mapped_column(String(24))
+    revision: Mapped[str | None] = mapped_column(String(64))
+    object_key: Mapped[str] = mapped_column(String(500))
+    multipart_id: Mapped[str] = mapped_column(String(512))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    reserved_bytes: Mapped[int] = mapped_column(BigInteger)
+    state: Mapped[str] = mapped_column(String(16))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    result: Mapped[dict | None] = mapped_column(JSON)
+
+
 class StorageQuotaSettings(Base):
     __tablename__ = "storage_quota_settings"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -17,6 +35,7 @@ class StorageQuotaSettings(Base):
     free_storage_bytes: Mapped[int] = mapped_column(BigInteger, default=512 * 1024**2)
     free_download_bytes: Mapped[int] = mapped_column(BigInteger, default=512 * 1024**2)
     output_limit_bytes: Mapped[int] = mapped_column(BigInteger, default=512 * 1024**2)
+    upload_limit_bytes: Mapped[int] = mapped_column(BigInteger, default=5120 * 1024**2)
     retention_days: Mapped[int] = mapped_column(default=3)
     packages: Mapped[list] = mapped_column(JSON, default=list)
     costs: Mapped[dict] = mapped_column(JSON, default=dict)

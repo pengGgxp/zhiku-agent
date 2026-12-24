@@ -113,6 +113,11 @@ def cleanup_external_resources(db, user_ids):
         storage = current_storage(db)
         for upload in uploads:
             storage.abort(upload.object_key, upload.multipart_id)
+    for upload in db.scalars(select(storage_models.FileUpload).where(
+            storage_models.FileUpload.account_id.in_(user_ids),
+            storage_models.FileUpload.multipart_id != "",
+            storage_models.FileUpload.state.in_(("uploading", "paused", "cancelled")))):
+        current_storage(db).abort(upload.object_key, upload.multipart_id)
     purge_account_cache(user_ids)
 
 

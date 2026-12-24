@@ -58,7 +58,9 @@ export function StorageQuotaBoard({ onState }: { onState?: (state: { dirty: bool
       <button className="secondary" disabled={busy} onClick={() => { setFeedback(emptyFeedback()); void resource.reload(); }}>放弃修改并重新加载</button></div>}
     <form className="provider-form model-detail-form" onSubmit={e => { e.preventDefault(); void save(); }}>
       <fieldset className="provider-form-fields" disabled={busy}>
-        <section className="model-form-section"><h2>免费额度</h2><div className="provider-form-grid">
+        <section className="model-form-section"><h2>上传与免费额度</h2><div className="provider-form-grid">
+          <label>单文件上传上限（MiB）<input required type="number" min="1" max="1048576" step="1"
+            value={form.upload_limit_bytes / MiB} onChange={e => setForm({ ...form, upload_limit_bytes: Number(e.target.value) * MiB })} /></label>
           {([["free_storage_bytes", "免费存储空间（MiB）"], ["free_download_bytes", "每月免费下载（MiB）"]] as const).map(([key, label]) =>
             <label key={key}>{label}<input required type="number" min="0" max="1048576" step="1" value={form[key] / MiB} onChange={e => setForm({ ...form, [key]: Number(e.target.value) * MiB })} /></label>)}
         </div></section>

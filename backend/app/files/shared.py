@@ -113,10 +113,10 @@ def index_file(db, access, path, *, size, content_type=None, digest="", source="
                key=None):
     """Upsert current metadata only; file bytes stay at the mounted object key."""
     from app.files.quotas import lock_workspace
-    from app.files.workspace import MAX_BYTES, valid_path, read_file
+    from app.files.workspace import valid_path, read_file
     path = valid_path(path)
-    if size < 0 or size > MAX_BYTES:
-        raise HTTPException(413, "文件不能超过 200 MiB")
+    if size < 0:
+        raise HTTPException(422, "文件大小无效")
     lock_workspace(db, access.user_id)
     row = db.scalar(select(WorkspaceFile).where(WorkspaceFile.owner_user_id == access.user_id,
         WorkspaceFile.path == path).execution_options(populate_existing=True))
@@ -135,7 +135,7 @@ def index_file(db, access, path, *, size, content_type=None, digest="", source="
         db.add(row)
     else:
         row.content_type = content_type or mimetypes.guess_type(path)[0] or row.content_type
-        row.size_bytes, row.content_hash = size, digest or row.content_hash or ""
+        row.size_bytes, row.content_hash = size, digest or ""
         row.current_version = 1
         row.updated_by, row.source = access.user_id, source
     key = key or object_key(access.user_id, path)

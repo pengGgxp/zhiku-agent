@@ -145,6 +145,24 @@ class OssStorage:
         self._request("delete_object", oss.DeleteObjectRequest(bucket=self.bucket, key=key))
 
     def copy(self, source, target, *, etag=None, create=False):
+        metadata = self.head(source)
+        if metadata and metadata["Content-Length"] > 1024**3:
+            # 大对象在桶内按范围复制，所有分片绑定同一个源版本。
+            upload = self.begin(target, metadata["Content-Type"])
+            size = metadata["Content-Length"]
+            chunk = max(128 * 1024**2, (size + 9999) // 10000)
+            parts = []
+            try:
+                for number, start in enumerate(range(0, size, chunk), 1):
+                    result = self._request("upload_part_copy", oss.UploadPartCopyRequest(
+                        bucket=self.bucket, key=target, upload_id=upload, part_number=number,
+                        source_bucket=self.bucket, source_key=source, if_match=etag or metadata["ETag"],
+                        source_range=f"bytes={start}-{min(start + chunk, size) - 1}"))
+                    parts.append({"PartNumber": number, "ETag": result.etag})
+                return self.complete(target, upload, parts, create=create)
+            except Exception:
+                self.abort(target, upload)
+                raise
         return self._request("copy_object", oss.CopyObjectRequest(
             bucket=self.bucket, key=target, source_bucket=self.bucket,
             source_key=source, if_match=etag, forbid_overwrite=create))
@@ -167,9 +185,9 @@ class OssStorage:
         return self._request("upload_part", oss.UploadPartRequest(bucket=self.bucket, key=key,
             upload_id=upload_id, part_number=number, body=body)).etag
 
-    def complete(self, key, upload_id, parts):
+    def complete(self, key, upload_id, parts, *, create=False):
         return self._request("complete_multipart_upload", oss.CompleteMultipartUploadRequest(
-            bucket=self.bucket, key=key, upload_id=upload_id,
+            bucket=self.bucket, key=key, upload_id=upload_id, forbid_overwrite=create,
             complete_multipart_upload=oss.CompleteMultipartUpload(parts=[
                 oss.Part(part_number=p["PartNumber"], etag=p["ETag"]) for p in parts])))
 

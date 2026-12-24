@@ -54,9 +54,11 @@ test("设备上传、拖放、粘贴及资源选择共用 MIME、数量和大小
   assert.equal(mediaKind("voice.MP3"), "audio");
   assert.equal(mediaKind("voice.ogg", "audio/ogg"), null);
   assert.equal(validateMediaBatch([wav], [{ size: 20 * MiB }], model("text", "audio")), "");
-  assert.match(validateMediaBatch([wav], [{ size: 21 * MiB }], model("text", "audio")), /40 MiB/);
-  assert.match(validateMediaBatch([{ ...wav, size: 21 * MiB }], [], model("text", "audio")), /20 MiB/);
-  assert.match(validateMediaBatch([{ name: "a.jpg", size: 11 * MiB }], [], model("text", "image")), /10 MiB/);
+  assert.equal(validateMediaBatch([wav], [{ size: 21 * MiB }], model("text", "audio")), "");
+  assert.equal(validateMediaBatch([{ ...wav, size: 5120 * MiB }], [], model("text")), "");
+  assert.equal(validateMediaBatch([{ name: "a.jpg", size: 11 * MiB }], [], model("text")), "");
+  assert.deepEqual(planAttachments([{ kind: "document", filename: "big.pdf", content_type: "application/pdf",
+    reference_only: true }], model("text")), { error: "", modes: {} });
   assert.match(validateMediaBatch(Array(7).fill(wav), [], model("text", "audio")), /6 个/);
   assert.match(validateMediaBatch([wav], [], model("text")), /不支持音频/);
   assert.equal(validateMediaBatch([{ name: "file.pdf", size: 1 }], [], model("text")), "");
