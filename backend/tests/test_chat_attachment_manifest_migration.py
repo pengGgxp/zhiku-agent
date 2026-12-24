@@ -8,11 +8,22 @@ from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 
 
-def test_attachment_manifest_migration_is_additive_with_one_head(monkeypatch):
+@pytest.fixture(scope="module")
+def scripts():
     config = Config()
     config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
-    scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["0095_image_model_options"]
+    return ScriptDirectory.from_config(config)
+
+
+def test_migrations_have_one_head(scripts):
+    assert len(scripts.get_heads()) == 1
+
+
+def test_file_uploads_follows_image_model_options(scripts):
+    assert scripts.get_revision("0096_file_uploads").down_revision == "0095_image_model_options"
+
+
+def test_attachment_manifest_migration_is_additive(scripts, monkeypatch):
     revision = scripts.get_revision("0094_chat_attachment_manifest")
     assert revision.down_revision == "0093_catalog_model_identity"
     engine = sa.create_engine("sqlite://")
