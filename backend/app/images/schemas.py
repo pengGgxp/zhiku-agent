@@ -45,10 +45,20 @@ class StudioQuote(BaseModel):
         return "edit" if self.references else "generate"
 
 
-class StudioSubmit(StudioQuote):
+class StudioItem(StudioQuote):
     prompt: str = Field(min_length=1, max_length=12000)
-    idempotency_key: UUID
     confirmed_credits: str = Field(pattern=r"^[0-9]{1,20}(\.[0-9]{1,16})?$")
+
+
+class StudioBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    idempotency_key: UUID
+    items: list[StudioItem] = Field(min_length=1, max_length=8)
+
+
+class StudioEstimate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    items: list[StudioQuote] = Field(min_length=1, max_length=8)
 
 
 class SettingsInput(BaseModel):

@@ -37,6 +37,12 @@ def by_request(key: UUID, db=Depends(get_db), access=Depends(get_access)):
 @router.get("/{identifier}")
 def status(identifier: UUID, db=Depends(get_db), access=Depends(get_access)):
     row = owned(db, access, identifier)
+    return read(refresh_task(db, access, row))
+
+
+def refresh_task(db, access, row):
+    """单任务和工作台共用超时判定及恢复逻辑。"""
+    identifier = row.id
     if row.status == "running":
         from ..agent.tool_jobs import owner_active
         live = row.agent_tool_execution_id and owner_active(db, row.agent_tool_execution_id)
@@ -47,7 +53,7 @@ def status(identifier: UUID, db=Depends(get_db), access=Depends(get_access)):
             db.commit()
     if row.status in ("queued", "saving") and row.agent_tool_execution_id is None:
         dispatch(identifier)
-    return read(row)
+    return row
 
 
 @router.post("/{identifier}/cancel")

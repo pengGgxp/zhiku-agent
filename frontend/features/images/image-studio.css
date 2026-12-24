@@ -5,7 +5,36 @@
   color: var(--ink);
   container-type: inline-size;
 }
-.studio-content { width: min(100%, 840px); margin: auto; display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); }
+.studio-content { width: min(100%, 1480px); margin: 0 auto; display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); }
+.studio-switches, .studio-meta, .studio-actions { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.studio-switches a { margin-left:auto; color:var(--muted); text-decoration:none; padding:8px; }
+.studio-switches button, .studio-card button:not(.inline-image-open) { color:var(--ink); background:var(--surface); border:1px solid var(--line); border-radius:6px; min-height:40px; padding:6px 12px; font-size:13px; }
+.studio-switches button[aria-pressed=true], .studio-card .studio-star[aria-pressed=true] { color:var(--brand); border-color:var(--brand); background:var(--brand-soft); }
+.studio-grid, .studio-comparison { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:18px 14px; margin-top:16px; }
+.studio-comparison { grid-template-columns:repeat(2,minmax(0,1fr)); padding:12px; overflow:auto; }
+.studio-card { min-width:0; }
+.studio-art, .studio-wait { position:relative; aspect-ratio: 3/2; border-radius:8px; background:var(--surface-muted); }
+.studio-wait { display:flex; flex-direction:column; justify-content:center; align-items:center; gap:10px; padding:12px; font-size:13px; overflow-wrap:anywhere; }
+.studio-art :is([data-generated-preview],.inline-file-image,.inline-image-open,.inline-image-open img,.inline-image-loading,.inline-image-failed) { width:100%; height:100%; min-height:0; object-fit:contain; }
+.studio-art > [data-generated-preview] { position:absolute; inset:0; overflow:auto; }
+.studio-card[data-picked=true] .studio-art { outline:2px solid var(--brand); outline-offset:2px; }
+.studio-card .studio-star { position:absolute; right:8px; top:8px; display:grid; place-items:center; }
+.studio-meta { margin-top:10px; font-size:12px; color:var(--muted); flex-wrap:nowrap; }
+.studio-meta span, .studio-caption { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.studio-meta span:last-child { margin-left:auto; }
+.studio-caption { font-size:14px; margin:5px 0; line-height:1.6; }
+.studio-comparison .studio-caption { white-space:pre-wrap; overflow-wrap:anywhere; }
+.studio-actions { gap:4px; }
+.studio-card .studio-actions button { padding:4px; font-size:12px; border:none; color:var(--brand); }
+.studio-actions button:hover, .studio-switches button:hover:not(:disabled) { background:var(--brand-soft); }
+.studio-switches button:disabled { opacity:.55; }
+@container (max-width: 1040px) { .studio-grid { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+@container (max-width: 740px) {
+  .studio-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .studio-switches button, .studio-card button:not(.inline-image-open) { min-height:44px; }
+  .studio-card .studio-star { top:3px; right:3px; }
+}
+@media(max-width:740px) { .studio-comparison { padding:5px; gap:12px; } }
 .studio-composer { padding: 16px; border: 1px solid var(--line); background: var(--surface); border-radius: 8px; }
 .studio-composer fieldset { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; border: 0; padding: 0; margin: 0; gap: 12px; }
 .studio-composer textarea { resize: vertical; width: 100%; padding: 6px; min-height: 64px; border: 0; background: transparent; font: inherit; line-height: 1.6; color: inherit; }
@@ -32,10 +61,6 @@
 .studio-thumb > span { padding-left: 8px; font-size: 12px; color: var(--muted); }
 .studio-thumb > button { display: grid; place-items: center; background: transparent; border: 0; color: var(--ink); border-radius: 6px; width: 32px; height: 32px; }
 .studio-thumb > button:hover { background: var(--surface-muted); }
-.studio-result .image-task-result, .studio-result .activity-step-summary { justify-content: center; }
-.studio-result .image-task-files { align-items: center; }
-.studio-result .inline-image-open img { max-height: 52dvh; }
-.studio-result .image-result-actions { justify-content: center; flex-wrap: wrap; }
 @container (max-width: 720px) {
   .studio-composer { padding: 12px; }
   .studio-tools .studio-toggle { display: inline-flex; }
@@ -45,5 +70,4 @@
   .studio-composer button, .studio-result :is(button, a) { min-height: 44px; }
   .studio-thumb > button { width: 44px; }
   .studio-submit { padding-inline: 10px; }
-  .studio-result .image-result-actions :is(a, button) { padding-inline: 8px; }
 }

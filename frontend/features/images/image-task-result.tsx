@@ -14,10 +14,9 @@ export type ImageTaskResult = {
   updated_at?: string;
 };
 
-export function ImageTaskActivity({ initial, onUpdate, onReference, showStatus = true, showFiles = true, showCancel = true }: {
+export function ImageTaskActivity({ initial, onUpdate, showStatus = true, showFiles = true, showCancel = true }: {
   initial: ImageTaskResult;
   onUpdate?: (value: ImageTaskResult) => void;
-  onReference?: (file: ImageTaskResult["files"][number]) => void;
   showStatus?: boolean;
   showFiles?: boolean;
   showCancel?: boolean;
@@ -66,7 +65,6 @@ export function ImageTaskActivity({ initial, onUpdate, onReference, showStatus =
     {showFiles && value.files.map(file => <div key={file.id} className="image-task-files">
       <GeneratedImagePreview id={file.id} name={file.path.split("/").at(-1) || "图片"} />
       <div className="image-result-actions" role="group" aria-label={`${file.path.split("/").at(-1)} 图片操作`}>
-        {onReference && <button type="button" className="image-result-download" onClick={() => onReference(file)}>用作参考图</button>}
         <button type="button" className="image-result-download" disabled={downloading !== null} onClick={async () => {
           setDownloading(file.id); setError("");
           try { await downloadFile(`/resources/${file.id}/download`, file.path.split("/").at(-1) || "图片"); }
