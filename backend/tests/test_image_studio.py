@@ -54,7 +54,8 @@ def test_studio_models_by_operation_and_publication(accounts, monkeypatch):
 
 
 @pytest.mark.parametrize("enabled", [True, False])
-def test_prompt_usage(accounts, monkeypatch, enabled):
+@pytest.mark.parametrize("action", ["generate", "optimize"])
+def test_prompt_usage(accounts, monkeypatch, enabled, action):
     from test_shared_providers import setup_site, provider
     from app.models import ModelBillingSettings, UsageEvent
     from app.model_runtime.client import OpenAICompatibleChatProvider, LLMUsage
@@ -74,18 +75,29 @@ def test_prompt_usage(accounts, monkeypatch, enabled):
     monkeypatch.setattr(OpenAICompatibleChatProvider, "complete", complete)
     model = client.get("/models/available").json()["providers"][0]
     payload = dict(model_id=model["id"], request_id=str(uuid4()), rates={}, references=1,
-                   action="optimize", text="帆船")
+                   action=action, text="帆船")
     url = "/image-studio/prompt"
     assert client.post(url, json=payload).status_code == 409
     payload["rates"] = model["prices"]["chat"]
-    response = client.post(url, json=payload)
-    assert response.status_code == 200, response.text
-    assert response.json()["text"] == "逆光下的帆船"
-    assert client.post(url, json=payload).status_code == 409
+    # 首次已结算但客户端没有收到响应，只能用原请求号重试。
+    assert client.post(url, json=payload).status_code == 200
+    db.refresh(account)
+    charged = 100 - account.balance
+    replay = client.post(url, json=payload)
+    assert replay.status_code == 409
+    assert replay.json()["detail"]["code"] == "prompt_already_accepted"
     assert len(calls) == 1
     db.refresh(account)
-    assert 100 - account.balance == Decimal(response.json()["credits"]) > 0
+    assert 100 - account.balance == charged > 0
     assert sum(db.scalars(select(UsageEvent.units))) == 120
+
+    response = client.post(url, json={**payload, "request_id": str(uuid4())})
+    assert response.status_code == 200, response.text
+    assert response.json()["text"] == "逆光下的帆船"
+    assert len(calls) == 2
+    db.refresh(account)
+    assert 100 - account.balance == 2 * charged == 2 * Decimal(response.json()["credits"])
+    assert sum(db.scalars(select(UsageEvent.units))) == 240
 
 
 def test_studio_confirm_and_replay(accounts, monkeypatch):

@@ -175,7 +175,7 @@ export function ImageStudio({ account }: { account: string }) {
           <div className="studio-writing"><textarea ref={input} aria-label={editing ? "修改要求" : "画面描述"} rows={2}
             placeholder={editing ? "描述要保留和修改的内容…" : "描述你想要的画面…"}
             value={prompt} maxLength={12000} onChange={event => change({ prompt: event.target.value })} />
-            <PromptAssist text={prompt} references={refs.length} apply={prompt => change({ prompt })} />
+            <PromptAssist account={account} text={prompt} references={refs.length} apply={prompt => change({ prompt })} />
           </div>
           <div className="studio-tools">
             <input hidden ref={local} type="file" accept={formats.join(",")}

@@ -48,7 +48,8 @@ def assist(payload: PromptInput, db=Depends(get_db), access=Depends(get_access))
     config = request_chat_config(db, uid, payload.model_id)
     access.revalidate(db)
     if db.get(ModelUsageRequest, key) or db.scalar(select(BillingSnapshot.id).where(BillingSnapshot.request_id == key)):
-        raise HTTPException(409, "该请求已受理，请在积分记录中核对，勿重复提交")
+        raise HTTPException(409, {"code": "prompt_already_accepted",
+                                  "message": "该请求已受理，请在积分记录中核对，勿重复提交"})
     model = next((item for item in public_models(db, uid)["models"] if item["id"] == str(payload.model_id)), None)
     if not model or not payload.rates or model["prices"].get("chat") != payload.rates:
         raise HTTPException(409, "模型费率已变化，请重新打开并确认")

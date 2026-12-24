@@ -65,6 +65,7 @@
 .studio-assist span { color:var(--muted); font-size:13px; }
 .studio-assist p { white-space:pre-wrap; overflow-wrap:anywhere; }
 .studio-assist [role=alert] { color:var(--danger); }
+.studio-assist button { min-height:44px; }
 .studio-thumb > [data-generated-preview] { grid-column: 1 / -1; }
 .studio-thumb :is(.inline-image-open, .inline-image-loading, .inline-image-failed) { width: 96px; height: 84px; min-height: 0; padding: 0; overflow: auto; background: var(--surface-muted); }
 .studio-thumb .inline-image-open img { height: 100%; }
