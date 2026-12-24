@@ -90,11 +90,70 @@ files.forEach(name=>{
   const item=button(name,()=>openBox(name,make('p','示例摘要：保持视觉一致，重点内容优先，次要操作按需展开。'),'添加到对话',()=>{go(1);attach.textContent=name}))
   item.className='entry';item.style.width='100%';resources.append(item)
 })
-function selectFor(el,title,values){el.onclick=()=>options(title,values,value=>el.textContent=value)}
+// 快捷选项使用非模态浮层；浏览器负责外部点击与 Esc。
+const picker=make('div')
+picker.id='quick-picker';picker.popover='auto';picker.role='listbox'
+root.append(picker)
+let trigger
+function positionPicker(){
+  if(!picker.matches(':popover-open'))return
+  const rect=trigger.getBoundingClientRect()
+  const toolbar=trigger.closest('footer').getBoundingClientRect()
+  const above=toolbar.top-16,below=innerHeight-toolbar.bottom-16
+  const up=below<picker.scrollHeight && above>below
+  picker.style.maxHeight=Math.min(360,up?above:below)+'px'
+  picker.style.left=Math.max(10,Math.min(rect.left,innerWidth-picker.offsetWidth-10))+'px'
+  picker.style.top=(up?toolbar.top-picker.offsetHeight-6:toolbar.bottom+6)+'px'
+}
+window.addEventListener('resize',positionPicker)
+original.addEventListener('scroll',positionPicker)
+picker.onbeforetoggle=e=>{
+  if(e.newState==='closed')trigger.setAttribute('aria-expanded','false')
+}
+picker.onkeydown=e=>{
+  if(e.key==='Tab'){picker.hidePopover();trigger.focus({preventScroll:true});return}
+  const list=[...picker.children],index=list.indexOf(document.activeElement)
+  const next={ArrowDown:(index+1)%list.length,ArrowUp:(index+list.length-1)%list.length,Home:0,End:list.length-1}[e.key]
+  if(next!==undefined){e.preventDefault();list[next].focus()}
+}
+function selectFor(el,title,values,onChoose){
+  el.setAttribute('aria-haspopup','listbox')
+  el.setAttribute('aria-controls',picker.id)
+  el.setAttribute('aria-expanded','false')
+  el.popoverTargetElement=picker
+  el.onclick=e=>{
+    e.preventDefault()
+    if(picker.matches(':popover-open')){
+      picker.hidePopover()
+      if(trigger===el)return
+    }
+    trigger=el
+    const items=typeof values==='function'?values():values
+    picker.ariaLabel=title
+    picker.replaceChildren(...items.map((value,i)=>{
+      const option=button(value,()=>{
+        picker.hidePopover()
+        if(onChoose)onChoose(value,i)
+        else el.replaceChildren(value)
+        if(!el.querySelector('svg'))el.insertAdjacentHTML('beforeend',svg('chevron-down'))
+        el.closest('article').querySelector('textarea').focus({preventScroll:true})
+      })
+      option.role='option';option.tabIndex=-1
+      option.ariaSelected=String(value===el.textContent.trim())
+      return option
+    }))
+    el.setAttribute('aria-expanded','true')
+    picker.showPopover({source:el});positionPicker()
+    const selected=picker.querySelector('[aria-selected=true]')||picker.firstChild
+    selected.focus({preventScroll:true})
+    picker.scrollTop=selected.offsetTop-picker.clientHeight/2
+  }
+  el.onkeydown=e=>{if(['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();el.click()}}
+}
 attach.ariaLabel='添加附件'
-attach.onclick=()=>options('添加附件',[...files,'移除附件'],(v,i)=>{if(i===files.length)attach.innerHTML=svg('plus');else attach.textContent=v})
+selectFor(attach,'添加附件',[...files,'移除附件'],(v,i)=>{if(i===files.length)attach.innerHTML=svg('plus');else attach.textContent=v})
 selectFor(modelButton,'选择对话模型',['通用模型','推理模型'])
-libButton.onclick=()=>options('选择知识库',[...all('.library .entry:not(.head)').filter(row=>row.querySelector('b')?.textContent==='可检索').map(row=>row.firstElementChild.textContent),'不使用知识库'],value=>libButton.textContent=value)
+selectFor(libButton,'选择知识库',()=>[...all('.library .entry:not(.head)').filter(row=>row.querySelector('b')?.textContent==='可检索').map(row=>row.firstElementChild.textContent),'不使用知识库'])
 selectFor(tools,'选择工具',['联网搜索','资料检索','关闭工具'])
 let responseTimer
 function finish(){clearInterval(responseTimer);responseTimer=null;send.innerHTML=svg('arrow-up');send.ariaLabel='发送'}
@@ -247,7 +306,7 @@ selectFor(engine,'生成模型',['GPT Image','Gemini Image'])
 selectFor(ratio,'画面比例',['4:3','16:9','1:1'])
 selectFor(spec,'质量',['标准','高质量'])
 let qty=4
-count.onclick=()=>options('任务数量',Array.from({length:8},(_,i)=>`${i+1} 个任务`),(name,i)=>{
+selectFor(count,'任务数量',Array.from({length:8},(_,i)=>`${i+1} 个任务`),(name,i)=>{
   qty=i+1;count.textContent=name
 })
 submit.onclick=()=>{
