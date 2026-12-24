@@ -1,5 +1,6 @@
 "use client";
 
+import "./image-model-settings.css";
 import { useEffect, useState, type FormEvent } from "react";
 import { Plus, RefreshCw, Save, Trash2 } from "lucide-react";
 import { ApiError, request } from "../../lib/http/api";
@@ -197,7 +198,7 @@ export function ImageModelSettings({ state }: { state: (dirty: boolean, busy: bo
         {error && <p className="form-error" role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
         {conflict && <button className="secondary" type="button" disabled={busy} onClick={() => setDiscard(true)}>重新加载</button>}
         {discard && <div className="admin-inline-confirm" role="alert"><span>放弃当前修改并重新加载？</span><button type="button" className="secondary" onClick={() => setDiscard(false)}>继续编辑</button><button type="button" className="danger" onClick={() => { setDiscard(false); setConflict(false); void reloadSettings(); }}>放弃修改</button></div>}
-        <div className="pricing-footer"><span>{dirty ? "有未保存的修改" : ""}</span><button className="primary" disabled={busy || !dirty || conflict}><Save size={16} />保存默认模型</button></div>
+        <div className="image-model-actions"><span>{dirty ? "有未保存的修改" : ""}</span><button className="primary" disabled={busy || !dirty || conflict}><Save size={16} />保存默认模型</button></div>
       </form>}
       <details className="model-advanced"><summary>图片付费测试</summary>
         <div className="provider-form-grid"><label>操作<select value={operation} disabled={busy} onChange={event => { setOperation(event.target.value as Operation); setConfirmation(null); }}><option value="generate">生成</option><option value="edit">编辑</option></select></label>
@@ -215,7 +216,7 @@ export function ImageModelSettings({ state }: { state: (dirty: boolean, busy: bo
         <fieldset disabled={poolBlocked} className="provider-form-fields">
         <div className="image-model-pool-list">
           {options.map(option => <div className="image-model-pool-row" key={`${option.operation}:${option.model_id}`}>
-            <div><strong>{option.model_name || option.model_id}</strong><span className="billing-muted">{option.operation === "generate" ? "图片生成" : "图片编辑"}{resource.data?.[`${option.operation}_model_id`] === option.model_id ? " · 默认" : ""}</span>{option.description && <p>{option.description}</p>}
+            <div className="image-model-identity"><strong>{option.model_name || option.model_id}</strong><span>{option.operation === "generate" ? "图片生成" : "图片编辑"}{resource.data?.[`${option.operation}_model_id`] === option.model_id ? " · 默认" : ""}</span>{option.description && <p>{option.description}</p>}
               {option.enabled && option.user_selectable && !models.data?.some(mapping => mapping.model_id === option.model_id &&
                 mapping.published && mapping.available && mapping.effective_capabilities.includes(capability[option.operation]) &&
                 mapping.image_operations.includes(option.operation)) &&

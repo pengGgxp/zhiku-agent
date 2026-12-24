@@ -6,6 +6,12 @@ import { loadBindings, transform } from "next/dist/build/swc/index.js";
 
 const filename = "image-model-settings.tsx";
 const source = await readFile(new URL(`../features/models/${filename}`, import.meta.url), "utf8");
+test("image settings load their own responsive layout without the billing page", async () => {
+  assert.match(source, /import ["']\.\/image-model-settings\.css["']/);
+  const css = await readFile(new URL("../features/models/image-model-settings.css", import.meta.url), "utf8");
+  assert.match(css, /\.image-model-settings \.provider-form-grid\s*\{[^}]*display: grid/);
+  assert.match(css, /@container[^{]*\{\s*\.image-model-pool-row\s*\{[^}]*flex-wrap: wrap/);
+});
 await loadBindings();
 const { code } = await transform(source, {
   filename,
@@ -37,6 +43,7 @@ function harness(options = []) {
   class ApiError extends Error { constructor(status) { super(`HTTP ${status}`); this.status = status; } }
   const element = (type, props) => ({ type, props });
   const deps = {
+    "./image-model-settings.css": {},
     react: {
       useState(initial) { const index = cursor++; if (!(index in states)) states[index] = initial; return [states[index], next => { states[index] = next; }]; },
       useEffect(fn, values) {
