@@ -4,15 +4,15 @@ aside{padding:9px 10px;font-size:13px;border:0}
 aside div:first-child{margin-bottom:10px;font-size:15px;gap:8px}
 aside div:first-child>svg{width:20px;height:20px}
 aside div[role=button],aside p{padding:8px 11px;border-radius:7px;min-height:34px}
-aside div[role=button].current,aside div:nth-child(5).current{font-weight:500}
-aside div:nth-child(2).current:not(:hover){background:none}
+aside div[role=button]:not(.current),aside p{color:color-mix(in srgb,var(--ink) 80%,var(--side))}
+aside div.current[role=button]{font-weight:500}
+aside div.current:not(:nth-child(2)),body:has(.home:not([hidden])) aside p.active{box-shadow:inset 2px 0 var(--mid);border-radius:0;color:var(--ink)}
 aside small{margin:21px 11px 5px;display:flex;align-items:center;font-size:12px;min-height:24px}
 #find{margin-left:auto;margin-right:-5px;padding:5px;min-width:0;min-height:0;color:inherit}
 #filter{border:1px solid var(--line);border-radius:8px;padding:8px;background:var(--paper)}
 .slim #filter{display:none}
 aside p{display:block;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;position:relative;padding-right:52px}
 aside p::after{content:attr(data-age);position:absolute;right:11px;color:var(--mid);font-size:11px;line-height:18px}
-body:has(.home:not([hidden])) aside p.active{background:var(--chip)}
 aside div:last-child{padding:8px 4px 0 10px}
 aside i{background:var(--chip);color:var(--ink);width:25px;height:25px;font-size:12px}
 header{height:52px;font-weight:500;font-size:13px;padding:0 16px;gap:3px}
