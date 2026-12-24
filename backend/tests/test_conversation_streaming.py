@@ -276,7 +276,10 @@ def test_api_sse_reaches_client_before_actual_upstream_closes(
             main.app.dependency_overrides[main.get_db] = lambda: db
 
 
-def test_each_tool_is_interleaved_persisted_and_has_a_unique_public_id(client, monkeypatch):
+@pytest.mark.parametrize("recover", [False, True])
+def test_each_tool_is_interleaved_persisted_and_has_a_unique_public_id(client, monkeypatch, recover):
+    from app.model_runtime import sampling
+    monkeypatch.setattr(sampling, "wait", lambda _, check: check())
     http, db, _ = client
     captured = []
 
@@ -288,12 +291,20 @@ def test_each_tool_is_interleaved_persisted_and_has_a_unique_public_id(client, m
             from app.model_runtime.client import ToolCall
             captured.append(messages)
             round = len(captured)
+            if recover and round == 3:
+                yield "delta", {"text": "核对"}
+                self.last_usage = LLMUsage(prompt_tokens=900, completion_tokens=20)
+                raise sampling.stream_closed()
+            if recover and round == 4:
+                round = 3
             text = ["先查第一处。", "再核对第二处。", "核对完成。"][round - 1]
             yield "delta", {"text": text[:2]}
             yield "delta", {"text": text[2:]}
             self.last_usage = LLMUsage(prompt_tokens=100, completion_tokens=10)
             yield "complete", ToolResponse(content=text, tool_calls=[
                 ToolCall("reused-upstream-id", "unknown", {})] if round < 3 else [], usage=self.last_usage)
+            if recover:
+                yield "delta", {"text": "迟到片段"}
 
     monkeypatch.setattr(chat, "OpenAICompatibleChatProvider", lambda **_: Provider())
     conversation = create(http, [])
@@ -307,7 +318,12 @@ def test_each_tool_is_interleaved_persisted_and_has_a_unique_public_id(client, m
     detail = http.get(f"/conversations/{conversation['id']}").json()
     assert detail["messages"][-1]["display_blocks"] == done["display_blocks"]
     calls = db.scalars(select(BillingSnapshot).where(BillingSnapshot.request_id == UUID(payload["request_id"]))).all()
-    assert len([row for row in calls if row.context.get("call_usage")]) == 3
+    assert len([row for row in calls if row.context.get("call_usage")]) == (4 if recover else 3)
+    if recover:
+        assert captured[2] == captured[3]
+        assert len([name for name, _ in events if name == "tool_result"]) == 2
+        assert any(row.context.get("call_usage", {}).get("retry_failure") for row in calls)
+        return
     sequences = [data["event_sequence"] for _, data in events]
     assert sequences == list(range(1, len(sequences) + 1))
 

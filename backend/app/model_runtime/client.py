@@ -238,7 +238,7 @@ class OpenAICompatibleChatProvider:
                 config = constrain_chat_fallback(first, candidate)
                 if required.issubset(config.effective_input_modalities) and fits(config, candidate):
                     candidates.append(config)
-        for config in candidates:
+        for index, config in enumerate(candidates):
             self.reset_observation()
             self.config = replace(config, fallback_configs=(), max_output_tokens=output)
             try:
@@ -248,7 +248,7 @@ class OpenAICompatibleChatProvider:
                 finally:
                     # 这次计算的剩余输出不是下一轮的模型声明上限。
                     self.config = replace(self.config, max_output_tokens=config.max_output_tokens)
-            except LLMNotExecutedError:
+            except LLMNotExecutedError as error:
                 if (config is candidates[-1] or self.last_usage is not None or self.thinking_characters
                         or self.request_observation.get("accepted_response")
                         or self.request_observation.get("uncertain")):
@@ -257,6 +257,12 @@ class OpenAICompatibleChatProvider:
                 if socket:
                     socket.close()
                     self.responses_socket = None
+                from .sampling import SamplingError, active_check
+                if active_check() is not None:
+                    self.config = replace(candidates[index + 1], fallback_configs=tuple(candidates[index + 2:]))
+                    if isinstance(error, SamplingError):
+                        raise
+                    raise SamplingError("正在切换模型线路", "route", 0) from None
                 continue
             return result
 
@@ -272,7 +278,7 @@ class OpenAICompatibleChatProvider:
             "received_thinking": self.thinking_characters > 0,
             "reasoning_tokens": self.last_usage.reasoning_tokens if self.last_usage else None,
             "stream": self.stream_diagnostic or "not_streamed",
-            "upstream": getattr(self, "request_observation", {}),
+            "upstream": {**getattr(self, "request_observation", {}), **getattr(self, "sampling_diagnostic", {})},
         }
 
     @property

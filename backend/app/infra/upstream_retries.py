@@ -50,6 +50,10 @@ def retry_scope(check_active=None, notify=None, *, deadline=None):
         _hooks.reset(token)
 
 
+def task_deadline():
+    return _hooks.get().deadline
+
+
 def retry_after(value, *, reject_negative=False):
     if not value:
         return None

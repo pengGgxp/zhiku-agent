@@ -174,8 +174,10 @@ def test_zero_price_and_maximum_remainder_tie_are_deterministic(metered):
     assert db.get(UserCreditAccount, workspace).balance == Decimal("999.8")
 
 
-@pytest.mark.parametrize("ending", ["success", "fail", "stop"])
+@pytest.mark.parametrize("ending", ["success", "fail", "stop", "recover"])
 def test_agent_captures_each_round_before_failure_or_stop(metered, monkeypatch, ending):
+    from app.model_runtime import sampling
+    monkeypatch.setattr(sampling, "wait", lambda _, check: check())
     from app.conversations import execution as conversations
     from app.model_runtime.client import ToolCall
     from app.models import Conversation
@@ -194,6 +196,8 @@ def test_agent_captures_each_round_before_failure_or_stop(metered, monkeypatch, 
             if ending == "fail":
                 raise LLMProviderError("timeout")
             self.last_usage = LLMUsage(prompt_tokens=150, completion_tokens=30)
+            if ending == "recover" and self.round == 2:
+                raise sampling.stream_closed()
             if ending == "stop":
                 with sessionmaker(bind=db.get_bind())() as session:
                     row = session.scalar(select(Conversation))
@@ -212,7 +216,12 @@ def test_agent_captures_each_round_before_failure_or_stop(metered, monkeypatch, 
     expected = Decimal("0.16") if ending == "fail" else Decimal("0.4")
     assert row.status == "settled" and row.credits == expected
     assert db.scalar(select(func.count()).select_from(ModelCallUsage).where(
-        ModelCallUsage.request_id==request_id)) == 2
+        ModelCallUsage.request_id==request_id)) == (3 if ending == "recover" else 2)
+    if ending == "recover":
+        failed = db.scalar(select(ModelCallUsage).where(ModelCallUsage.request_id == request_id,
+                                                        ModelCallUsage.status == "failed"))
+        assert failed.usage["prompt_tokens"] == 150
+        assert billing.finalize_request(db, request_id, "completed") == expected
     assert db.get(UserCreditAccount, workspace).balance == 1000 - expected
     duplicate = owner.post(f"/conversations/{created['id']}/messages", json={"model_id": model_id(owner), "query":"hello", "request_id":str(request_id)})
     assert duplicate.status_code in (200,409)

@@ -148,6 +148,7 @@ def stream_retrieval_agent(
         if context_manager:
             messages = context_manager.prepare(messages, tools, write, check_active)
         round_number = state.get("steps", 0) + 1
+        interrupted = []
 
         def sampled(attempt):
             suffix = f"{round_number}-{attempt}"
@@ -163,11 +164,11 @@ def stream_retrieval_agent(
                 else:
                     response = meter.invoke(provider, invoke, messages, tools) if meter else invoke()
             except BaseException:
+                interrupted.extend([*text_stages, thinking_id])
                 for block_id in text_stages:
                     write(("text_complete", {"block_id": block_id, "stage": "commentary", "status": "interrupted"}))
                 write_thinking(thinking_id, "interrupted")
                 raise
-            write_thinking(thinking_id, "completed")
             return response, text_stages
 
         def write_thinking(block_id, status):
@@ -179,6 +180,8 @@ def stream_retrieval_agent(
             if hasattr(provider, "stream_with_tools"):
                 response = None
                 for name, data in provider.stream_with_tools(messages, tools, tool_choice="auto"):
+                    if response is not None:
+                        continue
                     if name == "complete":
                         response = data
                     else:
@@ -205,17 +208,30 @@ def stream_retrieval_agent(
         def notify(info):
             write(("model_recovering", info))
         def run_sample(attempt):
+            nonlocal current_thinking
             if attempt:
-                write(("model_resuming", {}))
+                write(("model_resuming", {"discard": list(interrupted)}))
+                interrupted.clear()
+            current_thinking = f"thinking-{round_number}-{attempt}"
             return sampled(attempt)
+        current_thinking = None
+        def recover(operation):
+            try:
+                result = sample(operation, check_active, notify, provider=provider)
+            except BaseException:
+                if current_thinking:
+                    write_thinking(current_thinking, "interrupted")
+                raise
+            write_thinking(current_thinking, "completed")
+            return result
         try:
-            response, text_stages = sample(run_sample, check_active, notify, provider=provider)
+            response, text_stages = recover(run_sample)
         except LLMContextCapacityError:
             if not context_manager or (hasattr(provider, "context_rejection_retry_safe")
                                        and not provider.context_rejection_retry_safe()):
                 raise
             messages = context_manager.prepare(messages, tools, write, check_active, force=True)
-            response, text_stages = sample(lambda attempt: run_sample(f"context-{attempt}"), check_active, notify, provider=provider)
+            response, text_stages = recover(lambda attempt: run_sample(f"context-{attempt}"))
         check_active()
         calls, assistant_message, usage = prepare_model_turn(response, state["messages"], provider, meter)
         usage_events = [*state.get("usage_events", []), usage]

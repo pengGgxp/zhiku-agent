@@ -88,7 +88,7 @@ class ResponsesSocket:
                 body_error = {}
             if status in (404, 405, 426, 501):
                 raise SocketHandshakeFallback("模型连接需要切换传输方式", "http_fallback", after) from None
-            if routed and status in (401, 429):
+            if routed and status == 401:
                 from .client import LLMNotExecutedError
                 raise LLMNotExecutedError("模型连接暂不可用，请稍后重试") from None
             raise chat_sampling.upstream_error(body_error, status=status, after=after) from None
