@@ -8,11 +8,12 @@
 .editor-panel { padding:16px; gap:12px; }
 .editor-panel label { display:grid; gap:6px; }
 .editor-panel span,.editor-zoom { color:var(--muted); font-size:13px; }
-.photo-editor :is(button,select,input),.studio-assist :is(textarea,select) { background:var(--surface); border:1px solid var(--line); color:var(--ink); border-radius:6px; padding:8px; min-height:40px; min-width:0; max-width:100%; font:inherit; }
-.photo-editor button { white-space:nowrap; flex-shrink:0; }
-.photo-editor button:is(:hover,[aria-pressed=true]):not(:disabled) { background:var(--brand-soft); color:var(--brand); }
+.photo-editor :is(button,select,input) { background:var(--surface); border:1px solid var(--line); color:var(--ink); border-radius:6px; padding:8px; min-height:40px; min-width:0; max-width:100%; font:inherit; }
+.photo-editor button { white-space:nowrap; flex-shrink:0; border:none; color:var(--muted); }
+.photo-editor button:hover:enabled { background:var(--hover); color:var(--ink); }
+.photo-editor button[aria-pressed=true] { color:var(--ink); font-weight:600; text-decoration:underline; text-underline-offset:6px; }
 .photo-editor button:disabled { opacity:.5; }
-.editor-bar button:last-child { background:var(--brand); color:var(--brand-foreground,white); }
+.editor-bar button:last-child,.editor-bar button:last-child:hover { background:var(--ink); color:var(--surface); border-radius:24px; padding-inline:16px; }
 .editor-stage { display:flex; overflow:auto; background:var(--surface-muted); position:relative; }
 .editor-stage > * { flex:none; margin:auto; }
 .editor-stage[data-compare=true] .canvas-container { display:none; }

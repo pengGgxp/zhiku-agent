@@ -6,6 +6,7 @@ async page => {
   const button = name => page.getByRole("button", { name, exact: true });
   const check = (ok, message) => { if (!ok) throw new Error(message); };
   const requests = [];
+  let recover = false;
   await page.route("**/*", route => {
     const { origin, pathname } = new URL(route.request().url());
     if (origin === base && pathname === "/image-studio")
@@ -21,39 +22,69 @@ async page => {
     if (pathname === "/auth/me") return send({ user: { id: "prompt-test", name: "测试" }, csrf_token: "test" });
     if (pathname === "/image-studio/models") return send({ models: [] });
     if (pathname === "/models/available")
-      return send({ providers: [{ id: "chat", name: "对话模型", prices: { chat: { input: 1 } } }] });
+      return send({ providers: ["对话模型", "备用模型"].map(name => ({ id: name, name, prices: { chat: { input: 1 } } })) });
     if (pathname !== "/image-studio/prompt") return send({});
     requests.push(route.request().postData());
     if (requests.length === 1) return route.abort("failed");
-    if (requests.length === 2) return send({ detail: { code: "prompt_already_accepted", message: "已受理" } }, 409);
+    if (requests.length === 2 && !recover) return send({ detail: { code: "prompt_already_accepted", message: "已受理" } }, 409);
     return send({ text: "逆光下的帆船" });
   });
   await page.goto(`${base}/image-studio`);
   for (const [mode, width] of [["生成", 1440], ["优化", 390]]) {
     requests.length = 0;
     await page.setViewportSize({ width, height: 844 });
-    await page.getByLabel("画面描述").fill("帆船");
-    await button(`${mode}提示词`).click();
+    const draft = mode === "优化" ? "帆船" : "";
+    await page.getByLabel("画面描述").fill(draft);
+    await button(draft ? "优化描述" : "帮我构思").click();
+    check(await page.getByRole("dialog").count() === 0, "提示词不应打开模态框");
+    const trigger = button("对话模型：对话模型");
+    await trigger.click();
+    await page.locator(".studio-menu button:focus").waitFor();
+    await page.keyboard.press("ArrowDown");
+    check(await page.getByRole("option", { selected: true }).innerText() === "对话模型", "方向键更改了已选项");
+    await page.keyboard.press("Escape");
+    check(await trigger.evaluate(el => document.activeElement === el), "取消未回焦");
+    await trigger.click();
+    await page.getByRole("option", { name: "备用模型" }).click();
+    check(await page.getByLabel("画面描述").inputValue() === draft, "切换模型丢失草稿");
     await button(`确认${mode}`).click();
     await button("重试原请求").waitFor();
     await page.reload();
-    await button(`${mode}提示词`).click();
-    check(await page.getByLabel("创作想法").inputValue() === "帆船", "刷新丢失了原草稿");
+    if (draft) {
+      await page.getByText("查看原请求").click();
+      check((await page.locator(".prompt-buttons details").innerText()).includes(draft), "刷新丢失了原草稿");
+    }
     await button("重试原请求").click();
     await page.getByText(/原请求已受理/).waitFor();
     check(requests[0] === requests[1], "重试改变了原请求");
+    check(JSON.parse(requests[0]).model_id === "备用模型", "未使用已确认的模型");
     await page.keyboard.press("Escape");
     await page.setViewportSize({ width: 700, height: 844 });
-    await button(`${mode}提示词`).click();
     await page.getByText(/原请求已受理/).waitFor();
     check(await button("重试原请求").count() === 0, "已受理后仍可重试");
     await button(`新建${mode}请求`).click();
     await button(`确认${mode}`).waitFor();
     check(requests.length === 2, "未确认就提交了新请求");
     await button(`确认${mode}`).click();
-    await button("采用提示词").click();
-    check(requests.length === 3 && JSON.parse(requests[2]).request_id !== JSON.parse(requests[0]).request_id,
+    await button("撤销").click();
+    check(await page.getByLabel("画面描述").inputValue() === draft, "撤销丢失原文");
+    await button(draft ? "优化描述" : "帮我构思").click();
+    await button(`确认${mode}`).click();
+    await button("重新生成").click();
+    await button("取消").click();
+    check(requests.length === 4, "取消重新生成不应增加请求");
+    await button("采用").click();
+    check(JSON.parse(requests[2]).request_id !== JSON.parse(requests[0]).request_id,
       "新请求未独立提交");
     check(await page.getByLabel("画面描述").inputValue() === "逆光下的帆船", "采用后未回填");
   }
+  recover = true;
+  requests.length = 0;
+  await button("优化描述").click();
+  await button("确认优化").click();
+  await button("重试原请求").waitFor();
+  await page.reload();
+  await button("重试原请求").click();
+  await button("撤销").click();
+  check(await page.getByLabel("画面描述").inputValue() === "逆光下的帆船", "恢复成功后撤销丢失原文");
 }
