@@ -1,0 +1,40 @@
+name: SWR v0.1.62
+on:
+  push:
+    branches: [ops/swr-v062]
+permissions: {}
+jobs:
+  mirror:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - source: backend
+            target: api
+            digest: sha256:21f712be0f626dd3f123165cd0f0a16864e70cef0eecb35320ea1b4c29e505d6
+          - source: web
+            target: web
+            digest: sha256:4f61beaf0e85ff3a77280f3b3f20b1dc953c831c1ba3e01252ec0ea3a4b10c7b
+    steps:
+      - run: command -v skopeo || (sudo apt-get update && sudo apt-get install -y skopeo)
+      - name: Login to SWR
+        env:
+          SWR_USER: ${{ secrets.SWR_USERNAME }}
+          SWR_PASSWORD: ${{ secrets.SWR_PASSWORD }}
+        run: >-
+          printf '%s' "$SWR_PASSWORD" | skopeo login
+          --authfile "$RUNNER_TEMP/auth.json" -u "$SWR_USER"
+          --password-stdin swr.cn-south-1.myhuaweicloud.com
+      - name: Copy and verify immutable image
+        env:
+          REGISTRY_AUTH_FILE: ${{ runner.temp }}/auth.json
+        run: |
+          set -euo pipefail
+          src="ghcr.io/pengggxp/rag-${{ matrix.source }}@${{ matrix.digest }}"
+          dst="swr.cn-south-1.myhuaweicloud.com/str1ct/zhiku-${{ matrix.target }}:v0.1.62"
+          skopeo --override-os linux --override-arch amd64 copy \
+            --retry-times 2 --preserve-digests "docker://$src" "docker://$dst"
+          actual=$(skopeo inspect --raw "docker://$dst" | shasum -a 256 | cut -d' ' -f1)
+          test "sha256:$actual" = '${{ matrix.digest }}'
