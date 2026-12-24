@@ -154,7 +154,7 @@ export function WillowExplorer({ select }: { select?: (item: api.ResourceFile) =
     const controller = new AbortController();
     void api.storageAllowances().then((value) => { if (!controller.signal.aborted) setQuota(value); }).catch(() => {});
     return () => controller.abort();
-  }, []);
+  }, [scope, uploads.uploadRevision]);
 
   const refreshPager = useCallback((path: string) => {
     const state = cursors.current.get(path);

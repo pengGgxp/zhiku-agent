@@ -325,7 +325,13 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
     return () => { clearTimeout(timer); controller.abort(); };
   }, [session?.user.id, path, query, source, sort, select]);
   useEffect(() => { try { setView(localStorage.getItem(`resource-view:${session?.user.id}`) === "list" ? "list" : "grid"); } catch {} }, [session?.user.id]);
-  useEffect(() => { if (select || !session) return; const controller = new AbortController(); void request<StorageAllowances>("/storage/allowances", { signal: controller.signal }).then(value => !controller.signal.aborted && setQuota(value)).catch(() => {}); return () => controller.abort(); }, [session?.user.id, select]);
+  useEffect(() => {
+    if (select || !session) return;
+    const controller = new AbortController();
+    void request<StorageAllowances>("/storage/allowances", { signal: controller.signal })
+      .then(value => !controller.signal.aborted && setQuota(value)).catch(() => {});
+    return () => controller.abort();
+  }, [session?.user.id, select, uploads.uploadRevision]);
   useEffect(() => { if (editingAddress) { addressInput.current?.focus(); if (selectAddress.current) addressInput.current?.select(); } }, [editingAddress]);
 
   function editAddress() {

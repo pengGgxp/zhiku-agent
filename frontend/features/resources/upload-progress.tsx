@@ -15,6 +15,7 @@ type Task = { file: File; directory: string; bytes: number; confirming?: boolean
 
 export function useResourceUploads(account: string, refresh: (path: string) => Promise<unknown>) {
   const [task, setTask] = useState<Task>();
+  const [uploadRevision, setUploadRevision] = useState(0);
   const active = useRef<AbortController | null>(null);
   const publishing = useRef(false);
   useEffect(() => () => active.current?.abort("pause"), [account]);
@@ -55,6 +56,7 @@ export function useResourceUploads(account: string, refresh: (path: string) => P
       setTask(undefined);
     } finally {
       if (active.current === controller) active.current = null;
+      setUploadRevision(previous => previous + 1);
       await refresh(directory);
     }
   }
@@ -67,5 +69,5 @@ export function useResourceUploads(account: string, refresh: (path: string) => P
     </> : task.error && <button type="button" className="secondary" onClick={() => task.retry()}>重试</button>}
     {!task.confirming && <button type="button" className="secondary" onClick={cancel}>{task.error ? "关闭" : "取消"}</button>}
   </div>;
-  return { upload, panel, busy: !!task };
+  return { upload, panel, busy: !!task, uploadRevision };
 }
