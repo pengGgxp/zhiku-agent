@@ -1,3 +1,5 @@
+界面开发与验收只遵循 [有谱 UI/UX 规范](../docs/ui-ux-spec.md)。
+
 <!-- BEGIN:nextjs-agent-rules -->
 
 ## This is NOT the Next.js you know

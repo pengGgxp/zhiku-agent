@@ -1,6 +1,6 @@
 /** 站点审计内容组件（`/admin/audit`）。
  *
- * 依据 docs/admin-experience.md 第 3、7、8 节：只读列表，筛选值与 URL 双向同步
+ * 依据 docs/ui-ux-spec.md：只读列表，筛选值与 URL 双向同步
  * （刷新/前进后退恢复筛选，提交写回，变化后回到第一页），空态与分页沿用后台统一控件。
  * 页面装配由 app/admin/audit/page.tsx 负责，本组件只负责内容区。
  */

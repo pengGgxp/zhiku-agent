@@ -8,7 +8,7 @@ import { ReactNode } from "react";
  * 项目统一的按压反馈。
  *
  * 数值直接取自 Animate UI 的动效令牌，避免在业务组件里散落临时弹簧参数
- * （见 docs/design-system.md 4.1）。
+ * （见 docs/ui-ux-spec.md）。
  */
 export const springPress = {
   whileTap: { scale: scale.press },

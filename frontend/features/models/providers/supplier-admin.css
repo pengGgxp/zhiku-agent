@@ -636,7 +636,7 @@
   margin-top: 4px;
 }
 
-/* 折叠线索是可点控件，窄屏触控目标至少 44px（ui-ux-spec 第 99 行）。 */
+/* 折叠线索是可点控件，窄屏触控目标至少 44px（docs/ui-ux-spec.md）。 */
 .supplier-removal-clues summary {
   display: flex;
   align-items: center;

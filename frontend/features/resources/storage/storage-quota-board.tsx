@@ -2,7 +2,7 @@
  *
  * 管理员维护免费额度、下载额度与存储/下载套餐，可按成本试算售价。套餐价格独立于
  * 平台价模板，不自动修改已发布售价；保存失败保留草稿、版本冲突提示重新加载
- * （docs/admin-experience.md 第 5、7 节，docs/storage-packages.md）。业务实现集中在此，页面只做装配。
+ * （docs/ui-ux-spec.md，docs/storage-packages.md）。业务实现集中在此，页面只做装配。
  */
 
 "use client";

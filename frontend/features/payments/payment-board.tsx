@@ -1,6 +1,6 @@
 /** 支付设置内容组件（`/admin/payments`）。
  *
- * 依据 docs/payment-settings.md 与 docs/admin-experience.md 第 7、8 节：
+ * 依据 docs/payment-settings.md 与 docs/ui-ux-spec.md：
  * - 「充值与付款方式」统一维护档位、自定义充值与付款方式；「支付 FM / 易支付」
  *   只管理商户凭据、启停与官网入口，报价与付款方式不在此重复维护；
  * - 敏感字段（商户密钥、RSA 私钥/公钥）只回显「已配置」，留空保留，清除必须显式确认；

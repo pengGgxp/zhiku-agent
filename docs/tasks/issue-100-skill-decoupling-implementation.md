@@ -119,7 +119,7 @@
 
 浏览器脚本：`frontend/tests/browser/*.acceptance.js`。在临时本地账号已登录的 Playwright CLI session 执行 `run-code --filename <脚本>`；脚本拒绝非 localhost 页面及不匹配账号。文件脚本使用唯一临时目录；Skill 脚本仅清理该脚本已知的临时包，以支持重复验收。运行准备和限制见 `workspace-file-acceptance.md`。
 
-截图在忽略的 `output/playwright/`：1440/700/390 的 grid/list 共六张，以及 skill-directory、conflict-recovery、390-touch-menu、390-editor、viewer。均逐张查看，记录于根 `design-qa.md`，不将截图存在等同于自动通过。
+截图在忽略的 `output/playwright/`：1440/700/390 的 grid/list 共六张，以及 skill-directory、conflict-recovery、390-touch-menu、390-editor、viewer。均逐张查看，不将截图存在等同于自动通过。
 
 ## 验证边界及人工 review
 

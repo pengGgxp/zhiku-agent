@@ -1,33 +1,7 @@
-<!doctype html><html lang="zh-CN"><meta charset=utf-8><title>有谱 · 工作空间</title>
+<!doctype html><html lang="zh-CN"><link rel="stylesheet" href="base.css"><meta charset=utf-8><title>有谱 · 工作空间</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" href="data:,">
-<style>
-*{box-sizing:border-box}body{margin:0;--paper:#fff;--side:#f6f6f7;--ink:#212124;--mid:#707078;--line:#e6e6e8;--chip:#eaeaec;display:grid;grid-template-columns:224px 1fr;height:100vh;color:var(--ink);background:var(--paper);font:14px "Segoe UI","Microsoft YaHei",sans-serif}
-body:has(:target){--paper:#191a1c;--side:#131416;--ink:#f3f3f4;--mid:#a3a4ab;--line:#343538;--chip:#292b2f}
-aside{background:var(--side);padding:20px 12px;display:flex;flex-direction:column;border-right:1px solid var(--line)}
-aside div,header,nav,footer,section,article,button,a{display:flex;align-items:center;gap:10px}
-aside div{padding:11px 13px;border-radius:9px}aside div:nth-child(5){background:var(--chip);font-weight:600}
-aside div:first-child{font-weight:bold;font-size:17px;padding-top:0;margin-bottom:24px}
-aside small{margin:36px 13px 8px}small,time,span{color:var(--mid);font-size:13px;font-weight:400}
-aside p{margin:0;padding:10px 14px;font-size:13px;color:var(--mid)}
-aside div:last-child{margin-top:auto}i{display:grid;place-items:center;width:29px;height:29px;border-radius:50%;background:#dae5ff;color:#325198;font:600 13px system-ui}
-header{padding:0 28px;height:66px;font-weight:600}a{margin-left:auto;color:var(--mid);text-decoration:none}
-main{min-width:0}section{margin:24px 3.6% 19px}h1{font-size:25px;letter-spacing:-1px;margin:0 20px 0 0}
-button{background:none;font:inherit;border:0;padding:8px 12px;border-radius:9px;color:inherit;white-space:nowrap}
-section button:first-of-type{background:var(--chip)}section button:last-child{margin-left:auto;border:1px solid var(--line)}
-nav{margin:0 3.6% 14px;font-size:14px}nav time{margin-left:auto}
-.grid{margin:0 3.6%;display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
-figure{margin:0;border-radius:13px;overflow:hidden;position:relative;aspect-ratio:1.28;background:var(--side)}
-canvas{width:100%;height:100%}figure b{position:absolute;top:12px;right:12px;background:#13161c80;color:white;padding:7px;border-radius:50%;display:grid}
-figure b svg{fill:white}figure label{position:absolute;bottom:12px;left:12px;color:#fff;font:12px monospace;text-shadow:0 1px 4px #000}
-figure:last-child{display:grid;place-content:center;text-align:center;font-size:13px;color:var(--mid);background:radial-gradient(ellipse at bottom,#7989ff25,transparent 75%),var(--side)}
-figure em{width:24px;height:24px;border:2px solid #848bff38;border-top-color:#8295ff;border-right-color:#8295ff;margin:0 auto 12px;border-radius:50%}
-article{margin:36px auto 0;width:82%;max-width:960px;border-radius:22px;padding:19px 16px 14px;background:var(--paper);border:1px solid var(--line);box-shadow:0 5px 26px #0000000d,0 2px 5px #00000008;display:block}
-body:has(:target) article{background:#232427;border-color:#404146}
-article>div{display:flex;align-items:center;padding:0 6px;font-size:15px;gap:14px}article>div span{display:flex;align-items:center;gap:5px}
-footer{margin-top:24px;gap:1px;font-size:13px}footer button:last-child{margin-left:auto;background:var(--ink);color:var(--paper);border-radius:24px;padding:11px 18px}
-svg{flex-shrink:0}footer button{padding:8px;gap:6px}footer button:first-child{border:1px solid var(--line);border-radius:50%;margin-right:6px}
-</style><aside id="dark"><div><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-layers lucide-layers-3" aria-hidden="true"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"></path><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"></path><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"></path></svg> 有谱 <a href="#"><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-panel-left lucide-sidebar" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M9 3v18"></path></svg></a></div>
+<aside id="dark"><div><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-layers lucide-layers-3" aria-hidden="true"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"></path><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"></path><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"></path></svg> 有谱 <a href="#"><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-panel-left lucide-sidebar" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M9 3v18"></path></svg></a></div>
 <div><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-square-pen lucide-pen-box lucide-edit lucide-pen-square" aria-hidden="true"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"></path></svg>新建对话</div><div><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-library" aria-hidden="true"><path d="m16 6 4 14"></path><path d="M12 6v14"></path><path d="M8 8v12"></path><path d="M4 4v16"></path></svg>知识库</div><div><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-folder-open" aria-hidden="true"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path></svg>我的资源</div><div><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-images" aria-hidden="true"><path d="m22 11-1.296-1.296a2.4 2.4 0 0 0-3.408 0L11 16"></path><path d="M4 8a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2"></path><circle cx="13" cy="7" r="1" fill="currentColor"></circle><rect x="8" y="2" width="14" height="14" rx="2"></rect></svg>图片工作台</div>
 <small>最近使用</small><p>星球系列 · 海报探索</p><p>户外品牌视觉提案</p><p>春季发布会资料整理</p><p>产品摄影参考</p>
 <div><i>林</i>林一 <a href="#dark"><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-settings" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"></path><circle cx="12" cy="12" r="3"></circle></svg></a></div></aside>
@@ -57,34 +31,7 @@ for(let j=0;j<2400;j++){g.fillStyle=light+'22';g.fillRect(rnd()*768,410+rnd()*19
 let d=g.getImageData(0,0,768,600);for(let j=0;j<d.data.length;j+=4){let v=(rnd()-.5)*16;for(let k=0;k<3;k++)d.data[j+k]+=v}g.putImageData(d,0,0)
 })
 </script>
-<style>
-aside div:nth-child(5){background:none;font-weight:400}
-aside div[role=button],button{cursor:pointer}
-aside div[role=button]:hover,aside div.current,aside div:nth-child(5).current{background:var(--chip);font-weight:600}
-[hidden]{display:none!important}
-.home{width:min(790px,90%);margin:clamp(80px,22vh,240px) auto 0}
-.home h1{font-size:30px;text-align:center;font-weight:550;margin:0 0 28px}
-.home article{width:100%;margin:0}
-textarea,input{background:transparent;border:0;outline:none;color:inherit;font:inherit;resize:none}
-textarea{width:100%;padding:4px 8px;font-size:16px}
-.home article:focus-within{border-color:var(--mid)}
-.suggest{display:flex;justify-content:center;gap:10px;margin:22px auto;flex-wrap:wrap}
-.suggest button{border:1px solid var(--line);border-radius:22px;color:var(--mid);font-size:13px}
-.suggest button:hover,.entry:hover{background:var(--side);color:var(--ink)}
-.library{width:min(960px,90%);margin:6vh auto}
-.library section{margin:0 0 36px}
-.library section button:last-child{background:var(--ink);color:var(--paper);border-radius:22px;padding:10px 18px}
-.search{display:flex;align-items:center;gap:9px;margin-left:auto;background:var(--side);border-radius:9px;padding:10px 14px;color:var(--mid)}
-.library section button{margin-left:0!important}
-.entry{display:grid;grid-template-columns:2.5fr 1fr 1fr 1fr 30px;align-items:center;border-bottom:1px solid var(--line);padding:21px 12px}
-.entry>div{display:flex;align-items:center;gap:14px;font-weight:500}
-.entry i{background:var(--chip);color:var(--ink);border-radius:10px;width:40px;height:40px}
-.entry b{font-weight:400;font-size:13px}
-.entry b:before{content:"";display:inline-block;width:6px;height:6px;margin-right:8px;background:#43b789;border-radius:50%;vertical-align:middle}
-.entry b.wait:before{background:#8e91ef}
-.head{padding-block:12px;color:var(--mid);font-size:13px}
-@media(max-width:900px){body{grid-template-columns:160px 1fr}.entry{grid-template-columns:2fr 1fr 1fr}.entry>:nth-child(n+4){display:none}.library section,footer{flex-wrap:wrap}.grid{grid-template-columns:repeat(2,1fr)}}
-</style>
+
 <script>
 const pick=s=>document.querySelector(s)
 const icons=new Map([...document.querySelectorAll('svg')].flatMap(icon=>[...icon.classList].map(key=>[key,icon.outerHTML])))
@@ -115,3 +62,4 @@ switchTo(1)
 <link rel="stylesheet" href="ux.css">
 <dialog aria-labelledby="title"><form><h2 id="title"></h2><div id="body"></div><footer><button type="button" onclick="this.closest('dialog').close()">关闭</button></footer></form></dialog>
 <script src="ux.js"></script>
+<script src="scenes.js"></script>

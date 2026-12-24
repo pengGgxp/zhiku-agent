@@ -1,6 +1,6 @@
 /** 站点认证与登录内容组件（`/admin/auth`）。
  *
- * 依据 docs/admin-experience.md 第 7、8 节与 docs/authentication-upgrade.md：
+ * 依据 docs/ui-ux-spec.md与 docs/authentication-upgrade.md：
  * - 保留邮箱服务、微信登录、认证策略三个配置区与测试投递；
  * - 敏感字段（SMTP 密码、森遇 AppKey）只回显「已配置」，留空保留，清除必须显式确认；
  * - 表单有未保存改动时接入后台统一未保存拦截，避免误关或误跳丢草稿；

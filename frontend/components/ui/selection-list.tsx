@@ -9,7 +9,7 @@ import { blur, scale, spring, transition } from "@animate-ui/react/utils/motion"
  * 锚定列表与输入补全共用的滑动高亮。
  *
  * 模型选择、搜索筛选、搜索结果和 `@`、`/` 补全使用同一种“当前项在条目间滑动”的反馈
- * （设计规范第 6.4 节 `spring.highlight`）。本组件只组合 Animate UI 的 Highlight，
+ * （`spring.highlight`）。本组件只组合 Animate UI 的 Highlight，
  * 不接管选中、键盘导航或数据加载；与历史对话菜单一样采用逐项渲染的共享布局高亮，
  * 弹出层缩放展开期间不会因测量坐标而错位。
  *

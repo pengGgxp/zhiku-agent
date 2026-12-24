@@ -209,7 +209,7 @@ function gallery(group,choosing=false){
     }))
     const save=make('a','保存图片')
     save.href=img.src;save.download=img.alt+'.png'
-    item.append(save);pair.append(item)
+    item.append(button('编辑图片',()=>editArt(card)),save);pair.append(item)
   })
   openBox(choosing?'选择参考图':group.length>1?'并排比较':'查看图片',pair,null,null,true)
 }
