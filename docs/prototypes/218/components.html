@@ -1,0 +1,125 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>有谱 · 组件中心</title>
+<link rel="icon" href="data:,"><link rel="stylesheet" href="base.css"><link rel="stylesheet" href="ux.css">
+<body class="catalog"><main>
+<header id="dark"><a href="index.html" id="back">← 工作空间</a>有谱　/　组件中心<button id="theme">切换外观</button></header>
+<h1>组件中心</h1>
+<div class="line" role="tablist" aria-label="组件分类">
+<button role="tab">基础控件</button><button role="tab">输入与选择</button><button role="tab">反馈与浮层</button><button role="tab">数据与列表</button>
+</div>
+<div role="tabpanel">
+<h2>操作</h2>
+<div class="line"><button class="primary" id="submit">保存修改</button><button aria-pressed="false" id="pin">置顶</button><button disabled>无权编辑</button><button data-hint="复制标题" id="copy">复制</button></div>
+<output id="result"></output>
+<h2>文字与状态</h2>
+<div class="line"><strong>品牌视觉与设计规范</strong><span>刚刚更新</span><span style="color:var(--success)">✓ 可检索</span><span role="alert">上传失败</span></div>
+<h2>常用场景</h2>
+<details><summary>展开查看操作说明</summary>用 Tab 移动焦点，按空格切换置顶。切换外观后当前选择会保留。</details>
+</div>
+<div role="tabpanel" hidden>
+<h2>字段与校验</h2>
+<form id="example" class="line"><label>名称<input id="name" required aria-describedby="error" placeholder="知识库名称"></label><label>所有者<input readonly value="林一"></label><button class="primary">创建</button></form>
+<div id="error" role="alert"></div>
+<div class="line"><label><input type="radio" name="scope" checked>全部资料</label><label><input type="radio" name="scope">已选资料</label><label><input type="checkbox" role="switch" checked>自动保存</label></div>
+<div class="line"><label>排序<select><option>最近使用</option><option>按名称</option></select></label><label><input type="checkbox">文档</label><label><input type="checkbox">图片</label></div>
+</div>
+<div role="tabpanel" hidden>
+<h2>异步状态</h2>
+<div class="line" id="states"><button>加载中</button><button>空白</button><button>失败</button><button>无权限</button><button>成功</button></div>
+<div id="state" role="status"></div>
+<h2>确认与通知</h2>
+<div class="line"><button id="remove">删除文档</button><button id="toast">显示通知</button></div>
+</div>
+<div role="tabpanel" hidden>
+<h2>资料列表</h2>
+<div class="line"><label>搜索资料<input type="search" id="query"></label><button id="clear">清空搜索</button><button id="sort">名称 ↑</button></div>
+<div id="rows"></div><output id="total"></output>
+</div>
+</main>
+<dialog aria-labelledby="heading"><form method="dialog"><h2 id="heading">删除《品牌规范.pdf》？</h2>删除后无法恢复。<footer><button autofocus>取消</button><button value="delete">确认删除</button></footer></form></dialog>
+<output class="notice"></output>
+<script>
+const $=s=>document.querySelector(s)
+function theme(dark){
+  location.hash=dark?'dark':''
+  localStorage.setItem('218-theme',location.hash)
+  $('#back').href='index.html'+location.hash
+}
+theme(location.hash||localStorage.getItem('218-theme'))
+$('#theme').onclick=()=>theme(!location.hash)
+const tabs=[...document.querySelectorAll('[role=tab]')]
+const panels=[...document.querySelectorAll('[role=tabpanel]')]
+function select(active){
+  tabs.forEach((tab,i)=>{
+    tab.tabIndex=i===active?0:-1
+    tab.setAttribute('aria-selected',i===active)
+    panels[i].hidden=i!==active
+  })
+}
+tabs.forEach((tab,i)=>{
+  tab.id='t'+i;panels[i].id='p'+i
+  tab.setAttribute('aria-controls',panels[i].id);panels[i].setAttribute('aria-labelledby',tab.id)
+  tab.onclick=()=>select(i)
+  tab.onkeydown=e=>{
+    const target={Home:0,End:3,ArrowLeft:(i+3)%4,ArrowRight:(i+1)%4}[e.key]
+    if(target!==undefined){e.preventDefault();select(target);tabs[target].focus()}
+  }
+})
+select(0)
+let timer
+function toast(text){
+  clearTimeout(timer);$('.notice').textContent=text
+  timer=setTimeout(()=>$('.notice').textContent='',2000)
+}
+$('#submit').onclick=({target})=>{
+  target.disabled=true;target.textContent='保存中…'
+  setTimeout(()=>{target.disabled=false;target.textContent='保存修改';toast('已保存')},1000)
+}
+$('#pin').onclick=({target})=>target.ariaPressed=String(target.ariaPressed!=='true')
+$('#copy').onclick=async()=>{
+  try{await navigator.clipboard.writeText('品牌视觉与设计规范');toast('标题已复制')}
+  catch{toast('无法复制，请手动选择标题')}
+}
+$('#example').onsubmit=e=>{
+  e.preventDefault()
+  const ok=$('#name').value.trim().length>=2
+  $('#name').ariaInvalid=String(!ok)
+  $('#error').textContent=ok?'':'名称至少需要两个字符'
+  if(ok)toast('已创建');else $('#name').focus()
+}
+function state(i){
+  const box=$('#state')
+  box.className=i===0?'skeleton':''
+  box.textContent=['正在加载','暂无文档','加载失败','没有查看权限','已加载 3 份资料'][i]
+  if(i===2){
+    const retry=document.createElement('button');retry.textContent='重试'
+    retry.onclick=()=>{state(0);setTimeout(()=>{if(box.className)state(4)},700)}
+    box.append(retry)
+  }
+}
+;[...$('#states').children].forEach((b,i)=>b.onclick=()=>state(i))
+state(0)
+$('#toast').onclick=()=>toast('已保存')
+const modal=$('dialog')
+$('#remove').onclick=()=>{modal.returnValue='';modal.showModal()}
+modal.onclose=()=>{if(modal.returnValue==='delete')toast('示例文档已删除')}
+const chosen=new Set(),files=['品牌规范.pdf','发布会提纲.md','年度品牌设计与调研成果归档_最终修订版本_2026_12_24_附件.docx']
+files.sort((a,b)=>a.localeCompare(b,'zh'))
+function render(){
+  const rows=$('#rows');rows.replaceChildren()
+  for(const name of files.filter(f=>f.includes($('#query').value.trim()))){
+    const row=document.createElement('div'),label=document.createElement('label'),input=document.createElement('input')
+    row.className='line';input.type='checkbox';input.checked=chosen.has(name)
+    input.onchange=()=>{if(input.checked)chosen.add(name);else chosen.delete(name);total()}
+    label.append(input,name);row.append(label);rows.append(row)
+  }
+  if(!rows.children.length)rows.textContent='没有匹配的资料'
+  total()
+}
+function total(){$('#total').textContent=`共 ${files.length} 份 · 已选 ${chosen.size} 份`}
+$('#query').oninput=render
+$('#clear').onclick=()=>{$('#query').value='';render();$('#query').focus()}
+$('#sort').onclick=({target})=>{files.reverse();target.textContent=target.textContent==='名称 ↑'?'名称 ↓':'名称 ↑';render()}
+render()
+</script></body></html>

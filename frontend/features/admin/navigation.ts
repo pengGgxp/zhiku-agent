@@ -2,7 +2,7 @@
 //
 // 这里是后台导航的唯一事实来源：分组、目标路由、图标标识与「最具体匹配」高亮规则。
 // 壳体组件只负责渲染与交互，路由归属判定全部集中在本文件，便于单测与跨任务复用。
-// 依据：docs/tasks/admin-center.md 的导航与路由映射、docs/admin-experience.md 第 2 节。
+// 依据：docs/tasks/admin-center.md 的导航与路由映射、docs/ui-ux-spec.md。
 //
 // 约束：
 // - 一个写操作只有一个日常入口，因此每个目标路由只出现一次；
@@ -151,7 +151,7 @@ export function legacyNavTarget(pathname: string): string | null {
 /**
  * 解析当前路径唯一对应的导航项路由。
  *
- * 规则（docs/admin-experience.md 第 2 节）：
+ * 规则（docs/ui-ux-spec.md）：
  * 1. 候选集合同时包含导航路由与旧入口前缀，命中多项时取最具体匹配（路由最长者），
  *    例如 `/admin/unified-models/{id}/pricing` 归「标准模型」而不是更短的 `/admin`；
  * 2. 旧入口比所属导航项更具体时按归属映射落到目标项，例如

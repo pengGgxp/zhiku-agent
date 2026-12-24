@@ -39,7 +39,7 @@ npx --yes --package @playwright/cli playwright-cli -s=<session> run-code --filen
 
 如本机下载管理器拦截 ZIP，使用 Playwright 独立 Chromium，保持应用 CORS 配置不变；本次下载已经以独立 Chromium 的真实按钮和 download 事件验证。不能只把 API 返回 200 当作按钮下载成功。
 
-脚本通过后逐张查看 `output/playwright/issue100-*.png`：三种宽度的卡片/列表、触控菜单/编辑器、viewer、Skill 路径及冲突恢复。页面总宽度不得溢出，长名称仍可通过真实路径定位，焦点/键盘/错误恢复需通过交互断言。具体结果见 `issue-100-skill-decoupling-implementation.md` 与根 `design-qa.md`。
+脚本通过后逐张查看 `output/playwright/issue100-*.png`：三种宽度的卡片/列表、触控菜单/编辑器、viewer、Skill 路径及冲突恢复。页面总宽度不得溢出，长名称仍可通过真实路径定位，焦点/键盘/错误恢复需通过交互断言。具体结果见 `issue-100-skill-decoupling-implementation.md`。
 
 ## 明确未验证的边界
 

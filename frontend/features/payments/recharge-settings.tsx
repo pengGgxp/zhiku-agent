@@ -1,6 +1,6 @@
 /** 充值与付款方式内容组件（支付页「充值与付款方式」页签）。
  *
- * 依据 docs/payment-settings.md 与 docs/admin-experience.md 第 7、8 节：
+ * 依据 docs/payment-settings.md 与 docs/ui-ux-spec.md：
  * - 档位与付款方式在同一处维护，保留原有增删、启停与版本冲突保护；
  * - 保存失败保留输入并给出可执行原因，不把失败显示为成功；
  * - 与支付页共用同一份未保存拦截，切换渠道前先确认放弃。

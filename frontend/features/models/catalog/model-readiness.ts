@@ -3,7 +3,7 @@
 // 类型与数据访问统一来自 `frontend/lib/unified-models`，本文件只放界面需要的
 // 中文文案与展示排序，不重复定义 DTO，也不在此做任何写操作。
 //
-// 产品边界（docs/admin-model-api.md、docs/admin-experience.md）：
+// 产品边界（docs/admin-model-api.md、docs/ui-ux-spec.md）：
 // - 就绪是**站点级**判定，来自后端按实际线路、能力配置、凭据与售价计算，
 //   界面不自行推断「能调用」，也不把线路成本存在当作已开放。
 // - 状态除颜色外必须带文字表达，原因码统一翻译成可执行的中文提示。

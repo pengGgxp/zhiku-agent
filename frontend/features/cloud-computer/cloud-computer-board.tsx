@@ -2,7 +2,7 @@
  *
  * 管理员配置阿里云 Agent Sandbox 的地域、模板、规格、计费与访问限制，检查连接不启动
  * 收费环境。清除密钥需确认并会停用新环境开放；保存失败保留草稿、版本冲突提示重新加载
- * （docs/admin-experience.md 第 5、7 节，docs/cloud-computer.md）。业务实现集中在此，页面只做装配。
+ * （docs/ui-ux-spec.md，docs/cloud-computer.md）。业务实现集中在此，页面只做装配。
  */
 
 "use client";

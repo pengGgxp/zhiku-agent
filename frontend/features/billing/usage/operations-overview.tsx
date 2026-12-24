@@ -1,6 +1,6 @@
 /** 后台概览内容组件（`/admin`）。
  *
- * 依据 docs/admin-experience.md 第 3 节与 docs/admin-operations-api.md：
+ * 依据 docs/ui-ux-spec.md与 docs/admin-operations-api.md：
  * 首屏优先给可扫读的今日指标、账号状态、站点就绪、可执行待办与服务状态；
  * 只读，不做写操作。口径说明紧跟数字，避免管理员误读。
  * 页面装配由 app/admin/page.tsx 负责，本组件只负责内容区。

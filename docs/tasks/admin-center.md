@@ -3,7 +3,7 @@
 - 任务：`task-90`；用户已批准以下四阶段本地重构。本提交只记录阶段一的范围与验收，不代表原型、实现或联调已交付。
 - 工作树：`E:\rag-admin-center`，分支 `codex/admin-center`，基线 `7703d9e`（来自 `E:\rag-unified-models`）。不在 `E:\rag` 或其他工作树开发。
 - 目标：管理员从概览找到待处理事项，从标准模型找到当前售价、供应成本、线路和历史用量，从供应商安全地配置线路；不再为同一价格维护两份表单。
-- 基线：[产品能力底线](../../RAG_PLATFORM_FEATURE_BASELINE.md)、[统一模型与计费](../unified-models.md)、[模型定价与公开导入](../model-pricing.md)、[供应商与线路](../model-connections.md)、[产品体验规范](../ui-ux-spec.md)、[设计系统](../design-system.md)、[后端模块归属](../backend-architecture.md)。
+- 基线：[产品能力底线](../../RAG_PLATFORM_FEATURE_BASELINE.md)、[统一模型与计费](../unified-models.md)、[模型定价与公开导入](../model-pricing.md)、[供应商与线路](../model-connections.md)、[产品体验规范](../ui-ux-spec.md)、[后端模块归属](../backend-architecture.md)。
 
 ## 四阶段范围
 
