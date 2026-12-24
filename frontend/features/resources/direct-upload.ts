@@ -40,20 +40,20 @@ function put(url: string, blob: Blob, signal: AbortSignal, progress: (bytes: num
 }
 
 export async function directUpload<T>(file: File, account: string, target: Destination,
-  signal: AbortSignal, progress: (bytes: number) => void): Promise<T> {
+  signal: AbortSignal, progress: (bytes: number) => void, confirming = () => {}): Promise<T> {
   if (!file.size) throw new Error("文件为空，请重新选择");
   const key = checkpointKey(file, account, target);
   if (active.has(key)) throw new Error("此文件正在上传");
   active.add(key);
   try {
-    return await transfer<T>(key, file, target, signal, progress);
+    return await transfer<T>(key, file, target, signal, progress, confirming);
   } finally {
     active.delete(key);
   }
 }
 
 async function transfer<T>(key: string, file: File, target: Destination,
-  signal: AbortSignal, progress: (bytes: number) => void): Promise<T> {
+  signal: AbortSignal, progress: (bytes: number) => void, confirming: () => void): Promise<T> {
   let checkpoint: Checkpoint = { id: crypto.randomUUID(), hashes: {} };
   try {
     const saved = JSON.parse(sessionStorage.getItem(key) || "null");
@@ -71,6 +71,7 @@ async function transfer<T>(key: string, file: File, target: Destination,
     } catch { /* 不阻塞传输。 */ }
   }
   const root = `/file-uploads/${checkpoint.id}`;
+  let submitted = false;
   save();
   try {
     // 等待创建回执后再取消，避免清理请求先于预占到达。
@@ -78,7 +79,6 @@ async function transfer<T>(key: string, file: File, target: Destination,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ...target, request_id: checkpoint.id, filename: file.name, size_bytes: file.size }) });
     signal.throwIfAborted();
-    if (session.result) { save(true); return session.result; }
     const uploaded = new Set(session.parts);
     const count = Math.ceil(file.size / session.part_size);
     let done = 0;
@@ -89,10 +89,10 @@ async function transfer<T>(key: string, file: File, target: Destination,
       // 逐片核对重新选择的文件，防止同名、同大小和相同修改时间造成内容拼接。
       const hash = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
       const digest = Array.from(new Uint8Array(hash), v => v.toString(16).padStart(2, "0")).join("");
-      if (session.sealed || uploaded.has(number)) {
+      if (session.result || session.sealed || uploaded.has(number)) {
         if (checkpoint.hashes[number] !== digest) {
           save(true);
-          await request(root, { method: "DELETE" });
+          if (!session.result) await request(root, { method: "DELETE" });
           throw new Error("文件内容已变化，请重试以重新上传");
         }
       } else {
@@ -104,15 +104,27 @@ async function transfer<T>(key: string, file: File, target: Destination,
       done += blob.size;
       progress(done);
     }
-    const result = await request<T>(`${root}/complete`, { method: "POST", signal });
+    signal.throwIfAborted();
+    if (session.result) { save(true); return session.result; }
+    // 提交后只能核实结果，断开浏览器请求无法撤销服务端覆盖。
+    submitted = true;
+    confirming();
+    const result = await request<T>(`${root}/complete`, { method: "POST" }).catch(async cause => {
+      if (cause instanceof ApiError && cause.status >= 400 && cause.status < 500) throw cause;
+      const receipt = await request<{ result?: T }>(root);
+      if (receipt.result) return receipt.result;
+      throw cause;
+    });
     save(true);
     return result;
   } catch (cause) {
     if (cause instanceof ApiError && [404, 410].includes(cause.status) && !signal.aborted) {
       save(true);
-      if (cause.status === 410) return transfer(key, file, target, signal, progress);
+      if (cause.status === 410) return transfer(key, file, target, signal, progress, confirming);
     }
-    const discard = (signal.aborted && signal.reason !== "pause") || (cause instanceof ApiError && [409, 415, 422].includes(cause.status));
+    if (submitted && (!(cause instanceof ApiError) || !cause.status || cause.status >= 500))
+      throw new Error("暂时无法确认上传结果，请重试核对");
+    const discard = (!submitted && signal.aborted && signal.reason !== "pause") || (cause instanceof ApiError && [409, 415, 422].includes(cause.status));
     if (discard) save(true);
     await request(`${root}?resumable=${!discard}`, { method: "DELETE", keepalive: true }).catch(() => {});
     throw cause;

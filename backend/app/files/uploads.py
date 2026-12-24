@@ -207,6 +207,14 @@ def publish(db, access, row):
         "source_revision": ops.revision(head), "expected": row.revision}], update)
 
 
+@router.get("/{identifier}")
+def receipt(identifier: UUID, db=Depends(get_db), access=Depends(get_access)):
+    """等待正在发布的写入结束后只读核对回执，不重新预占。"""
+    with ops.workspace_lock(db, access.user_id):
+        row = owned(db, access, identifier)
+        return {"state": row.state, "result": row.result}
+
+
 @router.post("/{identifier}/complete")
 def complete(identifier: UUID, db=Depends(get_db), access=Depends(get_access)):
     with ops.workspace_lock(db, access.user_id):

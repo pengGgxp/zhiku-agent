@@ -62,3 +62,49 @@ test("取消聊天上传会中止传输、清理会话且不确认", async () =>
   assert.ok(!requests.some(([, url]) => url.endsWith("/complete")));
   assert.equal(storage.size, 0);
 });
+
+test("完成回执丢失后重新选择同名文件，只有全部分片一致才能复用", async () => {
+  for (const [content, matches] of [["abc", true], ["xyz", false]]) {
+    const { sent, ids } = browser();
+    const original = globalThis.fetch;
+    let completed = false;
+    globalThis.fetch = async (url, options) => {
+      if (url.endsWith("/complete")) completed = true;
+      if (completed && (options.method ?? "GET") === "GET") throw new Error("回执暂不可用");
+      if (completed && url.endsWith("/complete")) throw new Error("断线");
+      const response = await original(url, options);
+      if (url.endsWith("/file-uploads") && completed)
+        return Response.json({ ...await response.json(), parts: [], result: { id: "old" } });
+      return response;
+    };
+    const run = value => directUpload(new File([value], "a.txt", { lastModified: 42 }), "owner",
+      { source: "chat_upload" }, new AbortController().signal, () => {});
+    await assert.rejects(run("abc"), /核对/);
+    if (matches) assert.equal((await run(content)).id, "old");
+    else await assert.rejects(run(content), /文件内容已变化/);
+    assert.equal(ids[0], ids[1]);
+    assert.equal(sent.length, 1);
+  }
+});
+
+test("替换进入确认后不再接受取消，断线时只读核对完成结果", async () => {
+  const { requests } = browser();
+  const original = globalThis.fetch;
+  const controller = new AbortController();
+  let confirming = false;
+  globalThis.fetch = async (url, options) => {
+    if (url.endsWith("/complete")) {
+      assert.ok(confirming);
+      controller.abort();
+      assert.equal(options.signal.aborted, false);
+      throw new Error("回执丢失");
+    }
+    if ((options.method ?? "GET") === "GET") return Response.json({ state: "completed", result: { id: "replaced" } });
+    return original(url, options);
+  };
+  const result = await directUpload(new File(["abc"], "a.txt"), "owner",
+    { source: "resource_upload", conflict: "replace", revision: "original" }, controller.signal,
+    () => {}, () => { confirming = true; });
+  assert.equal(result.id, "replaced");
+  assert.ok(!requests.some(([method]) => method === "DELETE"));
+});

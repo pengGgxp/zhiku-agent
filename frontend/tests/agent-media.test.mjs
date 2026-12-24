@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { acceptsAttachments, mediaKind, modelMediaLabel, pdfModeLabel, planAttachments, validateMediaBatch } from "../features/chat/agent-media.ts";
+import { acceptsAttachments, mediaKind, modelMediaLabel, pdfModeLabel, planAttachments, plannedRouteSupportsTools, validateMediaBatch } from "../features/chat/agent-media.ts";
 
 test("视频以工作区附件发送，不要求原生视频或音频输入", () => {
   const model = { available: true, supports_attachments: true, input_modalities: [] };
@@ -20,6 +20,18 @@ const audio = { id: "audio", filename: "sound.wav", size_bytes: 10, content_type
 const pdf = { id: "pdf", filename: "sample.pdf", size_bytes: 10, content_type: "application/pdf", kind: "document", text_fallback_available: true };
 const scanned = { ...pdf, id: "scan", text_fallback_available: false };
 const MiB = 1024 * 1024;
+
+test("纯工作区引用可走文本工具线路，混合附件仍校验原生输入", () => {
+  const video = { id: "video", filename: "large.mp4", kind: "video", reference_only: true, size_bytes: 5120 * MiB };
+  const text = { ...model("text"), supports_tools: true, supports_attachments: false };
+  assert.equal(planAttachments([video], text, true).error, "");
+  assert.equal(plannedRouteSupportsTools([video], text, {}, true), true);
+  assert.match(planAttachments([video, image], text).error, /不支持附件/);
+  assert.equal(plannedRouteSupportsTools([video, image], text, {}, true), false);
+  const mixed = { ...text, input_modality_options: [text, { ...model("image"), supports_tools: false }] };
+  assert.equal(planAttachments([video, image], mixed).error, "");
+  assert.match(planAttachments([video, image], mixed, true).error, /工具/);
+});
 
 test("Agent 只读有效输入模态：旧图片开关不放行，显式禁用附件优先", () => {
   assert.match(planAttachments([image], { ...model("text"), supports_images: true }).error, /不支持图片/);

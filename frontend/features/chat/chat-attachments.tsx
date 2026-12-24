@@ -13,7 +13,7 @@ import { directUpload, discardUpload } from "../resources/direct-upload";
 import { UploadProgress } from "../resources/upload-progress";
 import { FilePreview, InlineFileImage } from "../resources/resource-preview";
 import { audioExtensions, documentExtensions, imageExtensions, videoExtensions } from "./attachment-formats";
-import { mediaKind, pdfModeLabel, supportsMedia, validateMediaBatch,
+import { mediaKind, pdfModeLabel, validateMediaBatch,
   type ChatAttachment, type MediaModel, type PdfInputMode } from "./agent-media";
 import { useAuth } from "../auth/session";
 // 资源选择器与正式资源页共用同一个组件。组件自身不带样式，页面那边是逐页
@@ -26,7 +26,7 @@ import "./chat-attachments.css";
 export type { ChatAttachment } from "./agent-media";
 type DraftAttachment = {
   key: string; file: File; attachment?: ChatAttachment; status: "uploading" | "ready" | "failed"; error?: string;
-  existing?: boolean; bytes?: number;
+  existing?: boolean; bytes?: number; confirming?: boolean;
 };
 const fileInfo = (file: File) => ({ name: file.name, size: file.size, contentType: file.type });
 function size(bytes: number) {
@@ -58,12 +58,13 @@ export function useChatAttachments() {
     setItems(values => values.map(value => value.key === item.key ? { ...value, bytes: 0, status: "uploading", error: undefined } : value));
     try {
       const attachment = await directUpload<ChatAttachment>(item.file, session?.user.id ?? "", { source: "chat_upload" },
-        controller.signal, bytes => setItems(values => values.map(value => value.key === item.key ? { ...value, bytes } : value)));
+        controller.signal, bytes => setItems(values => values.map(value => value.key === item.key ? { ...value, bytes } : value)),
+        () => setItems(values => values.map(value => value.key === item.key ? { ...value, confirming: true } : value)));
       if (epoch === revision.current && !controller.signal.aborted)
         setItems(values => values.map(value => value.key === item.key ? { ...value, attachment, status: "ready" } : value));
     } catch (error) {
       if (epoch === revision.current && !controller.signal.aborted)
-        setItems(values => values.map(value => value.key === item.key ? { ...value, status: "failed",
+        setItems(values => values.map(value => value.key === item.key ? { ...value, status: "failed", confirming: false,
           error: error instanceof Error ? error.message : "上传失败，请重试" } : value));
     } finally {
       if (controllers.current.get(item.key) === controller) controllers.current.delete(item.key);
@@ -80,7 +81,7 @@ export function useChatAttachments() {
   }
   function remove(item: DraftAttachment) {
     if (item.status === "failed") discardUpload(item.file, session.user.id, { source: "chat_upload" });
-    controllers.current.get(item.key)?.abort();
+    if (!item.confirming) controllers.current.get(item.key)?.abort();
     current.current = current.current.filter(value => value.key !== item.key);
     setItems(values => values.filter(value => value.key !== item.key));
   }
@@ -147,11 +148,11 @@ export function DraftAttachments({ items, disabled, onRemove, onRetry, modes }: 
     <span className="chat-attachment-thumb">{kind === "image" ? item.existing || item.file.size > 10 * 1024 ** 2 ? <FileImage size={22} /> : <LocalThumbnail file={item.file} />
       : kind === "audio" ? <FileAudio size={22} /> : kind === "video" ? <Film size={22} /> : <FileText size={22} />}</span>
     <span className="chat-attachment-copy"><strong title={item.file.name}>{item.file.name}</strong>
-      <small className={item.error ? "form-error" : ""}>{item.status === "uploading" ? <UploadProgress file={item.file} bytes={item.bytes ?? 0} /> : item.error || [label, size(item.file.size)].filter(Boolean).join(" · ")}</small></span>
+      <small className={item.error ? "form-error" : ""}>{item.status === "uploading" ? <UploadProgress file={item.file} bytes={item.bytes ?? 0} confirming={item.confirming} /> : item.error || [label, size(item.file.size)].filter(Boolean).join(" · ")}</small></span>
     {item.status === "uploading" && <Loader2 size={15} className="spin" aria-label="正在上传" />}
     {item.status === "failed" && <Tooltip content="重试上传"><button type="button" disabled={disabled}
       aria-label={`重试上传 ${item.file.name}`} onClick={() => onRetry(item)}><RotateCw size={16} /></button></Tooltip>}
-    <Tooltip content={item.status === "uploading" ? "取消上传" : "移除附件"}><button type="button" disabled={disabled} aria-label={`${item.status === "uploading" ? "取消上传" : "移除"} ${item.file.name}`}
+    <Tooltip content={item.status === "uploading" && !item.confirming ? "取消上传" : "移除附件"}><button type="button" disabled={disabled} aria-label={`${item.status === "uploading" && !item.confirming ? "取消上传" : "移除"} ${item.file.name}`}
       onClick={() => onRemove(item)}><X size={16} /></button></Tooltip>
   </li>; })}</ul></>;
 }
@@ -186,16 +187,15 @@ export function MessageAttachments({ items }: { items?: ChatAttachment[] }) {
   </ul> : null;
 }
 
-export function AttachmentButton({ disabled, add, select, model, disabledReason }: { disabled: boolean; add: (files: File[]) => void;
-  select: (item: ResourceFile) => Promise<void>; model?: MediaModel; disabledReason?: string }) {
+export function AttachmentButton({ disabled, add, select }: { disabled: boolean; add: (files: File[]) => void;
+  select: (item: ResourceFile) => Promise<void> }) {
   const input = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
   const [library, setLibrary] = useState(false);
-  const formats = [supportsMedia(model, "image") && imageExtensions, documentExtensions, videoExtensions, supportsMedia(model, "audio") && audioExtensions]
-    .filter(Boolean).join(",");
+  const formats = [imageExtensions, documentExtensions, videoExtensions, audioExtensions].join(",");
   return <><input ref={input} type="file" className="chat-attachment-input" accept={formats} multiple
     tabIndex={-1} disabled={disabled} onChange={event => { add(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
-    <Tooltip content={disabledReason || "添加附件"}><Motion.button type="button" className="chat-attach-button" disabled={disabled}
+    <Tooltip content="添加附件"><Motion.button type="button" className="chat-attach-button" disabled={disabled}
       aria-label="添加附件" onClick={() => setOpen(true)} {...springPress}><Paperclip size={18} /></Motion.button></Tooltip>
     {open && <Modal title={library ? "选择资源" : "添加附件"} wide={library} restoreFocusSelector=".chat-attach-button" onClose={() => { setOpen(false); setLibrary(false); }}>
       {library ? <WillowExplorer select={async item => { await select(item); setOpen(false); setLibrary(false); }} /> :

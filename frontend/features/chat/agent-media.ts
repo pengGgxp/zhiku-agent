@@ -43,9 +43,10 @@ export function supportsMedia(model: MediaModel | undefined, kind: ChatInputModa
 }
 
 export function plannedRouteSupportsTools(items: ChatAttachment[], model: MediaModel | undefined, modes: Record<string, PdfInputMode>, requireTools: boolean) {
-  const required = new Set(items.filter(item => !item.reference_only).flatMap(item => item.kind === "image" || item.kind === "audio" ? [item.kind] : []));
+  const inputs = items.filter(item => !item.reference_only);
+  const required = new Set(inputs.flatMap(item => item.kind === "image" || item.kind === "audio" ? [item.kind] : []));
   const nativePdf = Object.values(modes).includes("native_pdf");
-  const route = profiles(model).find(option => (!items.length || option.supports_attachments !== false)
+  const route = profiles(model).find(option => (!inputs.length || option.supports_attachments !== false)
     && (!requireTools || (option.supports_tools ?? model?.supports_tools) !== false)
     && (!nativePdf || option.input_modalities.includes("pdf"))
     && [...required].every(kind => option.input_modalities.includes(kind)));
@@ -112,7 +113,8 @@ export function planAttachments(items: ChatAttachment[], model?: MediaModel, req
       if (item.text_fallback_available !== true) required.add("pdf");
     }
   }
-  const fitting = profiles(model).filter(option => (!items.length || option.supports_attachments !== false)
+  const needsAttachments = items.some(item => !item.reference_only);
+  const fitting = profiles(model).filter(option => (!needsAttachments || option.supports_attachments !== false)
     && [...required].every(kind => option.input_modalities.includes(kind)));
   if (items.length && !fitting.length) return { error: "当前思考档位没有可同时处理这些附件的线路，请移除部分附件或切换思考档位或模型。", modes: {} };
   const candidates = requireTools ? fitting.filter(option => (option.supports_tools ?? model?.supports_tools) !== false) : fitting;

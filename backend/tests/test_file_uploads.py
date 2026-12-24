@@ -92,6 +92,8 @@ def test_resume_and_publish_once(accounts, store, source):
     assert owner.post("/file-uploads", json=data).json()["parts"] == []
     row = db.get(FileUpload, UUID(data["request_id"]))
     assert other.post(root + "/parts/1").status_code == 404
+    assert other.get(root).status_code == 404
+    assert owner.get(root).json() == {"state": "uploading", "result": None}
     assert other.post(root + "/complete").status_code == 404
     assert other.delete(root).status_code == 404
     assert owner.post(root + "/parts/2").status_code == 422
@@ -104,6 +106,7 @@ def test_resume_and_publish_once(accounts, store, source):
     response = owner.post(root + "/complete")
     assert response.status_code == 200, response.text
     assert owner.post(root + "/complete").json() == response.json()
+    assert owner.get(root).json() == {"state": "completed", "result": response.json()}
     assert owner.post("/file-uploads", json=data).json()["result"] == response.json()
     assert quotas.inventory(db, row.account_id)["used_bytes"] == 5
     assert len(store.objects) == 1
