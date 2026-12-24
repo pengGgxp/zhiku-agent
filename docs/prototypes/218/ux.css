@@ -5,15 +5,18 @@ aside{min-width:0;overflow-x:hidden;white-space:nowrap}
 header{position:sticky;top:0;background:var(--paper);z-index:2}
 button,a,[role=button],.entry:not(.head){cursor:pointer}
 button:hover,a:hover,aside p:hover,[role=button]:hover{background:var(--chip)}
-:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
-body{--focus:#365bbc;--danger:#b32632;--success:#14724c}
-body:has(:target){--focus:#97b4ff;--danger:#ffa2a9;--success:#81ddb0}
+:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+body{--focus:#646469;--danger:#b32632;--success:#14724c}
+body:has(:target){--focus:#aaaab2;--danger:#ffa2a9;--success:#81ddb0}
 .line{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 .line>*{min-width:0;max-width:100%}
 .line>button:last-child{margin-left:auto}
 .line h1{margin:0}
 .line label,.scenes label{display:grid;gap:8px;flex:1;min-width:160px}
-.line input,.scenes input,.catalog select{color:inherit;background:var(--side);border:1px solid var(--mid);padding:8px;border-radius:9px;min-height:40px;max-width:100%;min-width:0;font:inherit}
+.line input,.scenes input,.catalog select{color:inherit;background:var(--side);border:1px solid var(--line);padding:8px 12px;border-radius:9px;min-height:40px;max-width:100%;min-width:0;font:inherit}
+.catalog #example{align-items:flex-end}
+.catalog #example button{min-height:44px}
+.catalog input:read-only:not([type=checkbox],[type=radio]){color:var(--mid)}
 .line input[type=color]{width:48px;padding:3px}
 .scenes>label{margin-top:24px}
 .notice:not(:empty){position:fixed;bottom:32px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--paper);border-radius:12px;padding:12px 20px;z-index:9}
@@ -129,6 +132,14 @@ body:not(.slim) .tip{display:none}
 aside div>span{font:inherit;color:inherit}
 .search{height:40px;padding-right:4px}
 .search input{min-width:0;flex:1}
+/* 组合输入由外壳承接焦点，避免内外各画一次。 */
+:is(article,.search) :is(input,textarea):focus{outline:none}
+:is(article,.search):has(:is(input,textarea):focus),
+:is(.line,.scenes,dialog,.catalog) :is(input:not([type=checkbox],[type=radio]),textarea,select):focus{
+  outline:2px solid var(--focus);outline-offset:-2px;border-color:transparent
+}
+.catalog .line input[aria-invalid=true]{--focus:var(--danger);border-color:var(--danger)}
+@media(forced-colors:active){body,body:has(:target){--focus:Highlight}}
 .search button{font-size:20px;padding:0 10px}
 .entry,dialog,.home footer button{overflow-wrap:anywhere;white-space:normal}
 .home footer button{max-width:100%}

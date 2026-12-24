@@ -48,7 +48,13 @@ function settings(){
     ask.classList.add('discard');content.append(ask);ask.querySelector('button').focus()
   }
   close.onclick=modal.oncancel=cancel
-  modal.addEventListener('close',()=>{close.onclick=()=>modal.close();modal.oncancel=null},{once:true})
+  function cleanup(){
+    // 忽略复用弹窗时上一个场景延迟派发的关闭事件。
+    if(modal.open)return
+    modal.removeEventListener('close',cleanup)
+    close.onclick=()=>modal.close();modal.oncancel=null
+  }
+  modal.addEventListener('close',cleanup)
 }
 const extensions=new Set()
 function marketplace(){

@@ -94,6 +94,13 @@ async page => {
   await page.waitForURL('**/components.html*')
   await page.getByRole('tab').first().focus()
   await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Tab')
+  expect(await page.locator('#name').evaluate(el=>{
+    const style=getComputedStyle(el)
+    return el===document.activeElement && style.outlineOffset==='-2px' &&
+      style.outlineWidth==='2px' && style.borderColor==='rgba(0, 0, 0, 0)' &&
+      style.boxShadow==='none'
+  }),'键盘聚焦时输入框应只有单层内描边')
   await page.fill('#name','一')
   await click('创建')
   await visible('名称至少需要两个字符')
