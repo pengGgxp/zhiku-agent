@@ -9,6 +9,10 @@ import { GeneratedImagePreview } from "./generated-image-preview";
 import { qualities, StudioBoard } from "./studio-board";
 import { message, useStudioTask, type Settings } from "./use-studio-task";
 import "./image-studio.css";
+import "./image-editor.css";
+import { PromptAssist } from "./prompt-assist";
+import dynamic from "next/dynamic";
+const ImageEditor = dynamic(() => import("./image-editor"), { ssr: false });
 
 type Spec = { size: string; quality: string; max_count: number; max_references: number; ratio: boolean };
 type Model = { operation: "generate" | "edit"; model_id: string; model_name: string; description: string; specs: Spec[]; is_default: boolean };
@@ -46,6 +50,8 @@ export function ImageStudio({ account }: { account: string }) {
   const [revision, reload] = useState(0);
   const input = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const local = useRef<HTMLInputElement>(null);
+  const [source, open] = useState<File | Reference>();
   const editing = refs.length > 0;
   const { choices, model, specs, spec, excess, settings } = resolve(models, draft);
   const state = useStudioTask(account, !loading && !uploading && settings ? Array.from({ length: quantity }, () => settings) : []);
@@ -94,20 +100,39 @@ export function ImageStudio({ account }: { account: string }) {
 
   return <div className="workspace-body image-studio">
     <div className="studio-content">
+      {source && <ImageEditor source={source} account={account} close={() => open(undefined)}
+        canUse={models.some(m => m.operation === "edit")} save={async (file, use) => {
+          const saved = await uploadFile(file, "", "keep_both");
+          if (use) {
+            const { version } = await request<{ version: number }>(`/resources/${saved.id}`);
+            const item = { id: saved.id, version, name: file.name };
+            const position = source instanceof File ? -1 : refs.findIndex(r => r.id === source.id);
+            changeRefs(position < 0 ? [...refs, item] : refs.map((r, i) => i === position ? item : r));
+            setQuantity(1);
+            setTimeout(() => input.current?.focus(), 0);
+          }
+          open(undefined);
+        }} />}
       <section className="studio-composer" aria-label="图片创作">
         <fieldset disabled={!!state.busy || uploading || loading}>
           {!!refs.length && <div className="studio-refs">
             {refs.map((ref, i) => <div key={ref.id} className="studio-thumb">
               <GeneratedImagePreview id={ref.id} name={ref.name} />
               <span>图 {i + 1}</span>
+              <button aria-label={`编辑图 ${i + 1}`} onClick={() => open(ref)}>编辑</button>
               <button type="button" aria-label={`移除图 ${i + 1} ${ref.name}`}
                 onClick={() => changeRefs(refs.filter(item => item.id !== ref.id))}><X size={15} /></button>
             </div>)}
           </div>}
-          <textarea ref={input} aria-label={editing ? "修改要求" : "画面描述"} rows={2}
+          <div className="studio-writing"><textarea ref={input} aria-label={editing ? "修改要求" : "画面描述"} rows={2}
             placeholder={editing ? "描述要保留和修改的内容…" : "描述你想要的画面…"}
             value={prompt} maxLength={12000} onChange={event => change({ prompt: event.target.value })} />
+            <PromptAssist text={prompt} references={refs.length} apply={prompt => change({ prompt })} />
+          </div>
           <div className="studio-tools">
+            <input hidden ref={local} type="file" accept="image/png,image/jpeg,image/webp"
+              onChange={e => { const f = e.target.files?.[0]; if (f) open(f); e.target.value = ""; }} />
+            <button onClick={() => local.current?.click()}>编辑本地图片</button>
             <input ref={fileInput} hidden type="file" multiple accept="image/png,image/jpeg,image/webp"
               onChange={event => { void upload(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
             <button type="button" className="studio-add" disabled={!models.some(m => m.operation === "edit")}
@@ -153,6 +178,7 @@ export function ImageStudio({ account }: { account: string }) {
         {state.recover && !state.busy && <button onClick={state.recover}>查询原任务</button>}
       </section>
       <StudioBoard account={account} tasks={state.tasks} update={state.update} filter={filter} setFilter={setFilter}
+        edit={file => open({ id: file.id, version: file.version, name: file.path.split("/").at(-1) || "图片" })}
         disabled={uploading || loading || state.busy} canEdit={models.some(m => m.operation === "edit")}
         reuse={s => {
           setQuantity(1);

@@ -1,0 +1,34 @@
+.photo-editor, .editor-panel { margin:0; padding:0; border:0; min-height:0; min-width:0; }
+.photo-editor { flex:1; display:grid; grid-template-columns:90px minmax(0,1fr) 212px; grid-template-rows:auto minmax(0,1fr) auto; color:var(--ink); font-size:14px; }
+.editor-bar,.editor-tools,.editor-panel,.editor-zoom { display:flex; gap:6px; padding:10px; overflow:auto; }
+.editor-bar,.editor-zoom { align-items:center; grid-column:1/-1; }
+.editor-bar select { margin-left:auto; }
+.editor-zoom { justify-content:center; }
+.editor-tools,.editor-panel { flex-direction:column; }
+.editor-panel { padding:16px; gap:12px; }
+.editor-panel label { display:grid; gap:6px; }
+.editor-panel span,.editor-zoom { color:var(--muted); font-size:13px; }
+.photo-editor :is(button,select,input),.studio-assist :is(textarea,select) { background:var(--surface); border:1px solid var(--line); color:var(--ink); border-radius:6px; padding:8px; min-height:40px; min-width:0; max-width:100%; font:inherit; }
+.photo-editor button { white-space:nowrap; flex-shrink:0; }
+.photo-editor button:is(:hover,[aria-pressed=true]):not(:disabled) { background:var(--brand-soft); color:var(--brand); }
+.photo-editor button:disabled { opacity:.5; }
+.editor-bar button:last-child { background:var(--brand); color:var(--brand-foreground,white); }
+.editor-stage { display:flex; overflow:auto; background:var(--surface-muted); position:relative; }
+.editor-stage > * { flex:none; margin:auto; }
+.editor-stage[data-compare=true] .canvas-container { display:none; }
+.editor-stage img { width:100%; height:100%; object-fit:contain; }
+.editor-error { color:var(--danger); padding:8px; }
+@media(max-width:760px) {
+  .modal.modal-fullscreen:has(.photo-editor) { max-width:100vw; padding:0; }
+  .editor-bar { flex-wrap:wrap; gap:4px; padding:6px; }
+  .editor-bar select { flex:none; }
+  .editor-tools { flex-wrap:wrap; justify-content:center; }
+  .editor-tools button { flex:1 0 21%; }
+  .photo-editor { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr) auto auto auto; }
+  .editor-tools { grid-row:5; }
+  .editor-panel,.editor-tools { flex-direction:row; align-items:center; padding:6px; }
+  .editor-panel > * { flex:none; max-width:65vw; }
+  .editor-panel strong { display:none; }
+  .photo-editor :is(button,select) { min-height:44px; }
+  .editor-zoom { padding:2px; }
+}

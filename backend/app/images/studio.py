@@ -19,8 +19,10 @@ from .schemas import ImageInput, StudioBatch, StudioEstimate
 from .selection import CAPABILITIES, candidates, open_specs, request_candidates, require_user_model, spec_key
 from . import tasks
 from .routes import refresh_task
+from .prompts import router as prompt_router
 
 router = APIRouter(prefix="/image-studio", tags=["images"])
+router.include_router(prompt_router)
 
 
 @router.get("/models")

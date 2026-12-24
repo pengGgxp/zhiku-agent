@@ -1,5 +1,6 @@
 from datetime import timedelta
 from decimal import Decimal
+import pytest
 from uuid import UUID, uuid4
 
 from sqlalchemy import select
@@ -8,6 +9,41 @@ from app.models import ImageModelOption, ImageTask, UserCreditAccount
 from test_auth import register
 from test_image_tasks import configure, png
 from test_resources import resource_store, upload
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_prompt_usage(accounts, monkeypatch, enabled):
+    from test_shared_providers import setup_site, provider
+    from app.models import ModelBillingSettings, UsageEvent
+    from app.model_runtime.client import OpenAICompatibleChatProvider, LLMUsage
+    client, db, identity = setup_site(accounts, monkeypatch)
+    provider(client)
+    db.get(ModelBillingSettings, 1).enabled = enabled
+    account = db.get(UserCreditAccount, UUID(identity["user"]["id"]))
+    account.balance = 100
+    db.commit()
+    calls = []
+
+    def complete(self, messages):
+        calls.append(messages)
+        self.last_usage = LLMUsage(prompt_tokens=100, completion_tokens=20)
+        return "逆光下的帆船"
+
+    monkeypatch.setattr(OpenAICompatibleChatProvider, "complete", complete)
+    model = client.get("/models/available").json()["providers"][0]
+    payload = dict(model_id=model["id"], request_id=str(uuid4()), rates={}, references=1,
+                   action="optimize", text="帆船")
+    url = "/image-studio/prompt"
+    assert client.post(url, json=payload).status_code == 409
+    payload["rates"] = model["prices"]["chat"]
+    response = client.post(url, json=payload)
+    assert response.status_code == 200, response.text
+    assert response.json()["text"] == "逆光下的帆船"
+    assert client.post(url, json=payload).status_code == 409
+    assert len(calls) == 1
+    db.refresh(account)
+    assert 100 - account.balance == Decimal(response.json()["credits"]) > 0
+    assert sum(db.scalars(select(UsageEvent.units))) == 120
 
 
 def test_studio_confirm_and_replay(accounts, monkeypatch):

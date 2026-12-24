@@ -11,12 +11,13 @@ type FileItem = ImageTaskResult["files"][number];
 export const qualities: Record<string, string> = { low: "草稿", medium: "标准", standard: "标准", high: "高质量",
   xhigh: "超高质量", max: "最高质量", auto: "自动", native: "原生分辨率" };
 type Props = {
+  edit: (file: FileItem) => void;
   account: string; tasks: BoardTask[]; update: (result: ImageTaskResult) => void;
   filter: string; setFilter: (filter: string) => void; disabled: boolean; canEdit: boolean;
   reuse: (settings: Settings) => void; onReference: (file: FileItem) => void;
 };
 
-export function StudioBoard({ account, tasks, update, filter, setFilter, disabled, canEdit, reuse, onReference }: Props) {
+export function StudioBoard({ account, tasks, update, filter, setFilter, disabled, canEdit, edit, reuse, onReference }: Props) {
   const storage = `studio-stars:${account}`;
   const [stars, setStars] = useState<string[]>([]);
   const [compare, setCompare] = useState(false);
@@ -69,6 +70,7 @@ export function StudioBoard({ account, tasks, update, filter, setFilter, disable
       <div className="studio-actions">
         <button disabled={disabled} onClick={() => { setCompare(false); reuse(task.settings); }}>复用设置</button>
         {file && <>
+          <button disabled={disabled} onClick={() => { setCompare(false); edit(file); }}>编辑图片</button>
           {canEdit && <button disabled={disabled} onClick={() => { setCompare(false); onReference(file); }}>用作参考图</button>}
           <button onClick={async () => {
             setError("");
