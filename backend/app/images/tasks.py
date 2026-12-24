@@ -101,7 +101,17 @@ def recover(factory=None, *, agent_only=False):
         save_outputs(identifier, factory)
 
 
-def create(db, access, payload, key, *, agent_tool_execution_id=None):
+def validate_references(db, access, references):
+    """资源元数据刷新可能提交事务，须在整批预占前完成。"""
+    from app.files.workspace import resolve_input
+    for reference in references:
+        _, version = resolve_input(db, access, reference.model_dump(mode="json"))
+        if version.content_type not in ("image/png", "image/jpeg", "image/webp"):
+            raise HTTPException(422, "参考资源必须为 PNG、JPEG 或 WebP 图片")
+    db.commit()
+
+
+def create(db, access, payload, key, *, agent_tool_execution_id=None, confirmed_credits=None):
     access = access.revalidate(db)
     from ..agent.tool_jobs import validate_owner
     validate_owner(db, agent_tool_execution_id, access)
@@ -122,14 +132,7 @@ def create(db, access, payload, key, *, agent_tool_execution_id=None):
         existing = db.scalar(lookup)
         if existing:
             return replay(existing)
-        from app.files.workspace import resolve_input
-
-        # 元数据刷新可能提交事务或锁住账号，必须在锁定归档前完成。
-        for reference in payload.references:
-            _, version = resolve_input(db, access, reference.model_dump(mode="json"))
-            if version.content_type not in ("image/png", "image/jpeg", "image/webp"):
-                raise HTTPException(422, "参考资源必须为 PNG、JPEG 或 WebP 图片")
-        db.commit()
+        validate_references(db, access, payload.references)
         access = access.revalidate(db)
         validate_owner(db, agent_tool_execution_id, access)
 
@@ -139,6 +142,18 @@ def create(db, access, payload, key, *, agent_tool_execution_id=None):
     existing = db.scalar(lookup.execution_options(populate_existing=True))
     if existing:
         return replay(existing)
+    row = stage_task(db, access, payload, key, request, digest, agent_tool_execution_id, confirmed_credits)
+    db.commit()
+    if agent_tool_execution_id is None:
+        dispatch(row.id)
+    return read(row)
+
+
+def stage_task(db, access, payload, key, request, digest, agent_tool_execution_id, confirmed_credits):
+    """在已锁定模型和账号的事务中预占并登记，统一由调用方提交后派发。"""
+    if agent_tool_execution_id is None and payload.model_id is not None:
+        from .selection import require_user_model
+        require_user_model(db, payload)
     size, quality, options = request_candidates(db, access.user_id, payload,
         agent_only=agent_tool_execution_id is not None)
     primary, _ = options[0]
@@ -152,6 +167,8 @@ def create(db, access, payload, key, *, agent_tool_execution_id=None):
                                  model_id=primary.model_id, mapping_id=primary.mapping_id, spec_key=key_for_price)
     price = billing.context["prices"][capability]
     held = amount(exact_charge(payload.count, price) * multiplier(billing.context))
+    if confirmed_credits is not None and held != confirmed_credits:
+        raise HTTPException(409, "费用已变化，请重新确认")
     authorization_hold(db, access.user_id, access.user_id, identifier, held)
     transports = [{**transport_snapshot(quote, config), "cost": resolve_mapping_cost(
         db, quote.mapping_id, capability, spec_key=key_for_price)} for quote, config in options]
@@ -169,10 +186,7 @@ def create(db, access, payload, key, *, agent_tool_execution_id=None):
     from app.operations.audit_log import record_audit
     record_audit(db, owner_user_id=access.user_id, actor_user_id=access.user_id,
                  action="image.created", resource_type="image_task", resource_id=identifier)
-    db.commit()
-    if agent_tool_execution_id is None:
-        dispatch(identifier)
-    return read(row)
+    return row
 
 
 def settle(db, row, count):

@@ -116,6 +116,15 @@ def open_specs(options, operation):
     return result
 
 
+def require_user_model(db, payload):
+    from app.models import ImageModelOption
+
+    if not db.scalar(select(ImageModelOption.model_id).where(
+            ImageModelOption.operation == payload.operation, ImageModelOption.model_id == payload.model_id,
+            ImageModelOption.enabled.is_(True), ImageModelOption.user_selectable.is_(True)).with_for_update(read=True)):
+        raise HTTPException(403, "该图片模型已不可选，请刷新后重新选择")
+
+
 def request_candidates(db, account_id, payload, *, agent_only=False):
     """按实际请求确定首选规格及可按同一报价执行的线路。"""
     if agent_only and payload.model_id is not None and not agent_model_allowed(

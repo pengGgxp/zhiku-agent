@@ -33,7 +33,7 @@ from app.models import (
 from app.identity.site_auth import site_admin
 from app.operations.site_audit import record
 from app.model_catalog.thinking import ThinkingConfig
-from app.model_catalog.capabilities import ChatProtocol, ImageConfig
+from app.model_catalog.capabilities import ChatProtocol, ImageConfig, effective_image_config
 
 router = APIRouter(prefix="/site/admin/llm-providers", tags=["site-admin"])
 mapping_router = APIRouter(prefix="/site/admin/model-mappings", tags=["site-admin"])
@@ -122,7 +122,6 @@ def configured_capabilities(row, connection):
     from app.model_catalog.runtime_parameters import accepts_text, effective_chat_parameters
 
     values = set(mapping_capabilities(row))
-    from .capabilities import effective_image_config
     image = effective_image_config(row)
     params = effective_chat_parameters(row)
     if not row.supports_chat or row.chat_protocol not in CHAT_PROTOCOLS or not accepts_text(params):
@@ -202,6 +201,7 @@ def read_provider(db, row):
     params = effective_chat_parameters(row) if has_chat else effective_parameters(row)
     thinking = resolve_thinking(row, parameters=params)
     automatic = resolve_thinking(row, parameters=params, raw=None)
+    image = effective_image_config(row)
     return {"id": str(row.id), "key": row.key, "name": row.name, "model": row.model,
         "model_id": str(row.model_id), "model_name": row.catalog_model.name, "model_key": row.catalog_model.model_key,
         "connection_id": str(row.connection_id), "connection_name": connection.name if connection else "",
@@ -209,6 +209,7 @@ def read_provider(db, row):
         "api_protocol": row.chat_protocol,
         "chat_protocol": row.chat_protocol, "supports_chat": row.supports_chat,
         "image_config": {**ImageConfig().model_dump(mode="json"), **(row.image_config or {})},
+        "image_operations": [op for op in ("generate", "edit") if image.get(op)],
         "inherits_image": not bool(row.image_config),
         "platform": connection.platform if connection else "custom", "enabled": row.enabled,
         "capabilities": row.capabilities, "effective_capabilities": mapping_capabilities(row),

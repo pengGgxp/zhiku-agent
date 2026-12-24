@@ -6,6 +6,12 @@ import { loadBindings, transform } from "next/dist/build/swc/index.js";
 
 const filename = "image-model-settings.tsx";
 const source = await readFile(new URL(`../features/models/${filename}`, import.meta.url), "utf8");
+test("image settings load their own responsive layout without the billing page", async () => {
+  assert.match(source, /import ["']\.\/image-model-settings\.css["']/);
+  const css = await readFile(new URL("../features/models/image-model-settings.css", import.meta.url), "utf8");
+  assert.match(css, /\.image-model-settings \.provider-form-grid\s*\{[^}]*display: grid/);
+  assert.match(css, /@container[^{]*\{\s*\.image-model-pool-row\s*\{[^}]*flex-wrap: wrap/);
+});
 await loadBindings();
 const { code } = await transform(source, {
   filename,
@@ -20,7 +26,7 @@ const generation = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const editing = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const reference = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 
-function harness() {
+function harness(options = []) {
   // 运行真实组件事件处理器，替身只提供 hooks、API 传输和 JSX 树，不模拟业务规则。
   let settings = { version: 1, generate_model_id: null, edit_model_id: null };
   let cursor = 0;
@@ -31,12 +37,13 @@ function harness() {
   const queue = [];
   const mapping = (id, model_id, op, available = true) => ({ id, model_id, model_name: op === "generate" ? "标准生成" : "标准编辑",
     connection_name: "private-provider", available, effective_capabilities: [op === "generate" ? "image_generation" : "image_edit"],
-    image_config: { [op]: true } });
+    image_config: {}, image_operations: [op] });
   const mappings = [mapping("internal-1", generation, "generate"), mapping("internal-2", generation, "generate"),
     mapping("internal-3", editing, "edit"), mapping("internal-disabled", "disabled", "generate", false)];
   class ApiError extends Error { constructor(status) { super(`HTTP ${status}`); this.status = status; } }
   const element = (type, props) => ({ type, props });
   const deps = {
+    "./image-model-settings.css": {},
     react: {
       useState(initial) { const index = cursor++; if (!(index in states)) states[index] = initial; return [states[index], next => { states[index] = next; }]; },
       useEffect(fn, values) {
@@ -66,7 +73,7 @@ function harness() {
       "../admin/admin-ui": { AdminLoad: Symbol(), json: (body, method = "POST") => ({ body: JSON.stringify(body), method }),
       useAdminResource: path => {
         assert.ok([settingsPath, poolPath, "/site/admin/model-mappings"].includes(path), path);
-        return { data: path === settingsPath ? settings : path === poolPath ? { version: 1, options: [] } : mappings,
+        return { data: path === settingsPath ? settings : path === poolPath ? { version: 1, options } : mappings,
           reload: async () => {}, loading: false, error: "" };
       } },
     "../images/image-task-result": { ImageTaskActivity: Symbol() },
@@ -96,6 +103,19 @@ const choose = (node, value) => node.props.onChange({ target: { value } });
 const button = (tree, text) => find(tree, "button").find(node => node.props.children === text);
 const tick = () => new Promise(resolve => setImmediate(resolve));
 async function save(h) { find(h.render(), "form")[0].props.onSubmit({ preventDefault() {} }); await tick(); }
+
+test("加入生成模型时按版本保存模型池，保留编辑授权与排序，不回传只读字段", async () => {
+  const edit = { model_id: editing, operation: "edit", description: "原图", sort_order: 9,
+    enabled: true, agent_selectable: true, user_selectable: false };
+  const h = harness([{ ...edit, model_name: "标准编辑", image_config: {}, capabilities: ["image_edit"] }]);
+  choose(find(find(h.render(), "form")[1], "select").at(-1), generation);
+  h.queue.push({ version: 2 });
+  await find(h.render(), "form")[1].props.onSubmit({ preventDefault() {} });
+  await tick();
+  assert.deepEqual(h.calls, [{ path: poolPath, method: "PUT", body: { version: 1, options: [edit,
+    { model_id: generation, operation: "generate", description: "", enabled: true, sort_order: 0,
+      user_selectable: true, agent_selectable: true }] } }]);
+});
 
 test("生成、编辑按标准模型去重并分别保存或清空，不提交未修改槽位", async () => {
   const h = harness();

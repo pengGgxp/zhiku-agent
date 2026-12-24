@@ -1,0 +1,245 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { Files, ImagePlus, Layers, Pencil, Ratio, SlidersHorizontal, X } from "lucide-react";
+import { FilterMenu } from "../../components/ui/filter-menu";
+import { Dialog } from "../../components/ui/dialog";
+import "@svar-ui/react-filemanager/all.css";
+import "../resources/willow/willow.css";
+import "../resources/willow/willow-menu.css";
+import { request } from "../../lib/http/api";
+import { directUpload } from "../resources/direct-upload";
+import { GeneratedImagePreview } from "./generated-image-preview";
+import { qualities, StudioBoard } from "./studio-board";
+import { message, useStudioTask, type Settings } from "./use-studio-task";
+import "./image-studio.css";
+import "./image-editor.css";
+import { PromptAssist } from "./prompt-assist";
+import dynamic from "next/dynamic";
+const ImageEditor = dynamic(() => import("./image-editor"), { ssr: false });
+const ResourcePicker = dynamic(() => import("../resources/willow/willow-explorer").then(m => m.WillowExplorer),
+  { ssr: false, loading: () => <p role="status">正在打开资源库…</p> });
+const formats = ["image/png", "image/jpeg", "image/webp"];
+
+type Spec = { size: string; quality: string; max_count: number; max_references: number; ratio: boolean };
+type Model = { operation: "generate" | "edit"; model_id: string; model_name: string; description: string; specs: Spec[]; is_default: boolean };
+type Reference = { id: string; version: number; name: string };
+type Draft = { selected: string; choice?: Pick<Spec, "size" | "quality">; count: number; prompt: string; refs: Reference[] };
+const blank: Draft = { selected: "", count: 1, prompt: "", refs: [] };
+
+function resolve(models: Model[], draft: Draft) {
+  const choices = models.filter(m => m.operation === (draft.refs.length ? "edit" : "generate"));
+  const model = choices.find(m => m.model_id === draft.selected);
+  const specs = model?.specs ?? [];
+  const spec = draft.choice ? specs.find(s => s.size === draft.choice?.size && s.quality === draft.choice?.quality) : specs[0];
+  const excess = spec ? draft.refs.length - spec.max_references : 0;
+  const settings: Settings | undefined = model && spec && excess <= 0 && draft.count <= spec.max_count ? {
+    model_id: model.model_id, size: spec.size, quality: spec.quality, count: draft.count,
+    prompt: draft.prompt.trim(), references: draft.refs.map(({ id, version }) => ({ id, version })),
+  } : undefined;
+  return { model, choices, spec, specs, excess, settings };
+}
+
+export function ImageStudio({ account }: { account: string }) {
+  const [models, setModels] = useState<Model[]>([]);
+  const [draft, setDraft] = useState<Draft>(blank);
+  const [quantity, setQuantity] = useState(1);
+  const [filter, setFilter] = useState("全部");
+  const { count, prompt, refs } = draft;
+  function change(fields: Partial<Draft>) {
+    setDraft(old => ({ ...old, ...fields }));
+    setError("");
+  }
+  const [loading, setLoading] = useState(true);
+  const [uploading, setUploading] = useState(false);
+  const uploadController = useRef<AbortController | null>(null);
+  useEffect(() => () => uploadController.current?.abort("pause"), [account]);
+  const [error, setError] = useState("");
+  const [expanded, expand] = useState(false);
+  const [revision, reload] = useState(0);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [picker, pick] = useState<"edit" | "reference">();
+  const [library, showLibrary] = useState(false);
+  const local = useRef<HTMLInputElement>(null);
+  const [source, open] = useState<File | Reference>();
+  const editing = refs.length > 0;
+  const { choices, model, specs, spec, excess, settings } = resolve(models, draft);
+  const state = useStudioTask(account, !loading && !uploading && settings ? Array.from({ length: quantity }, () => settings) : []);
+  const { quote } = state;
+  const action = editing ? "编辑" : "生成";
+  const limit = Math.max(0, ...models.filter(m => m.operation === "edit").flatMap(m => m.specs.map(s => s.max_references)));
+  const limitError = `可用模型最多支持 ${limit} 张参考图，请先移除部分图片。`;
+  function closePicker() {
+    pick(undefined);
+    showLibrary(false);
+  }
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError("");
+    request<{ models: Model[] }>("/image-studio/models").then(({ models }) => {
+      if (!active) return;
+      setModels(models);
+      const available = models.filter(item => item.operation === "generate");
+      const selected = (available.find(item => item.is_default) ?? available[0])?.model_id || "";
+      setDraft(d => d.selected ? d : { ...d, selected });
+    }).catch(cause => { if (active) setError(message(cause)); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [revision]);
+
+  function changeRefs(next: Reference[]) {
+    change({ refs: next, ...(!!next.length !== editing ? { choice: undefined, count: 1 } : {}) });
+  }
+
+  async function saveImage(file: File): Promise<Reference> {
+    const controller = new AbortController();
+    uploadController.current = controller;
+    try {
+      const saved = await directUpload<{ id: string; version: number; path: string }>(
+        file, account, { source: "resource_upload", directory: "", conflict: "keep_both" },
+        controller.signal, () => {},
+      );
+      controller.signal.throwIfAborted();
+      return { id: saved.id, version: saved.version, name: saved.path.split("/").at(-1) || file.name };
+    } finally {
+      uploadController.current = null;
+    }
+  }
+
+  async function upload(files: File[]) {
+    if (!files.length || uploading) return;
+    if (files.length + refs.length > limit) return setError(`可用模型最多支持 ${limit} 张参考图，请减少后再选。`);
+    if (files.some(file => !formats.includes(file.type)))
+      return setError("请选择 PNG、JPEG 或 WebP 图片。");
+    if (files.some(file => file.size > 20 * 1024 * 1024)) return setError("单张参考图不能超过 20 MiB。");
+    setUploading(true);
+    const next = [...refs];
+    try {
+      for (const file of files) {
+        next.push(await saveImage(file));
+        changeRefs([...next]);
+      }
+    } catch (cause) { setError(message(cause)); }
+    finally { setUploading(false); }
+  }
+
+  return <div className="workspace-body image-studio">
+    <div className="studio-content">
+      {picker && <Dialog title={picker === "edit" ? "选择要编辑的图片" : "添加参考图"} wide={library}
+        onClose={closePicker} restoreFocusSelector={`#studio-${picker}`}>
+        {library ? <ResourcePicker select={async file => {
+          if (!formats.includes(file.content_type)) throw Error("请选择 PNG、JPEG 或 WebP 图片。");
+          const item = { id: file.id, version: file.version, name: file.path.split("/").at(-1) || file.path };
+          if (picker === "edit") open(item);
+          else {
+            if (refs.some(ref => ref.id === item.id)) throw Error("这张图片已在参考图中。");
+            if (refs.length >= limit) throw Error(limitError);
+            if (file.size_bytes > 20 * 1024 * 1024) throw Error("单张参考图不能超过 20 MiB。");
+            changeRefs([...refs, item]);
+          }
+          closePicker();
+        }} /> : <div className="studio-source">
+          <button type="button" className="secondary" onClick={() => {
+            (picker === "edit" ? local : fileInput).current?.click();
+            closePicker();
+          }}><ImagePlus size={18} />从本地选择</button>
+          <button type="button" className="secondary" onClick={() => showLibrary(true)}><Files size={18} />从资源库选择</button>
+        </div>}
+      </Dialog>}
+      {source && <ImageEditor source={source} account={account} close={() => open(undefined)}
+        canUse={models.some(m => m.operation === "edit")} save={async (file, use) => {
+          const position = source instanceof File ? -1 : refs.findIndex(r => r.id === source.id);
+          if (use && position < 0 && refs.length >= limit) throw Error(limitError);
+          const item = await saveImage(file);
+          if (use) {
+            changeRefs(position < 0 ? [...refs, item] : refs.map((r, i) => i === position ? item : r));
+            setQuantity(1);
+            setTimeout(() => input.current?.focus(), 0);
+          }
+          open(undefined);
+        }} />}
+      <section className="studio-composer" aria-label="图片创作">
+        <fieldset disabled={!!state.busy || uploading || loading}>
+          {!!refs.length && <div className="studio-refs">
+            {refs.map((ref, i) => <div key={ref.id} className="studio-thumb">
+              <GeneratedImagePreview id={ref.id} name={ref.name} />
+              <span>图 {i + 1}</span>
+              <button aria-label={`编辑图 ${i + 1}`} onClick={() => open(ref)}>编辑</button>
+              <button type="button" aria-label={`移除图 ${i + 1} ${ref.name}`}
+                onClick={() => changeRefs(refs.filter(item => item.id !== ref.id))}><X size={15} /></button>
+            </div>)}
+          </div>}
+          <div className="studio-writing"><textarea ref={input} aria-label={editing ? "修改要求" : "画面描述"} rows={2}
+            placeholder={editing ? "描述要保留和修改的内容…" : "描述你想要的画面…"}
+            value={prompt} maxLength={12000} onChange={event => change({ prompt: event.target.value })} />
+            <PromptAssist account={account} text={prompt} references={refs.length} apply={prompt => change({ prompt })} />
+          </div>
+          <div className="studio-tools">
+            <input hidden ref={local} type="file" accept={formats.join(",")}
+              onChange={event => { const file = event.target.files?.[0]; if (file) open(file); event.target.value = ""; }} />
+            <input ref={fileInput} hidden type="file" multiple accept={formats.join(",")}
+              onChange={event => { void upload(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
+            <button id="studio-edit" type="button" onClick={() => pick("edit")}><Pencil size={17} />编辑图片</button>
+            <button id="studio-reference" type="button" className="studio-add" disabled={!limit}
+              onClick={() => pick("reference")}><ImagePlus size={17} />{uploading ? "正在上传…" : "添加参考图"}</button>
+            {editing && spec && <span>参考图 {refs.length}/{spec.max_references}</span>}
+            <FilterMenu label="任务数量" value={String(quantity)} options={Array.from({length: 8}, (_, i) =>
+              ({ value: String(i + 1), label: `${i + 1} 个任务` }))} onChange={value => setQuantity(Number(value))} />
+            {spec && <button className="studio-toggle" aria-expanded={expanded} onClick={() => expand(!expanded)}>
+              <SlidersHorizontal size={16} />规格 · {count} 张</button>}
+          </div>
+          <div className="studio-toolbar">
+            {!!choices.length && <FilterMenu label="模型" width={260} value={model?.model_id ?? ""}
+              options={[...(!model ? [{ value: "", label: `选择${action}模型` }] : []),
+                ...choices.map(m => ({ value: m.model_id, label: m.model_name }))]}
+              onChange={selected => change({ selected, choice: undefined, count: 1 })} />}
+            {spec && <div className="studio-specs" data-expanded={expanded}>
+              <FilterMenu label={spec.ratio ? "宽高比" : "尺寸"} icon={<Ratio size={15} />} value={spec.size}
+                options={[...new Set(specs.map(s => s.size))].map(value => ({ value, label: value.replace(/(\d)x(\d)/, "$1 × $2") }))}
+                onChange={size => change({ choice: specs.find(s => s.size === size && s.quality === spec.quality) ?? specs.find(s => s.size === size), count: 1 })} />
+              <FilterMenu label={spec.ratio ? "分辨率" : "质量"} value={spec.quality}
+                options={specs.filter(s => s.size === spec.size).map(s => ({ value: s.quality, label: qualities[s.quality] ?? s.quality }))}
+                onChange={quality => change({ choice: { quality, size: spec.size }, count: 1 })} />
+              <FilterMenu label="每个任务张数" value={String(count)} icon={<Layers size={15} />}
+                options={Array.from({ length: spec.max_count }, (_, i) => ({ value: String(i + 1), label: `${i + 1} 张/任务` }))}
+                onChange={value => change({ count: Number(value) })} />
+            </div>}
+            <button className="studio-submit" disabled={!quote || !settings?.prompt || state.busy || !!state.pending}
+              onClick={async () => { if (await state.submit()) setFilter("全部"); }}>
+              {state.pending ? "正在确认任务" : quote ?
+                `确认${action}${quantity > 1 ? ` ${quantity} 个任务` : ""} · 共 ${quote.total_credits} 积分` :
+                settings && !state.error && !uploading && !loading ? "正在计算费用…" : "确认提交"}
+            </button>
+          </div>
+        </fieldset>
+        {loading ? <p role="status">正在加载模型…</p> : !model && !error &&
+          <p role="status">{choices.length ? `请选择支持${action}的模型。` : `暂无可用的${action}模型，请联系管理员。`}</p>}
+        {excess > 0 && <p role="alert">请移除 {excess} 张参考图，或选择支持更多参考图的模型。</p>}
+        {model && (!spec || count > spec.max_count) && <p role="alert">原规格已不可用。<button onClick={() => change({ choice: undefined, count: 1 })}>使用默认规格</button></p>}
+        {(error || state.error) && <p role="alert">{error || state.error}{" "}
+          {!state.recover && state.error && <button onClick={state.retryQuote}>重新报价</button>}
+          {!state.recover && (!model || state.error) && <button onClick={() => { state.retryQuote(); reload(n => n + 1); }}>刷新模型</button>}
+        </p>}
+        {state.recover && !state.busy && <button onClick={state.recover}>查询原任务</button>}
+      </section>
+      <StudioBoard account={account} tasks={state.tasks} update={state.update} filter={filter} setFilter={setFilter}
+        edit={file => open({ id: file.id, version: file.version, name: file.path.split("/").at(-1) || "图片" })}
+        disabled={uploading || loading || state.busy} canEdit={models.some(m => m.operation === "edit")}
+        reuse={s => {
+          setQuantity(1);
+          change({ selected: s.model_id, choice: { size: s.size, quality: s.quality }, count: s.count,
+            prompt: s.prompt, refs: s.references.map((r, i) => ({ ...r, name: `参考图 ${i + 1}` })) });
+          input.current?.focus();
+        }}
+        onReference={file => {
+          if (refs.some(item => item.id === file.id)) setError("这张图片已在参考图中。");
+          else if (refs.length >= limit) setError(limitError);
+          else changeRefs([...refs, { id: file.id, version: file.version, name: file.path.split("/").at(-1) || "图片" }]);
+          input.current?.focus();
+        }} />
+    </div>
+  </div>;
+}

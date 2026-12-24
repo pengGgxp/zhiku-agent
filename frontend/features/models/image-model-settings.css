@@ -1,0 +1,70 @@
+.image-model-settings {
+  container-type: inline-size;
+  min-width: 0;
+  color: var(--ink);
+  font-size: var(--form-font-size);
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.image-model-settings .provider-form-fields { margin: 0; padding: 0; min-width: 0; border: 0; }
+.image-model-settings .provider-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--form-gap);
+  margin-bottom: 12px;
+}
+.image-model-settings .provider-form-grid label { display: grid; gap: 6px; min-width: 0; color: var(--muted); font-size: var(--form-label-size); }
+.image-model-settings .provider-form-grid :is(input, select) {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--form-radius);
+  color: var(--ink);
+  background-color: var(--surface);
+  font-size: var(--form-font-size);
+  text-overflow: ellipsis;
+}
+.image-model-settings :is(button, input, select, summary):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.image-model-settings :disabled { cursor: not-allowed; }
+.image-model-settings button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; }
+.image-model-settings .billing-muted, .image-model-settings [role="status"] { color: var(--muted); margin: 8px 0; }
+.image-model-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; justify-content: flex-end; color: var(--muted); }
+.image-model-actions span { margin-right: auto; }
+.image-model-settings .image-model-pool-add { align-items: end; padding: 16px; border-radius: 8px; background: var(--surface-muted); margin: 12px 0 0; }
+.image-model-settings .image-model-pool-add button { min-height: 40px; }
+.image-model-pool-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 64px 108px 96px auto;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 0;
+}
+.image-model-pool-row + .image-model-pool-row { border-top: 1px solid var(--line); }
+.image-model-identity { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.image-model-identity strong { font-weight: 600; }
+.image-model-identity span { border: 1px solid var(--line); background: var(--surface-muted); color: var(--brand); border-radius: 6px; font-size: 12px; padding: 1px 6px; }
+.image-model-identity p { margin: 0; flex-basis: 100%; white-space: pre-wrap; }
+.image-model-identity p:not(.form-error) { color: var(--muted); font-size: var(--form-label-size); }
+.image-model-pool-row label { display: flex; align-items: center; gap: 6px; min-height: 36px; cursor: pointer; }
+.image-model-pool-row label:has(:disabled) { color: var(--muted); cursor: not-allowed; }
+.image-model-pool-row input[type="checkbox"] { width: 16px; height: 16px; flex: none; margin: 0; accent-color: var(--brand); }
+.image-model-settings .model-advanced { padding: 0; border-bottom: 1px solid var(--line); }
+.image-model-settings .model-advanced[open] { padding-bottom: 16px; }
+.image-model-settings .model-advanced summary { display: list-item; padding: 12px 0; cursor: pointer; font-weight: 600; }
+.image-model-settings .model-advanced:last-child { border-bottom: 0; }
+@container (max-width: 740px) {
+  .image-model-pool-row { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+  .image-model-identity { flex-basis: 100%; }
+  .image-model-pool-row > button { margin-left: auto; }
+}
+@container (max-width: 520px) {
+  .image-model-settings .provider-form-grid { grid-template-columns: minmax(0, 1fr); }
+  .image-model-pool-row > button { flex-basis: 100%; }
+  .image-model-pool-row { column-gap: 10px; }
+}
+@media (max-width: 700px), (pointer: coarse) {
+  .image-model-settings button, .image-model-settings .image-model-pool-add button, .image-model-pool-row label, .image-model-settings .provider-form-grid :is(input, select) { min-height: 44px; }
+}

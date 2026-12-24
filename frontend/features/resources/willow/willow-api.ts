@@ -28,6 +28,7 @@ export type DirectListing = {
 /** 台账文件行，登记身份（link）后才有稳定 id 与 revision。 */
 export type ResourceFile = {
   id: string;
+  version: number;
   path: string;
   content_type: string;
   size_bytes: number;
