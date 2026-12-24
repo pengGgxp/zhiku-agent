@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { Star } from "lucide-react";
+import { Star, Download, Pencil, ImagePlus, Columns2, LoaderCircle } from "lucide-react";
 import { Dialog } from "../../components/ui/dialog";
 import { downloadFile, request } from "../../lib/http/api";
 import { GeneratedImagePreview } from "./generated-image-preview";
@@ -51,6 +51,12 @@ export function StudioBoard({ account, tasks, update, filter, setFilter, disable
   });
   const chosen = cards.filter(c => c.file && stars.includes(c.file.id));
   const visible = filter === "已选" ? chosen : filter === "进行中" ? cards.filter(c => !c.task.terminal) : cards;
+  const groups = new Map<string, typeof visible>();
+  for (const item of visible) {
+    const key = item.task.batch;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(item);
+  }
   function card({ task, file, number }: (typeof cards)[number], large = false) {
     const picked = !!file && stars.includes(file.id);
     const { prompt, size, quality } = task.settings;
@@ -60,23 +66,24 @@ export function StudioBoard({ account, tasks, update, filter, setFilter, disable
         {!large && <button className="studio-star" aria-label={`候选 ${number}`} aria-pressed={picked}
           onClick={() => toggle(file.id)}><Star size={18} fill={picked ? "currentColor" : "none"} /></button>}
       </div> : <div className="studio-wait">
+        {!task.terminal && <LoaderCircle size={21} aria-hidden="true" />}
         <span role="status">{task.cancel_requested && !task.terminal ? "正在停止" : task.status === "queued" ? "排队中" : task.summary}</span>
         {(!task.terminal && !task.cancel_requested || task.status === "save_failed") &&
           <button disabled={busy.includes(task.task_id)} onClick={() => void act(task)}>{task.status === "save_failed" ? "重试保存" : "停止"}</button>}
       </div>}
-      <div className="studio-meta"><b>#{number}</b> <span title={task.model_name}>{task.model_name}</span>
+      {large && <><div className="studio-meta"><b>#{number}</b> <span title={task.model_name}>{task.model_name}</span>
         <span>{size} · {qualities[quality] ?? quality}</span></div>
-      <div className="studio-caption" title={prompt}>{prompt}</div>
+      <div className="studio-caption" title={prompt}>{prompt}</div></>}
       <div className="studio-actions">
-        <button disabled={disabled} onClick={() => { setCompare(false); reuse(task.settings); }}>复用设置</button>
+        {large ? <button disabled={disabled} onClick={() => { setCompare(false); reuse(task.settings); }}>复用设置</button> : <span>#{number}</span>}
         {file && <>
-          <button disabled={disabled} onClick={() => { setCompare(false); edit(file); }}>编辑图片</button>
-          {canEdit && <button disabled={disabled} onClick={() => { setCompare(false); onReference(file); }}>用作参考图</button>}
-          <button onClick={async () => {
+          <button title="编辑图片" aria-label="编辑图片" disabled={disabled} onClick={() => { setCompare(false); edit(file); }}><Pencil size={15}/></button>
+          {canEdit && <button title="用作参考图" aria-label="用作参考图" disabled={disabled} onClick={() => { setCompare(false); onReference(file); }}><ImagePlus size={16}/></button>}
+          <button title="下载原图" aria-label="下载原图" onClick={async () => {
             setError("");
             try { await downloadFile(`/resources/${file.id}/download`, file.path.split("/").at(-1) || "图片"); }
             catch (cause) { setError(message(cause)); }
-          }}>下载原图</button>
+          }}><Download size={15}/></button>
         </>}
       </div>
     </article>;
@@ -86,10 +93,20 @@ export function StudioBoard({ account, tasks, update, filter, setFilter, disable
       {["全部", "进行中", "已选"].map((label, i) => <button key={label} aria-pressed={filter === label}
         onClick={() => setFilter(label)}>{label} {[tasks.length, active.length, chosen.length][i]}</button>)}
       <Link href="/resources">我的资源</Link>
-      <button id="studio-compare" disabled={chosen.length < 2} onClick={() => setCompare(true)}>并排比较 ({chosen.length})</button>
+      <button id="studio-compare" disabled={chosen.length < 2} onClick={() => setCompare(true)}><Columns2 size={16}/>并排比较 ({chosen.length})</button>
     </div>
     {error && !compare && <p role="alert">{error}</p>}
-    <div className="studio-grid">{visible.map(item => card(item))}</div>
+    {[...groups].map(([key, items]) => {
+      const {settings, model_name} = items[0].task;
+      return <section key={key} className="studio-batch">
+        <div className="studio-batch-head">
+          <h3 title={settings.prompt}>{settings.prompt}</h3>
+          <span>{model_name} · {settings.size} · {qualities[settings.quality] ?? settings.quality}</span>
+          <button disabled={disabled} onClick={() => reuse(settings)}>复用设置</button>
+        </div>
+        <div className="studio-grid">{items.map(item => card(item))}</div>
+      </section>;
+    })}
     {!visible.length && !!tasks.length && <p>{filter === "已选" ? "点击图片上的星标加入候选" : "暂无进行中的任务"}</p>}
     {compare && <Dialog title="并排比较" fullScreen restoreFocusSelector="#studio-compare" onClose={() => setCompare(false)}>
       {error && <p role="alert">{error}</p>}
