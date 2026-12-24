@@ -320,9 +320,16 @@ def upload(file: UploadFile, directory: str = Form(""), conflict: Literal["error
     name = workspace_files.valid_path(file.filename or "")
     if "/" in name:
         raise HTTPException(422, "请选择单个文件名，目录请通过当前位置指定")
+    from app.files.quotas import settings
+    if file.size and file.size > settings(db).upload_limit_bytes:
+        raise HTTPException(413, "文件超过单文件上传上限")
+    if file.size and file.size > workspace_files.MAX_BYTES:
+        from app.files.uploads import from_stream, UploadInput
+        from uuid import uuid5
+        return from_stream(file, UploadInput(request_id=uuid5(access.user_id, request_id) if request_id else uuid4(),
+            source="resource_upload", filename=name, size_bytes=file.size, directory=parent,
+            conflict=conflict, revision=revision), db, access)
     data = file.file.read(workspace_files.MAX_BYTES + 1)
-    if len(data) > workspace_files.MAX_BYTES:
-        raise HTTPException(413, "文件不能超过 200 MiB")
     signature = fingerprint(["upload", parent, name, conflict, revision, hashlib.sha256(data).hexdigest()])
     with workspace_lock(db, access.user_id):
         previous = replay(db, access, request_id, signature)
@@ -378,14 +385,16 @@ def attach(identifier: UUID, db=Depends(get_db), access: Access=Depends(get_acce
     suffix = PurePosixPath(resource.path).suffix.lower()
     if suffix not in chat_attachments.ATTACHMENT_SUFFIXES:
         raise HTTPException(415, "该格式暂不能作为对话附件，请在对话中通过资源工具读取")
-    if selected.size_bytes > chat_attachments.MAX_BYTES:
-        raise HTTPException(413, "对话附件不能超过 20 MiB")
-    from app.files.cache import read_bytes
-    data = read_bytes(db, access, resource, selected)
-    metadata = chat_attachments.attachment_metadata(data, resource.path)
+    metadata = chat_attachments.reference_metadata(resource.path, selected.size_bytes)
+    digest = selected.content_hash
+    if metadata is None:
+        from app.files.cache import read_bytes
+        data = read_bytes(db, access, resource, selected)
+        metadata = chat_attachments.attachment_metadata(data, resource.path)
+        digest = hashlib.sha256(data).hexdigest()
     row = ChatAttachment(id=uuid4(), user_id=access.user_id, account_id=access.user_id,
         filename=PurePosixPath(resource.path).name, object_key=selected.storage_key,
-        content_hash=hashlib.sha256(data).hexdigest(), size_bytes=len(data),
+        content_hash=digest, size_bytes=selected.size_bytes,
         source=resource.source, resource_path=resource.path, resource_file_id=resource.id, resource_version=1, **metadata)
     db.add(row)
     db.commit()

@@ -18,7 +18,7 @@ from ..models import ChatAttachment, ChatMessage, Conversation, Document, Worksp
 from app.infra.storage import upload_fileobj
 
 from .attachment_formats import (
-    ATTACHMENT_SUFFIXES, AUDIO_TYPES, DOCUMENT_SUFFIXES, DOCUMENT_TYPES, IMAGE_TYPES,
+    ATTACHMENT_SUFFIXES, AUDIO_TYPES, DOCUMENT_SUFFIXES, DOCUMENT_TYPES, IMAGE_TYPES, VIDEO_TYPES,
     MAX_AUDIO_SECONDS, MAX_BYTES, MAX_IMAGE_BYTES, MAX_TEXT,
     attachment_metadata, extract_document, image_size, pdf_text,
 )
@@ -29,10 +29,24 @@ ATTACHMENT_PARTS = {"chat_image", "chat_audio", "chat_pdf", "chat_document"}
 HISTORY_UNAVAILABLE = "历史附件已不可用；如需继续使用，请重新添加。"
 
 
+def reference_metadata(filename, size):
+    """超过原生读取预算时只传递工作区引用，不加载正文。"""
+    suffix = Path(filename).suffix.lower()
+    if size <= (MAX_IMAGE_BYTES if suffix in IMAGE_TYPES else MAX_BYTES):
+        return None
+    for kind, types in (("image", IMAGE_TYPES), ("audio", AUDIO_TYPES),
+                        ("video", VIDEO_TYPES), ("document", DOCUMENT_TYPES)):
+        if suffix in types:
+            return {"kind": kind, "content_type": types[suffix], "width": None,
+                    "height": None, "text_content": None}
+    raise HTTPException(415, "该格式暂不能作为对话附件")
+
+
 def attachment_read(row, manifest=None):
     mode = (manifest or {}).get("input_mode")
     return {"id": str(row.id), "filename": row.filename, "content_type": row.content_type,
             "size_bytes": row.size_bytes, "kind": row.kind, "source": row.source,
+            "reference_only": bool(reference_metadata(row.filename, row.size_bytes)),
             "created_at": row.created_at.isoformat(), "available": row.deleted_at is None and row.object_deleted_at is None,
             "resource_id": str(row.resource_file_id) if row.resource_file_id else None,
             "version": 1, **({"input_mode": mode} if mode else {}),
@@ -50,10 +64,14 @@ def owned(db, access, identifier, *, lock=False, refresh=True):
         from app.files.workspace import resolve_input
         resource, current = resolve_input(db, access, {"id": str(resource.id)})
         changed = row.content_hash != current.content_hash or row.size_bytes != current.size_bytes
-        if changed or (row.kind == "document" and row.text_content is None) or (row.kind == "image" and not row.width):
+        reference = reference_metadata(resource.path, current.size_bytes)
+        if reference:
+            for key, value in reference.items():
+                setattr(row, key, value)
+            row.content_hash = current.content_hash
+            row.resource_path = resource.path
+        elif changed or not current.content_hash or (row.kind == "document" and row.text_content is None) or (row.kind == "image" and not row.width):
             from app.files.cache import read_bytes
-            if current.size_bytes > MAX_BYTES:
-                raise HTTPException(413, "对话附件不能超过 20 MiB")
             raw = read_bytes(db, access, resource, current)
             for key, value in attachment_metadata(raw, row.filename).items():
                 setattr(row, key, value)
@@ -64,6 +82,10 @@ def owned(db, access, identifier, *, lock=False, refresh=True):
 
 @router.post("", status_code=201)
 def upload(file: UploadFile, db=Depends(get_db), access: Access = Depends(get_access)):
+    if file.size and reference_metadata(file.filename or "", file.size):
+        from app.files.uploads import from_stream, UploadInput
+        return from_stream(file, UploadInput(request_id=uuid4(), source="chat_upload",
+            filename=file.filename, size_bytes=file.size), db, access)
     return create_upload(file, db, access, source="chat_upload")
 
 
@@ -91,7 +113,9 @@ def _create_upload(file, db, access, *, source, directory):
         raise HTTPException(413, "单个文件不能超过 20 MiB")
     metadata = attachment_metadata(data, filename)
     from app.files.quotas import check_capacity
-    check_capacity(db, access.user_id, len(data))
+    config = check_capacity(db, access.user_id, len(data))
+    if len(data) > config.upload_limit_bytes:
+        raise HTTPException(413, "文件超过单文件上传上限")
     identifier = uuid4()
     from app.files.shared import object_key
     if directory:
@@ -166,13 +190,13 @@ def remove(identifier: UUID, db=Depends(get_db), access=Depends(get_access)):
 
 
 def select_attachments(db, access, identifiers, config=None):
+    if len(identifiers) > MAX_FILES:
+        raise HTTPException(422, "每次最多添加 6 个附件")
     if len(set(identifiers)) != len(identifiers):
         raise HTTPException(422, "附件重复，请移除重复项")
     # 资源由工作区共享，关联到消息时另建附件引用。
     locked = {identifier: owned(db, access, identifier, lock=True) for identifier in sorted(identifiers)}
     rows = [locked[identifier] for identifier in identifiers]
-    if sum(row.size_bytes for row in rows) > 40 * 1024 * 1024:
-        raise HTTPException(413, "每次发送的附件总计不能超过 40 MiB")
     if config is not None:
         attachment_manifest(rows, config)
     return rows
@@ -198,7 +222,9 @@ def attachment_manifest(rows, config, modes=None, previous=None):
         if saved.get("sha256") and saved["sha256"] != row.content_hash:
             raise HTTPException(409, "附件已变更，请重新选择附件后再发送")
         mode = modes.get(identifier) or saved.get("input_mode")
-        if row.content_type == "application/pdf":
+        if reference_metadata(row.filename, row.size_bytes):
+            mode = "workspace"
+        elif row.content_type == "application/pdf":
             if not mode:
                 mode = "native_pdf" if config is None or supports_modality(config, "pdf") or not row.text_content else "parsed_text"
             if mode == "parsed_text" and not row.text_content:
@@ -293,6 +319,9 @@ def user_content(text, attachments, manifest=None, *, legacy_at=None):
         content_type = saved.get("content_type", row.content_type)
         mode = saved.get("input_mode")
         reference = f"资源 ID：{getattr(row, 'resource_file_id', None) or row.id}，执行路径：{getattr(row, 'resource_path', None) or row.filename}"
+        if mode == "workspace" or reference_metadata(row.filename, saved.get("size_bytes", row.size_bytes)):
+            parts.append({"type": "text", "text": f"工作区附件（未读取正文）：{row.filename}；{reference}"})
+            continue
         if row.kind == "video":
             parts.append({"type": "text", "text": f"附件视频：{row.filename}；{reference}"})
             continue

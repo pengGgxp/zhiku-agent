@@ -172,16 +172,6 @@ export function deletePaths(paths: string[], confirmation: string, requestId: st
   });
 }
 
-/** 上传直接走既有上传接口，冲突策略由调用方决定。 */
-export function uploadFile(file: File, directory: string, conflict: "error" | "keep_both" | "replace") {
-  const body = new FormData();
-  body.append("file", file, file.name);
-  body.append("directory", directory);
-  body.append("conflict", conflict);
-  body.append("request_id", requestId());
-  return request<ResourceFile>("/resources", { method: "POST", body });
-}
-
 /** 新建文本文档：与正式页一致，走 `/files` PUT 空正文创建。 */
 export function createTextFile(path: string, requestId: string) {
   return request<{ id?: string }>("/files", {

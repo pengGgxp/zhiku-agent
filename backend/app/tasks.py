@@ -126,6 +126,9 @@ def maintain_uploads() -> None:
     cleanup_uploads()
     from app.skills.uploads import cleanup_expired
     cleanup_expired()
+    from app.files.uploads import cleanup_uploads as cleanup_file_uploads
+    with SessionLocal() as db:
+        cleanup_file_uploads(db)
     recover_uploads()
     cleanup_orphans()
     cleanup_workspace_files()
