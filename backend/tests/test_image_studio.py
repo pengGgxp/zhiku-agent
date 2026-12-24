@@ -11,6 +11,48 @@ from test_image_tasks import configure, png
 from test_resources import resource_store, upload
 
 
+def test_studio_models_by_operation_and_publication(accounts, monkeypatch):
+    from app.models import CatalogModel, ModelConnection, SiteModelProvider
+    from test_model_connections import model
+
+    client, db, _ = configure(accounts, monkeypatch)
+    connection = db.scalar(select(ModelConnection))
+    c = {"id": str(connection.id), "version": connection.version}
+    original = db.scalar(select(CatalogModel).where(CatalogModel.name == "Test images"))
+    extra = [CatalogModel(name=name, capabilities=original.capabilities, prices=original.prices)
+             for name in ("Sunburst", "Flare")]
+    db.add_all(extra)
+    db.commit()
+    response = client.post(f"/site/admin/model-connections/{c['id']}/models", json={
+        "connection_version": c["version"], "models": [
+            {**model(c, item.name, model_id=str(item.id), enabled=True), "supports_chat": False,
+             "image_config": {"generate": True, "edit": True}} for item in extra]})
+    assert response.status_code == 201, response.text
+    flare = db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == extra[1].id))
+    extra[1].technical_parameters = {"image_config": flare.image_config}
+    flare.image_config = {}
+    db.commit()
+    mappings = client.get("/site/admin/model-mappings").json()
+    inherited = next(row for row in mappings if row["model_id"] == str(extra[1].id))
+    assert inherited["inherits_image"] and inherited["image_operations"] == ["generate", "edit"]
+    path = "/site/admin/image-models/options"
+    settings = client.get(path).json()
+    options = [{"model_id": item["model_id"], "operation": item["operation"]} for item in settings["options"]]
+    options.extend({"model_id": str(item.id), "operation": "generate"} for item in extra)
+    saved = client.put(path, json={"version": settings["version"], "options": options})
+    assert saved.status_code == 200, saved.text
+
+    def visible():
+        return {(row["model_name"], row["operation"]) for row in client.get("/image-studio/models").json()["models"]}
+
+    assert visible() == {("Test images", "generate"), ("Test images", "edit"),
+                         ("Sunburst", "generate"), ("Flare", "generate")}
+    flare.published = False
+    db.commit()
+    assert ("Flare", "generate") not in visible()
+    assert ("Sunburst", "generate") in visible()
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 def test_prompt_usage(accounts, monkeypatch, enabled):
     from test_shared_providers import setup_site, provider
