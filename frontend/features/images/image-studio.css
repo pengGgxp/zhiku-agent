@@ -6,6 +6,8 @@
   container-type: inline-size;
 }
 .studio-content { width: min(100%, 1480px); margin: 0 auto; display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); }
+.studio-source { display: flex; flex-wrap: wrap; gap: 12px; padding: 20px; }
+.studio-source button.secondary { display: flex; align-items: center; justify-content: center; flex: 1 0 140px; min-height: 48px; gap: 8px; }
 .studio-switches, .studio-meta, .studio-actions { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
 .studio-switches a { margin-left:auto; color:var(--muted); text-decoration:none; padding:8px; }
 .studio-switches button, .studio-card button:not(.inline-image-open) { color:var(--ink); background:var(--surface); border:1px solid var(--line); border-radius:6px; min-height:40px; padding:6px 12px; font-size:13px; }

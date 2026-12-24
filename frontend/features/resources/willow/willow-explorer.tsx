@@ -123,7 +123,10 @@ export function WillowExplorer({ select }: { select?: (item: api.ResourceFile) =
   // 回调放在 ref 里：选择器的 select 由调用方每次渲染重新创建，直接进 useCallback
   // 依赖会让 init 与菜单工厂跟着重建，而 SVAR 的 init 只会被执行一次。
   const selectRef = useRef(select);
-  selectRef.current = select;
+  useEffect(() => {
+    selectRef.current = select;
+    return () => { selectRef.current = undefined; };
+  }, [select]);
   // 文件管理器就绪前读不到目录 API：地址同步与 `?file=` 都等这一位变真再落。
   const [ready, setReady] = useState(false);
   // 正在按地址应用目录/搜索时，不回写地址，避免把 `?path=a&q=b` 回写成 `?q=b`
@@ -246,12 +249,13 @@ export function WillowExplorer({ select }: { select?: (item: api.ResourceFile) =
    * 用户可以换一个文件继续——选不中不等于要重新打开弹窗。
    */
   const chooseFile = useCallback(async (entry: ResourceEntry) => {
-    const callback = selectRef.current;
-    if (!callback || entry.kind !== "file") return;
+    if (!selectRef.current || entry.kind !== "file") return;
     await activate(`正在准备「${entry.name}」…`, async () => {
       // 列表里的文件一律来自直列浏览（`view=oss`），没有台账 ID，必须按路径登记。
       const linked = await api.linkByPath(entry.path);
-      await callback(linked);
+      // 登记期间可能已关闭选择器，关闭后不再把文件交给原页面。
+      const callback = selectRef.current;
+      if (callback) await callback(linked);
     });
   }, [activate]);
 
@@ -940,7 +944,7 @@ export function WillowExplorer({ select }: { select?: (item: api.ResourceFile) =
               </div>
               {picking
                 ? <p className="willow-detail-hint">
-                    {detail?.kind === "file" ? "点「选择此文件」或双击文件，把它附加到这条消息。" : "先进入文件夹，双击文件即可把它附加到这条消息。"}
+                    {detail?.kind === "file" ? "点「选择此文件」或双击文件即可选取。" : "打开文件夹，或搜索要选择的文件。"}
                   </p>
                 : detail ? <p className="willow-detail-hint">重命名、下载与删除在工具栏或右键菜单中执行；双击文件可直接打开。</p>
                   : <p className="willow-detail-hint">

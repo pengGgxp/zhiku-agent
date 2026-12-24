@@ -1,8 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ImagePlus, Layers, Ratio, SlidersHorizontal, X } from "lucide-react";
+import { Files, ImagePlus, Layers, Pencil, Ratio, SlidersHorizontal, X } from "lucide-react";
 import { FilterMenu } from "../../components/ui/filter-menu";
+import { Dialog } from "../../components/ui/dialog";
+import "@svar-ui/react-filemanager/all.css";
+import "../resources/willow/willow.css";
+import "../resources/willow/willow-menu.css";
 import { request } from "../../lib/http/api";
 import { directUpload } from "../resources/direct-upload";
 import { GeneratedImagePreview } from "./generated-image-preview";
@@ -13,6 +17,9 @@ import "./image-editor.css";
 import { PromptAssist } from "./prompt-assist";
 import dynamic from "next/dynamic";
 const ImageEditor = dynamic(() => import("./image-editor"), { ssr: false });
+const ResourcePicker = dynamic(() => import("../resources/willow/willow-explorer").then(m => m.WillowExplorer),
+  { ssr: false, loading: () => <p role="status">正在打开资源库…</p> });
+const formats = ["image/png", "image/jpeg", "image/webp"];
 
 type Spec = { size: string; quality: string; max_count: number; max_references: number; ratio: boolean };
 type Model = { operation: "generate" | "edit"; model_id: string; model_name: string; description: string; specs: Spec[]; is_default: boolean };
@@ -52,6 +59,8 @@ export function ImageStudio({ account }: { account: string }) {
   const [revision, reload] = useState(0);
   const input = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const [picker, pick] = useState<"edit" | "reference">();
+  const [library, showLibrary] = useState(false);
   const local = useRef<HTMLInputElement>(null);
   const [source, open] = useState<File | Reference>();
   const editing = refs.length > 0;
@@ -59,6 +68,12 @@ export function ImageStudio({ account }: { account: string }) {
   const state = useStudioTask(account, !loading && !uploading && settings ? Array.from({ length: quantity }, () => settings) : []);
   const { quote } = state;
   const action = editing ? "编辑" : "生成";
+  const limit = Math.max(0, ...models.filter(m => m.operation === "edit").flatMap(m => m.specs.map(s => s.max_references)));
+  const limitError = `可用模型最多支持 ${limit} 张参考图，请先移除部分图片。`;
+  function closePicker() {
+    pick(undefined);
+    showLibrary(false);
+  }
 
   useEffect(() => {
     let active = true;
@@ -96,10 +111,8 @@ export function ImageStudio({ account }: { account: string }) {
 
   async function upload(files: File[]) {
     if (!files.length || uploading) return;
-    const editors = models.filter(item => item.operation === "edit");
-    const limit = Math.max(...editors.flatMap(item => item.specs.map(s => s.max_references)));
     if (files.length + refs.length > limit) return setError(`可用模型最多支持 ${limit} 张参考图，请减少后再选。`);
-    if (files.some(file => !["image/png", "image/jpeg", "image/webp"].includes(file.type)))
+    if (files.some(file => !formats.includes(file.type)))
       return setError("请选择 PNG、JPEG 或 WebP 图片。");
     if (files.some(file => file.size > 20 * 1024 * 1024)) return setError("单张参考图不能超过 20 MiB。");
     setUploading(true);
@@ -115,11 +128,33 @@ export function ImageStudio({ account }: { account: string }) {
 
   return <div className="workspace-body image-studio">
     <div className="studio-content">
+      {picker && <Dialog title={picker === "edit" ? "选择要编辑的图片" : "添加参考图"} wide={library}
+        onClose={closePicker} restoreFocusSelector={`#studio-${picker}`}>
+        {library ? <ResourcePicker select={async file => {
+          if (!formats.includes(file.content_type)) throw Error("请选择 PNG、JPEG 或 WebP 图片。");
+          const item = { id: file.id, version: file.version, name: file.path.split("/").at(-1) || file.path };
+          if (picker === "edit") open(item);
+          else {
+            if (refs.some(ref => ref.id === item.id)) throw Error("这张图片已在参考图中。");
+            if (refs.length >= limit) throw Error(limitError);
+            if (file.size_bytes > 20 * 1024 * 1024) throw Error("单张参考图不能超过 20 MiB。");
+            changeRefs([...refs, item]);
+          }
+          closePicker();
+        }} /> : <div className="studio-source">
+          <button type="button" className="secondary" onClick={() => {
+            (picker === "edit" ? local : fileInput).current?.click();
+            closePicker();
+          }}><ImagePlus size={18} />从本地选择</button>
+          <button type="button" className="secondary" onClick={() => showLibrary(true)}><Files size={18} />从资源库选择</button>
+        </div>}
+      </Dialog>}
       {source && <ImageEditor source={source} account={account} close={() => open(undefined)}
         canUse={models.some(m => m.operation === "edit")} save={async (file, use) => {
+          const position = source instanceof File ? -1 : refs.findIndex(r => r.id === source.id);
+          if (use && position < 0 && refs.length >= limit) throw Error(limitError);
           const item = await saveImage(file);
           if (use) {
-            const position = source instanceof File ? -1 : refs.findIndex(r => r.id === source.id);
             changeRefs(position < 0 ? [...refs, item] : refs.map((r, i) => i === position ? item : r));
             setQuantity(1);
             setTimeout(() => input.current?.focus(), 0);
@@ -143,13 +178,13 @@ export function ImageStudio({ account }: { account: string }) {
             <PromptAssist text={prompt} references={refs.length} apply={prompt => change({ prompt })} />
           </div>
           <div className="studio-tools">
-            <input hidden ref={local} type="file" accept="image/png,image/jpeg,image/webp"
-              onChange={e => { const f = e.target.files?.[0]; if (f) open(f); e.target.value = ""; }} />
-            <button onClick={() => local.current?.click()}>编辑本地图片</button>
-            <input ref={fileInput} hidden type="file" multiple accept="image/png,image/jpeg,image/webp"
+            <input hidden ref={local} type="file" accept={formats.join(",")}
+              onChange={event => { const file = event.target.files?.[0]; if (file) open(file); event.target.value = ""; }} />
+            <input ref={fileInput} hidden type="file" multiple accept={formats.join(",")}
               onChange={event => { void upload(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
-            <button type="button" className="studio-add" disabled={!models.some(m => m.operation === "edit")}
-              onClick={() => fileInput.current?.click()}><ImagePlus size={17} />{uploading ? "正在上传…" : "添加参考图"}</button>
+            <button id="studio-edit" type="button" onClick={() => pick("edit")}><Pencil size={17} />编辑图片</button>
+            <button id="studio-reference" type="button" className="studio-add" disabled={!limit}
+              onClick={() => pick("reference")}><ImagePlus size={17} />{uploading ? "正在上传…" : "添加参考图"}</button>
             {editing && spec && <span>参考图 {refs.length}/{spec.max_references}</span>}
             <FilterMenu label="任务数量" value={String(quantity)} options={Array.from({length: 8}, (_, i) =>
               ({ value: String(i + 1), label: `${i + 1} 个任务` }))} onChange={value => setQuantity(Number(value))} />
@@ -201,6 +236,7 @@ export function ImageStudio({ account }: { account: string }) {
         }}
         onReference={file => {
           if (refs.some(item => item.id === file.id)) setError("这张图片已在参考图中。");
+          else if (refs.length >= limit) setError(limitError);
           else changeRefs([...refs, { id: file.id, version: file.version, name: file.path.split("/").at(-1) || "图片" }]);
           input.current?.focus();
         }} />
