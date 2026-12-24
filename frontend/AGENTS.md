@@ -1,4 +1,4 @@
-界面开发与验收只遵循 [有谱 UI/UX 规范](../docs/ui-ux-spec.md)。
+界面设计、开发与验收只遵循 [有谱 UI/UX 规范](../docs/ui-ux-spec.md)，从其中的工作模式开始，按当前任务选择 A（设计探索）或 B（工程实施）。
 
 <!-- BEGIN:nextjs-agent-rules -->
 
