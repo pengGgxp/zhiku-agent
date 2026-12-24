@@ -250,7 +250,33 @@ def test_sync_http_unknown_not_replayed_but_unopened_connection_switches(monkeyp
         assert attempts == ["request-primary.example.test"]
 
 
-def test_async_503_and_interactive_partial_stream_each_send_once(monkeypatch):
+@pytest.mark.parametrize("failure", ["503", "429", "connect", "read"])
+def test_single_catalog_route_recovers_after_503(monkeypatch, failure):
+    client = provider()
+    client.config = replace(client.config, fallback_configs=())
+    attempts, waits = [], []
+
+    def reply(request):
+        attempts.append(request.url.host)
+        if len(attempts) == 1:
+            if failure == "connect":
+                raise httpx.ConnectTimeout("timeout")
+            if failure == "read":
+                raise httpx.ReadError("reset")
+            return httpx.Response(int(failure))
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"},
+            content=b'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n')
+
+    async_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: async_client(transport=httpx.MockTransport(reply), **kw))
+    result = sampling.sample(lambda _: client.invoke_routed(lambda: list(client.stream_with_tools([], [])), []),
+        lambda: None, lambda _: None, provider=client, wait_for=lambda delay, _: waits.append(delay))
+    assert result[-1][1].content == "ok"
+    assert attempts == ["request-primary.example.test"] * 2
+    assert waits == [1]
+
+
+def test_async_503_once_and_interactive_partial_stream_exhausts_on_same_route(monkeypatch):
     client = provider()
     attempts = []
 
@@ -286,9 +312,11 @@ def test_async_503_and_interactive_partial_stream_each_send_once(monkeypatch):
                 emitted.append(value["text"])
 
     with pytest.raises(LLMProviderError):
-        sampling.sample(lambda _: client.invoke_routed(invoke, []), lambda: None, lambda _: None, provider=client)
-    assert emitted == ["partial"]
-    assert attempts == ["request-primary.example.test"] * 2
+        sampling.sample(lambda _: client.invoke_routed(invoke, []), lambda: None, lambda _: None,
+                        provider=client, wait_for=lambda *_: None)
+    assert emitted == ["partial"] * 6
+    assert attempts == ["request-primary.example.test"] * 7
+    assert client.thinking_diagnostic()["upstream"]["exit_reason"] == "exhausted"
 
 
 @pytest.mark.parametrize("mode", ["post", "stream", "async_stream", "interactive_stream"])
@@ -391,7 +419,8 @@ def test_real_websocket_handshake_refusal_controls_backup(status, routed):
 
 
 @pytest.mark.parametrize("failure", ["policy", "connection_closed"])
-def test_real_websocket_after_send_never_replays(failure):
+def test_real_websocket_after_send_retries_only_transient_on_same_route(failure, monkeypatch):
+    monkeypatch.setattr(sampling, "wait", lambda *_: None)
     import json
     from threading import Thread
     from websockets.sync.server import serve
@@ -425,7 +454,7 @@ def test_real_websocket_after_send_never_replays(failure):
             with pytest.raises(LLMProviderError):
                 sampling.sample(lambda _: client.invoke_routed(invoke, []),
                     lambda: None, lambda _: None, provider=client)
-            assert attempts == ["primary"]
+            assert attempts == ["primary"] * (1 if failure == "policy" else 6)
         finally:
             server.shutdown()
             thread.join(timeout=5)

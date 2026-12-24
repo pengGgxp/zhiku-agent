@@ -20,15 +20,36 @@ def no_wait(_seconds, check):
     check()
 
 
+def test_catalog_backoff_cancel_and_task_deadline():
+    from app.infra.upstream_retries import retry_scope
+    provider = OpenAICompatibleChatProvider(config=ChatProviderConfig("https://example.test", "test", "test",
+                                                                     catalog_model_id="catalog"))
+    calls, events = [], []
+
+    def invoke(attempt):
+        calls.append(attempt)
+        raise sampling.SamplingError("busy", "busy", after=60)
+
+    def check():
+        if events:
+            raise AgentCancelled()
+
+    with pytest.raises(AgentCancelled):
+        sampling.sample(invoke, check, events.append, provider=provider)
+    assert calls == [0] and provider.sampling_diagnostic["exit_reason"] == "cancelled"
+    with retry_scope(deadline=time.monotonic() + 2), pytest.raises(LLMProviderError, match="剩余"):
+        sampling.sample(invoke, lambda: None, events.append, provider=provider)
+    assert calls == [0, 0] and provider.sampling_diagnostic["exit_reason"] == "deadline"
+
+
 def run(provider, report):
     return sampling.sample(lambda _: list(provider.stream_with_tools([{"role": "user", "content": "test"}], [])),
                            lambda: None, report, provider=provider)
 
 
-def test_http_and_sampling_have_separate_budgets(monkeypatch):
+def test_http_and_sampling_share_budget(monkeypatch):
     calls, waits, events = [], [], []
     monkeypatch.setattr(sampling, "wait", lambda seconds, check: waits.append(seconds))
-    monkeypatch.setattr(sampling.random, "uniform", lambda *_: 1)
 
     def respond(handler, payload):
         calls.append(payload)
@@ -40,8 +61,8 @@ def test_http_and_sampling_have_separate_budgets(monkeypatch):
         provider = OpenAICompatibleChatProvider(config=ChatProviderConfig(url, "test", "test"))
         with pytest.raises(sampling.SamplingError):
             run(provider, events.append)
-    assert len(calls) == 30
-    assert waits == [.4] * 29
+    assert len(calls) == 6
+    assert waits == [.4] * 5
     assert [event["attempt"] for event in events] == [1, 2, 3, 4, 5]
 
 
@@ -182,10 +203,11 @@ def test_network_wait_budget_and_websocket_fallback(monkeypatch):
             raise sampling.SamplingError("network", "network_wait")
         return attempt
 
-    assert sampling.sample(invoke, lambda: None, events.append, provider=provider) == 7
+    with pytest.raises(sampling.SamplingError, match="继续"):
+        sampling.sample(invoke, lambda: None, events.append, provider=provider)
     assert provider.responses_socket.fallback
-    assert waits == [2, 5, 10, 20, 40, 60, 60]
-    assert [event["category"] for event in events] == ["http_fallback", *(["network_wait"] * 6)]
+    assert waits == [2, 2, 4, 8, 16]
+    assert [event["category"] for event in events] == ["http_fallback", *(["network_wait"] * 4)]
 
 
 def test_authentication_rechecks_rotated_credentials_without_using_retry_budget():

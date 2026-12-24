@@ -6,8 +6,18 @@ import { registerHooks } from 'node:module';
 const hook = registerHooks({ resolve(id, context, next) {
   return next(id === './conversation-display' ? `${id}.ts` : id, context);
 } });
-const { applyMessageEvent, upsert } = await import('../features/chat/message-stream.ts');
+const { applyMessageEvent, upsert, recoveryStatus } = await import('../features/chat/message-stream.ts');
 hook.deregister();
+
+test('重连时撤回失败片段，保留上一轮和工具记录', () => {
+  assert.match(recoveryStatus({ category: 'network_wait', attempt: 2, max_attempts: 5 }), /2\/5/);
+  const msg = { request_id: 'r', content: '完成\n\n半段', display_blocks: [
+    { id: 'a', type: 'text', text: '完成' }, { id: 'tool', type: 'activity' },
+    { id: 'b', type: 'text', text: '半段' }] };
+  const next = applyMessageEvent(msg, 'r', 'model_resuming', { discard: ['b'] });
+  assert.deepEqual(next.display_blocks, msg.display_blocks.slice(0, 2));
+  assert.equal(applyMessageEvent(next, 'r', 'delta', { block_id: 'c', text: '半段补全' }).content, '完成\n\n半段补全');
+});
 
 test('过期请求不写当前回答，同段续写而不同段分隔', () => {
   const msg = { request_id: 'r', content: '' };

@@ -37,6 +37,8 @@ def context_input_tokens(usage):
 
 def priced_parts(usage, prices, *, cache_read=True):
     """从同一轮总输入选定售价和成本档，不修改冻结表或历史。"""
+    if usage.get("retry_failure"):
+        return
     context_tokens = context_input_tokens(usage) if any(
         row.get("context_tiers") or row.get("cost_context_tiers") for row in prices.values()) else None
     for capability, units in billable_parts(usage, prices, cache_read=cache_read):

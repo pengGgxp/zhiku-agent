@@ -3,8 +3,6 @@ import { appendActivity, appendText, updateThinking, type DisplayBlock, type Too
 
 export function recoveryStatus(data: unknown) {
   const recovery = data as { category: string; attempt: number; max_attempts: number };
-  if (recovery.category === "network_wait") return "正在等待网络恢复";
-  if (recovery.category === "http_fallback") return "已切换连接方式，正在继续";
   return `${recovery.category === "busy" ? "服务繁忙，" : ""}正在重新连接… ${recovery.attempt}/${recovery.max_attempts}`;
 }
 
@@ -25,6 +23,13 @@ export function upsert(messages: Message[], message: Message) {
 // 只更新当前请求，迟到的工具进度不能覆盖终态。
 export function applyMessageEvent(message: Message, requestId: string, name: string, data: unknown): Message {
   if (message.request_id !== requestId) return message;
+  if (name === "model_resuming") {
+    const discarded = new Set((data as { discard?: string[] }).discard);
+    if (!discarded.size || !message.display_blocks) return message;
+    const blocks = message.display_blocks.filter(block => !discarded.has(block.id));
+    return { ...message, display_blocks: blocks,
+      content: blocks.flatMap(block => block.type === "text" ? [block.text] : []).join("\n\n") };
+  }
   if (name === "thinking_delta" || name === "thinking_status") {
     return { ...message, display_blocks: updateThinking(message.display_blocks ?? [],
       data as { block_id: string; round: number; text?: string; status?: string }) };

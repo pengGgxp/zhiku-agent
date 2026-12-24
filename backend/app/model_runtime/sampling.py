@@ -2,16 +2,14 @@
 import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
-import random
 import time
 
 import httpx
 from httpx_sse import EventSource
 
 from .client import LLMContextCapacityError, LLMNotExecutedError, LLMProviderError
-from app.infra.upstream_retries import context_capacity_failure, model_failure, retry_after
+from app.infra.upstream_retries import context_capacity_failure, model_failure, retry_after, task_deadline
 
-HTTP_RETRIES = 4
 SAMPLING_RETRIES = 5
 EVENT_IDLE_SECONDS = 300
 _check_active = ContextVar("chat_sampling_check_active", default=None)
@@ -21,6 +19,10 @@ class SamplingError(LLMProviderError):
     def __init__(self, message, category="connection", after=None):
         super().__init__(message)
         self.category, self.after = category, after
+
+
+class RetryableRejection(SamplingError, LLMNotExecutedError):
+    """明确未执行，可切换等价线路，也可原地重试。"""
 
 
 class AuthenticationError(LLMProviderError):
@@ -49,8 +51,9 @@ def incomplete_response(reason):
 
 
 def upstream_error(error, *, status=None, after=None):
-    if _check_active.get() is None or not isinstance(error, dict):
+    if _check_active.get() is None:
         return model_failure(status=status) if status else LLMProviderError("模型流式调用失败")
+    error = error if isinstance(error, dict) else {}
     codes = {str(error.get(key) or "").lower() for key in ("code", "type", "status")}
     if codes & {"context_length_exceeded", "context_window_exceeded", "prompt_too_long"}:
         return LLMContextCapacityError("请求超出模型上下文容量")
@@ -66,16 +69,14 @@ def upstream_error(error, *, status=None, after=None):
         return SamplingError("模型连接需要切换传输方式", "http_fallback", after)
     if codes & {"insufficient_quota", "billing_hard_limit_reached", "usage_limit_reached"}:
         return LLMProviderError("当前模型额度已用尽，请切换模型或联系管理员")
-    if status == 429 or codes & {"rate_limit_exceeded", "rate_limit_error", "resource_exhausted",
+    if status == 429:
+        return RetryableRejection("模型服务繁忙，可以稍后继续提交", "busy", after)
+    if codes & {"rate_limit_exceeded", "rate_limit_error", "resource_exhausted",
                                 "overloaded_error", "engine_overloaded"}:
         return SamplingError("模型服务繁忙，可以稍后继续提交", "busy", after)
     if (status is not None and 500 <= status < 600) or codes & {"server_error", "internal_server_error"}:
         return SamplingError("模型服务暂不可用，可以稍后继续提交", "busy", after)
     return model_failure(status=status) if status else LLMProviderError("模型流式调用失败")
-
-
-def delay_for(attempt, after):
-    return after if after is not None else .2 * 2 ** (attempt - 1) * random.uniform(.9, 1.1)
 
 
 def wait(seconds, check_active):
@@ -88,58 +89,64 @@ def wait(seconds, check_active):
 
 def sample(invoke, check_active, notify, *, provider=None, wait_for=None):
     wait_for = wait_for or wait
-    token = _check_active.set(check_active)
+    deadline = task_deadline()
+    diagnostic = {"attempts": 0, "exit_reason": "running"}
+
+    def check():
+        check_active()
+        if deadline is not None and time.monotonic() >= deadline:
+            diagnostic["exit_reason"] = "deadline"
+            raise LLMProviderError("任务已超时，请发送“继续”接着处理")
+
+    token = _check_active.set(check)
+    if provider is not None:
+        provider.sampling_diagnostic = diagnostic
     try:
-        retries, attempt, network_delay = 0, 0, 5
         checked_credentials = False
-        while True:
-            check_active()
+        for attempt in range(SAMPLING_RETRIES + 1):
+            check()
+            diagnostic["attempts"] = attempt + 1
             try:
-                return invoke(attempt)
+                result = invoke(attempt)
+                diagnostic["exit_reason"] = "completed"
+                return result
             except AuthenticationError:
-                if getattr(getattr(provider, "config", None), "catalog_model_id", None):
+                if attempt == SAMPLING_RETRIES or getattr(getattr(provider, "config", None), "catalog_model_id", None):
+                    diagnostic["exit_reason"] = "authentication"
                     raise
                 refresh = getattr(provider, "refresh_credentials", None)
                 if checked_credentials or refresh is None or not refresh():
+                    diagnostic["exit_reason"] = "authentication"
                     raise
                 checked_credentials = True
-                attempt += 1
                 socket = getattr(provider, "responses_socket", None)
                 if socket:
                     socket.close()
                     socket.routing_token = None
             except SamplingError as error:
-                if getattr(getattr(provider, "config", None), "catalog_model_id", None):
-                    from .responses_socket import SocketHandshakeFallback
-                    socket = getattr(provider, "responses_socket", None)
-                    if isinstance(error, SocketHandshakeFallback) and socket and not socket.fallback:
-                        socket.switch_to_http()
-                        attempt += 1
-                        notify({"category": "http_fallback", "attempt": 0, "max_attempts": 1})
-                        continue
-                    raise
-                attempt += 1
+                diagnostic["category"] = error.category
+                if attempt == SAMPLING_RETRIES:
+                    diagnostic["exit_reason"] = "exhausted"
+                    raise SamplingError("已重试 5 次，仍无法连接模型。请稍后发送“继续”接着处理", error.category) from None
                 socket = getattr(provider, "responses_socket", None)
-                if socket and not socket.fallback and (error.category == "http_fallback" or retries == SAMPLING_RETRIES):
-                    if error.after is not None:
-                        wait_for(error.after, check_active)
+                if socket and not socket.fallback and error.category == "http_fallback":
                     socket.switch_to_http()
-                    retries = 0
-                    notify({"category": "http_fallback", "attempt": 0, "max_attempts": SAMPLING_RETRIES})
-                    continue
-                if error.category == "network_wait":
-                    notify({"category": "network_wait", "attempt": 0, "max_attempts": SAMPLING_RETRIES})
-                    wait_for(network_delay, check_active)
-                    network_delay = min(network_delay * 2, 60)
-                    continue
-                if retries == SAMPLING_RETRIES:
-                    raise
-                retries += 1
-                delay = delay_for(retries, error.after)
-                if not socket or socket.fallback or retries > 1 or error.category != "connection":
-                    notify({"category": error.category, "attempt": retries,
-                            "max_attempts": SAMPLING_RETRIES, "wait_seconds": delay})
-                wait_for(delay, check_active)
+                delay = error.after if error.after is not None else 2 ** attempt
+                check()
+                if deadline is not None and time.monotonic() + delay >= deadline:
+                    diagnostic["exit_reason"] = "deadline"
+                    raise LLMProviderError("剩余任务时间不足，请稍后发送“继续”接着处理") from None
+                notify({"category": error.category, "attempt": attempt + 1,
+                        "max_attempts": SAMPLING_RETRIES, "wait_seconds": delay})
+                wait_for(delay, check)
+            except LLMProviderError:
+                if diagnostic["exit_reason"] != "deadline":
+                    diagnostic["exit_reason"] = "not_retryable"
+                raise
+    except BaseException:
+        if diagnostic["exit_reason"] == "running":
+            diagnostic["exit_reason"] = "cancelled"
+        raise
     finally:
         _check_active.reset(token)
 
@@ -207,50 +214,39 @@ def model_stream(provider, method, url, **kwargs):
     with asyncio.Runner() as runner:
         client = httpx.AsyncClient(timeout=httpx.Timeout(None, connect=15))
         try:
-            for attempt in range(HTTP_RETRIES + 1):
-                check_active()
-                provider.check_available()
-                provider.request_observation = {"attempts": attempt + 1, "accepted_response": False}
-                manager = client.stream(method, url, **{key: value for key, value in kwargs.items() if key != "timeout"})
+            check_active()
+            provider.check_available()
+            provider.request_observation = {"attempts": getattr(provider, "sampling_diagnostic", {}).get("attempts", 1),
+                                            "accepted_response": False}
+            manager = client.stream(method, url, **{key: value for key, value in kwargs.items() if key != "timeout"})
+            try:
+                response = run_transport(runner, manager.__aenter__(), check_active)
+            except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as error:
+                not_sent = isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+                provider.request_observation["uncertain"] = not not_sent
+                if not_sent:
+                    raise RetryableRejection("模型连接未能建立", "network_wait") from None
+                raise stream_closed() from None
+            transport = _Stream(runner, response, check_active)
+            try:
+                if response.status_code < 400:
+                    provider.request_observation["accepted_response"] = True
+                    yield transport
+                    return
+                after = retry_after(response.headers.get("retry-after"))
+                if response.status_code in (400, 413, 429):
+                    transport.read()
                 try:
-                    response = run_transport(runner, manager.__aenter__(), check_active)
-                except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as error:
-                    not_sent = isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
-                    provider.request_observation["uncertain"] = not not_sent
-                    if routed:
-                        if not_sent:
-                            raise LLMNotExecutedError("模型连接未能建立，请稍后重试") from None
-                        raise model_failure(uncertain=True) from None
-                    failure = (SamplingError("模型连接未能建立", "network_wait")
-                               if isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout)) else stream_closed())
-                    after = None
-                else:
-                    transport = _Stream(runner, response, check_active)
-                    try:
-                        if response.status_code < 400:
-                            provider.request_observation["accepted_response"] = True
-                            yield transport
-                            return
-                        if response.status_code in (400, 413, 429):
-                            transport.read()
-                        after = retry_after(response.headers.get("retry-after"))
-                        try:
-                            error_body = response.json()
-                        except (ValueError, httpx.ResponseNotRead):
-                            error_body = {}
-                        error = error_body.get("error", {}) if isinstance(error_body, dict) else {}
-                        failure = context_capacity_failure(response) or upstream_error(
-                            error, status=response.status_code, after=after)
-                        if routed:
-                            if response.status_code in (401, 429):
-                                raise LLMNotExecutedError(str(failure)) from None
-                            raise failure from None
-                        if not 500 <= response.status_code < 600:
-                            raise failure from None
-                    finally:
-                        runner.run(manager.__aexit__(None, None, None))
-                if attempt == HTTP_RETRIES:
-                    raise failure from None
-                wait(delay_for(attempt + 1, after), check_active)
+                    error_body = response.json()
+                except (ValueError, httpx.ResponseNotRead):
+                    error_body = {}
+                error = error_body.get("error", {}) if isinstance(error_body, dict) else {}
+                failure = context_capacity_failure(response) or upstream_error(
+                    error, status=response.status_code, after=after)
+                if routed and response.status_code == 401:
+                    raise LLMNotExecutedError(str(failure)) from None
+                raise failure from None
+            finally:
+                runner.run(manager.__aexit__(None, None, None))
         finally:
             runner.run(client.aclose())

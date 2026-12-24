@@ -229,7 +229,8 @@ def stream(provider, messages, tools, tool_choice):
     try:
         if socket and not socket.fallback:
             provider.stream_diagnostic = "websocket"
-            provider.request_observation = {"attempts": 1, "accepted_response": False}
+            provider.request_observation = {"attempts": getattr(provider, "sampling_diagnostic", {}).get("attempts", 1),
+                                            "accepted_response": False}
             try:
                 for body_event in socket.events(url, provider.api_key, body,
                         **({"routed": True} if provider.config.catalog_model_id else {})):

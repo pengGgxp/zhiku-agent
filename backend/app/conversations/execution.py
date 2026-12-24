@@ -280,6 +280,12 @@ async def generate(factory, conversation_id, message_id, request_id, access, hol
             if name == "complete":
                 agent_run = data
             else:
+                if name == "model_resuming" and data.get("discard"):
+                    discarded = set(data["discard"])
+                    display_blocks[:] = [item for item in display_blocks if item["id"] not in discarded]
+                    thinking_blocks[:] = [item for item in thinking_blocks if item["id"] not in discarded]
+                    content = "\n\n".join(item["text"] for item in display_blocks if item["type"] == "text")
+                    await run_in_threadpool(save)
                 if name in ("thinking_delta", "thinking_status"):
                     block_id = data["block_id"]
                     block = next((item for item in display_blocks if item["id"] == block_id), None)
