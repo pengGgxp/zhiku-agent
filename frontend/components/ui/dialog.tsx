@@ -162,7 +162,7 @@ export function Dialog({
             });
           }}
           onEscapeKeyDown={(event) => {
-            if (busy) event.preventDefault();
+            if (busy || document.activeElement?.closest(".choice-menu:popover-open")) event.preventDefault();
             else {
               const active = document.activeElement;
               const details = active instanceof HTMLElement ? active.closest("details[open]") : null;

@@ -13,12 +13,18 @@
 .settings-dialog-heading > h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .settings-dialog-heading > button { position: absolute; top: 8px; right: 12px; z-index: 2; width: 44px; height: 44px; }
 .settings-window-layout { display: grid; grid-template-columns: var(--settings-sidebar-width) minmax(0, 1fr); height: 100%; }
-.settings-sidebar { padding: 28px 16px; background: var(--background); border-right: 1px solid var(--line); overflow-y: auto; }
+.settings-sidebar { padding: 28px 16px; background: var(--sidebar); border-right: 1px solid var(--line); overflow-y: auto; }
 .settings-nav-group { display: grid; gap: 4px; margin-bottom: 28px; }
 .settings-nav-label { margin: 0 12px 8px; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .settings-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .settings-header { display: flex; align-items: center; gap: 16px; flex: 0 0 60px; min-width: 0; padding: 0 64px 0 var(--settings-content-padding); border-bottom: 1px solid var(--line); }
 .settings-header h1 { margin: 0; font-size: 18px; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.settings-header { position: relative; }
+.settings-header .theme-trigger { margin-left: auto; }
+@media (max-width: 700px) {
+  .settings-header .theme-trigger { position: absolute; top: 6px; right: 56px; }
+  .settings-header h1 { max-width: calc(100% - 120px); }
+}
 .settings-mobile-select { display: none; }
 .settings-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 28px var(--settings-content-padding) 40px; }
 .settings-content { width: 100%; max-width: 800px; margin: 0 auto; }

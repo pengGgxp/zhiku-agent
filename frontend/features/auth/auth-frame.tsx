@@ -1,8 +1,10 @@
+import { ThemeMenu } from "../../components/ui/theme";
 import Link from "next/link";
 import type { ReactNode } from "react";
 
 export function AuthFrame({ children }: { children: ReactNode }) {
   return <main className="auth-screen">
+    <div className="auth-theme"><ThemeMenu /></div>
     <aside className="auth-intro">
       <Link className="auth-brand" href="/"><span className="brand-mark"><img src="/icon.svg" alt="" /></span><span>有谱</span></Link>
       <div className="auth-intro-copy">

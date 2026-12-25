@@ -1,0 +1,112 @@
+:root {
+  color-scheme: light dark;
+  --surface: light-dark(#fff, #191a1c);
+  --background: var(--surface);
+  --sidebar: light-dark(#f6f6f7, #131416);
+  --surface-raised: light-dark(#fff, #232427);
+  --surface-muted: light-dark(#f6f6f7, #232427);
+  --stage: light-dark(#eeeef0, #111214);
+  --canvas: var(--stage);
+  --ink: light-dark(#212124, #f3f3f4);
+  --muted: light-dark(#66666d, #b1b1bc);
+  --text-secondary: var(--muted);
+  --line: light-dark(#e6e6e8, #343538);
+  --hover: color-mix(in srgb, var(--ink) 5%, transparent);
+  --border-strong: light-dark(#909096, #777780);
+  --focus-ring: light-dark(#646469, #aaaab2);
+  --focus-ring-soft: color-mix(in srgb, var(--focus-ring) 20%, transparent);
+  --brand: var(--ink);
+  --brand-hover: light-dark(#39393c, #ddd);
+  --brand-foreground: var(--surface);
+  --brand-soft: color-mix(in srgb, var(--ink) 7%, var(--surface));
+  --brand-border: var(--border-strong);
+  --interactive: var(--ink);
+  --interactive-soft: var(--brand-soft);
+  --agent: var(--ink);
+  --agent-soft: var(--brand-soft);
+  --agent-border: var(--line);
+  --agent-focus-ring-soft: var(--focus-ring-soft);
+  --reference: light-dark(#246674, #92d3df);
+  --reference-soft: color-mix(in srgb, var(--reference) 10%, var(--surface));
+  --success: light-dark(#14724c, #81ddb0);
+  --success-foreground: var(--success);
+  --success-soft: color-mix(in srgb, var(--success) 9%, var(--surface));
+  --warning: light-dark(#86520c, #ffca81);
+  --warning-foreground: var(--warning);
+  --warning-soft: color-mix(in srgb, var(--warning) 9%, var(--surface));
+  --danger: light-dark(#b32632, #ffa2a9);
+  --danger-soft: color-mix(in srgb, var(--danger) 9%, var(--surface));
+  --danger-hover: light-dark(#941d27, #ffc1c6);
+  --overlay-soft: light-dark(#0f172a29, #0007);
+  accent-color: var(--ink);
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+:where(html, body, body *) {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--muted) 40%, transparent) transparent;
+}
+html::-webkit-scrollbar,
+body *::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+html::-webkit-scrollbar-track,
+body *::-webkit-scrollbar-track {
+  background: transparent;
+}
+html::-webkit-scrollbar-thumb,
+body *::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: color-mix(in srgb,var(--muted) 40%,transparent);
+  background-clip: padding-box;
+}
+html::-webkit-scrollbar-thumb:hover,
+body *::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb,var(--muted) 62%,transparent);
+}
+.theme-trigger {
+  flex: none;
+  min-width: 34px;
+  min-height: 34px;
+  border-radius: 8px;
+  color: var(--muted);
+}
+.theme-trigger:hover { background: var(--hover); color: var(--ink); }
+.theme-trigger:focus-visible { outline-offset: -2px; }
+.choice-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--selection-shadow);
+  background: var(--surface-raised);
+  color: var(--ink);
+  max-width: calc(100vw - 16px);
+  overscroll-behavior: contain;
+}
+.choice-menu[popover] > button[role] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 8px 10px;
+  text-align: left;
+  font-size: 13px;
+  border-radius: 7px;
+  color: inherit;
+  overflow-wrap: anywhere;
+}
+.choice-menu[popover] > button[role]:hover { background: var(--hover); }
+.choice-menu[popover] > button[role]:focus-visible {
+  outline: 2px solid transparent;
+  outline-offset: -2px;
+  box-shadow: inset 2px 0 var(--focus-ring);
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .theme-trigger, .choice-menu > button { min-width: 44px; min-height: 44px; }
+}

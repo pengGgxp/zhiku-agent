@@ -1,11 +1,12 @@
 // 启动本地前端后用 playwright-cli run-code --filename 运行。仅使用浏览器生成的图片和拦截的测试数据。
 async page => {
-  const base = "http://127.0.0.1:3212";
+  const base = new URL(page.url()).origin;
+  if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(base)) throw Error("请先打开本地前端");
   const tab = await page.context().newPage();
   tab.setDefaultTimeout(10000);
   try {
     await tab.addInitScript(() => {
-      localStorage.removeItem("image-editor-theme");
+      localStorage.removeItem("youpu-theme");
       sessionStorage.setItem("studio-batches:theme-test", '["sample"]');
     });
     await tab.route("**/*", route => {
@@ -80,8 +81,12 @@ async page => {
     const click = name => tab.getByRole("button",{name,exact:true}).click();
     if (await tab.locator(".editor-bar").evaluate(el => el.scrollWidth > el.clientWidth)) throw Error("窄屏顶栏溢出");
     await click("更多");
-    await click("切换明暗");
+    await click("外观：跟随系统");
+    await tab.getByRole("option", {name:"深色", exact:true}).click();
     await check(".editor-bar,.editor-panel","dark");
+    await click("更多");
+    await click("外观：深色");
+    await tab.getByRole("option", {name:"跟随系统", exact:true}).click();
     await click("更多");
     await click("属性面板");
     await tab.locator(".editor-panel").waitFor({state:"hidden"});
@@ -109,6 +114,11 @@ async page => {
         if (await words.inputValue() !== value) throw Error(`文字未同步为 ${value}`);
       };
       const checkTool = name => tab.locator(`.editor-tools [aria-label="${name}"][aria-pressed=true]:enabled`).waitFor();
+      // 短文本末端可能在画布中心左侧，点中文字内部。
+      const clickText = async () => {
+        const rect = await stage.boundingBox();
+        await stage.click({position:{x:rect.width*.43,y:rect.height/2}});
+      };
       await stage.focus();
       await tab.keyboard.press("t");
       await words.selectText();
@@ -116,7 +126,7 @@ async page => {
       await words.press("Enter");
       await click("撤销");
       await checkTool("文字");
-      await stage.click();
+      await clickText();
       await expectWords("双击编辑文字");
       await click("重做");
       await checkTool("文字");
@@ -129,10 +139,10 @@ async page => {
       await tab.keyboard.press("Escape");
       await checkTool("选择");
       await click("撤销");
-      await stage.click();
+      await clickText();
       await expectWords("studio");
       await click("重做");
-      await stage.click();
+      await clickText();
       await expectWords("山湖暮色");
       await font.selectOption("serif");
       await tab.getByLabel("字号数值").fill("24");
@@ -145,10 +155,10 @@ async page => {
       await words.fill("第二段");
       await words.press("Escape");
       await checkTool("选择");
-      await stage.click();
+      await clickText();
       await expectWords("第二段");
       await click("删除对象");
-      await stage.click();
+      await clickText();
       await expectWords("山湖暮色");
       if (await font.inputValue() !== "serif" || await tab.getByLabel("字号数值").inputValue() !== "24" ||
           await tab.getByLabel("色值").inputValue() !== "#F68A75" || await tab.getByLabel("不透明度数值").inputValue() !== "70") {

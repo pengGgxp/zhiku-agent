@@ -1,3 +1,4 @@
+import { ThemeMenu } from "../../components/ui/theme";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { Canvas, FabricImage, FabricObject, IText, Rect, Ellipse, PencilBrush, Path, filters, util, type TMat2D } from "fabric";
 import { Dialog } from "../../components/ui/dialog";
@@ -5,8 +6,8 @@ import { FileReaderSession } from "../resources/file-preview-access";
 import { message } from "./use-studio-task";
 
 import { Brush, Check, ChevronDown, Circle, Columns2, Crop, Download, Ellipsis, Eraser, FlipHorizontal, FlipVertical,
-  FolderOpen, ImagePlus, Maximize, Minus, Moon, MousePointer2, MoveRight, PanelRight, Plus, Redo2, RotateCcw,
-  RotateCw, Save, Scan, Shapes, SlidersHorizontal, Square, Sun, Trash2, Type, Undo2 } from "lucide-react";
+  FolderOpen, ImagePlus, Maximize, Minus, MousePointer2, MoveRight, PanelRight, Plus, Redo2, RotateCcw,
+  RotateCw, Save, Scan, Shapes, SlidersHorizontal, Square, Trash2, Type, Undo2 } from "lucide-react";
 import { IconAction, Palette, Slider } from "./editor-controls";
 
 const tools = [
@@ -47,10 +48,6 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
   const [smooth, smoothness] = useState(12);
   const [ratio, setRatio] = useState(0);
   const [panel, expand] = useState(true);
-  const [dark, theme] = useState<boolean | undefined>(() => {
-    const mode = localStorage.getItem("image-editor-theme");
-    return mode === null ? undefined : mode === "dark";
-  });
   const [mobile, setMobile] = useState(matchMedia("(max-width:760px)").matches);
   const more = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -275,6 +272,7 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
       if (held.current) { show(false); held.current = false; }
     }
     function keydown(e: KeyboardEvent) {
+      if (e.target instanceof Element && e.target.closest(".choice-menu")) return;
       if (busy || !url || e.isComposing || text?.isEditing || e.altKey) return;
       if (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.matches("input,textarea,select,summary"))) return;
       const key = e.key.toUpperCase();
@@ -298,7 +296,7 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
     function finishText(e: KeyboardEvent) {
       if (e.key !== "Escape" || busy || compare || (!text && tool !== "文字") ||
           more.current?.matches(":popover-open") || !(e.target instanceof HTMLElement) ||
-          e.target.matches("select,input:not([aria-label='文字内容'])")) return;
+          e.target.closest(".choice-menu") || e.target.matches("select,input:not([aria-label='文字内容'])")) return;
       // 先退出文字工具；输入法候选仍由输入法处理。
       e.stopPropagation();
       if (e.isComposing) return;
@@ -320,21 +318,16 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
       window.removeEventListener("blur", release);
     };
   });
-  const toggleTheme = () => {
-    const next = !(dark ?? matchMedia("(prefers-color-scheme: dark)").matches);
-    theme(next);
-    localStorage.setItem("image-editor-theme", next ? "dark" : "light");
-  };
   const openFile = <IconAction icon={FolderOpen} label="打开本地图片" onClick={() => picker.current?.click()}>{mobile && "打开本地图片"}</IconAction>;
   const settings = <>
-    <IconAction icon={Sun} label="切换明暗" onClick={toggleTheme}><Moon size={18}/>{mobile && "切换明暗"}</IconAction>
+    <ThemeMenu showLabel={mobile} />
     <IconAction icon={PanelRight} label="属性面板" aria-expanded={panel} onClick={() => expand(!panel)}>{mobile && (panel ? "收起属性面板" : "展开属性面板")}</IconAction>
     {!mobile && <i />}
     <label>{mobile && "导出格式"}<select aria-label="导出格式" value={format} onChange={e => type(e.target.value)}>
       <option value="png">PNG</option><option value="jpeg">JPEG</option>
     </select></label>
   </>;
-  const bar = <fieldset className="editor-bar" disabled={busy} data-dark={dark}>
+  const bar = <fieldset className="editor-bar" disabled={busy}>
     <input ref={picker} type="file" hidden accept="image/png,image/jpeg,image/webp" onChange={e => {
       const file = e.target.files?.[0]; e.target.value = "";
       if (file && (cursor.current <= 0 || window.confirm("放弃未保存的修改，打开新图片？"))) replace(file);
@@ -349,7 +342,7 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
     {mobile ? <>
       <button aria-label="更多" popoverTarget="editor-more"><Ellipsis /></button>
       <div id="editor-more" ref={more} popover="auto" onClick={e => {
-        if ((e.target as HTMLElement).closest("button")) more.current?.hidePopover();
+        if ((e.target as HTMLElement).closest("button:not(.theme-trigger)")) more.current?.hidePopover();
       }}>{openFile}{settings}</div>
     </> : settings}
     <IconAction icon={Download} label="下载" disabled={blocked || cropping} onClick={() => output("下载")} />

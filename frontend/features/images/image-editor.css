@@ -1,27 +1,9 @@
 .modal.modal-fullscreen:has(.photo-editor) {
-  --stage:#eeeef0; --ink:#212124; --muted:#66666d; --line:#e6e6e8; --surface:#fff;
-  --hover:color-mix(in srgb,var(--ink) 5%,transparent);
   --track:color-mix(in srgb,var(--ink) 52%,var(--surface));
-  color-scheme:light; color:var(--ink); padding:0;
-  .lucide-sun { display:none; }
-  &:has([data-dark=true]) {
-    --stage:#111214; --surface:#191a1c; --ink:#f3f3f4; --muted:#b1b1bc; --line:#343538;
-    color-scheme:dark;
-    .lucide-sun { display:block; }
-    .lucide-moon { display:none; }
-  }
-  @media(prefers-color-scheme:dark) {
-    &:not(:has([data-dark=false])) {
-      --stage:#111214; --surface:#191a1c; --ink:#f3f3f4; --muted:#b1b1bc; --line:#343538;
-      color-scheme:dark;
-      .lucide-sun { display:block; }
-      .lucide-moon { display:none; }
-    }
-  }
+  color:var(--ink); padding:0;
   .modal-heading { flex:0 0 56px; padding:0 12px; gap:6px; }
   .modal-heading h2 { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden; }
   fieldset { min-width:0; min-height:0; padding:0; border:0; margin:0; font:13px/1.5 "Segoe UI","Microsoft YaHei",sans-serif; }
-  .photo-editor { --surface:inherit; --line:inherit; --ink:inherit; --muted:inherit; color:inherit; }
   :is(button,input,select) { font:inherit; color:inherit; background:none; border:0; box-shadow:none; min-width:0; padding:0; }
   button { display:flex; align-items:center; justify-content:center; gap:7px; height:34px; min-width:34px; flex:none; padding:0 8px; border-radius:8px; color:var(--muted); white-space:nowrap; }
   button svg { width:18px; height:18px; }

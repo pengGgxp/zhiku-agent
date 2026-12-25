@@ -719,7 +719,7 @@
 .request-picker-trigger:focus-visible {
   outline: none;
   border-color: var(--brand-border);
-  box-shadow: 0 0 0 3px var(--focus-ring-soft);
+  box-shadow: inset 0 0 0 1px var(--focus-ring);
 }
 .request-picker-trigger[aria-expanded="true"] {
   background: var(--brand-soft);
@@ -738,7 +738,7 @@
 }
 .request-thinking-trigger:focus-visible {
   border-color: var(--agent-border);
-  box-shadow: 0 0 0 3px var(--agent-focus-ring-soft);
+  box-shadow: inset 0 0 0 1px var(--focus-ring);
 }
 .request-thinking-trigger[aria-expanded="true"] {
   background: var(--agent-soft);
