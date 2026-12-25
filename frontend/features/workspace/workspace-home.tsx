@@ -13,6 +13,7 @@ import { useAuth } from "../auth/session";
 import { RetrievalPanel } from "../knowledge/retrieval/retrieval-panel";
 import { useUiStore } from "./ui-store";
 import { WorkspaceShell } from "./workspace-shell";
+import { rememberLibrary } from "../chat/composer-recent";
 import { KnowledgeNavigation } from "../knowledge/knowledge-navigation";
 import { WorkspaceHeader, WorkspaceSkeleton } from "./workspace-header";
 import { useDocumentUploads } from "../knowledge/uploads/document-uploads";
@@ -198,6 +199,12 @@ export default function KnowledgeWorkspace({ libraryId: libraryIdProp, view: vie
   const [librariesLoading, setLibraryLoading] = useState(() => readCachedLibraries(cacheScope) === undefined);
   const libraryLoading = librariesLoading || libraryLoadedFor !== libraryDestination;
   const [libraryError, setLibraryError] = useState("");
+  useEffect(() => {
+    if (screen === "knowledge" && !libraryLoading && !libraryError &&
+        libraries.some(item => item.id === selectedId && item.status !== "archived")) {
+      rememberLibrary(cacheScope, selectedId);
+    }
+  }, [screen, cacheScope, selectedId, libraryLoading, libraryError, libraries]);
   const [documentError, setDocumentError] = useState("");
   const setSidebarOpen = useUiStore((state) => state.setSidebarOpen);
   const [modal, setModal] = useState<

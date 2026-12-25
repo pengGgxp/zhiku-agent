@@ -16,6 +16,7 @@ export function Dialog({
   sidePanel = false,
   settingsWindow = false,
   restoreFocusSelector,
+  anchorFocusRef,
   anchor,
   anchorWidth = 360,
   anchorAlign = "start",
@@ -34,6 +35,8 @@ export function Dialog({
   sidePanel?: boolean;
   settingsWindow?: boolean;
   restoreFocusSelector?: string;
+  /** 菜单确认后可指定下一处输入位置；取消时仍回到触发按钮。 */
+  anchorFocusRef?: React.RefObject<HTMLElement | null>;
   anchor?: HTMLElement | null;
   anchorWidth?: number;
   anchorAlign?: "start" | "end";
@@ -145,7 +148,7 @@ export function Dialog({
                   && !!(anchor.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING))
                 .some(element => !anchor.isConnected || !element.contains(anchor));
               if (!interactedOutside.current && !blockingDialog) {
-                const target = restoreFocusSelector ? document.querySelector<HTMLElement>(restoreFocusSelector) : null;
+                const target = anchorFocusRef?.current ?? (restoreFocusSelector ? document.querySelector<HTMLElement>(restoreFocusSelector) : null);
                 if (target && target.getClientRects().length) target.focus();
                 else if (anchor.isConnected) anchor.focus();
               }
