@@ -68,7 +68,8 @@ test("请求配置冲突刷新后才可确认，历史只显示消息快照", ()
   assert.match(workspace, /error\.status !== 409 \|\| !error\.message\.includes\("思考配置"\)/);
   assert.match(workspace, /setThinkingStale\(true\);\s*setModelAttempt\(value => value \+ 1\)/);
   assert.match(workspace, /disabled=\{modelLoading \|\| !!modelError\} onClick=\{\(\) => setThinkingStale\(false\)\}/);
-  assert.match(workspace, /message\.thinking && <div><dt>思考模式<\/dt><dd>\{message\.thinking\.label\}/);
+  const message = readFileSync(new URL("../features/chat/chat-message.tsx", import.meta.url), "utf8");
+  assert.match(message, /message\.thinking && <div><dt>思考模式<\/dt><dd>\{message\.thinking\.label\}/);
 });
 
 const cc = { input_modalities: ["text", "image"], supports_tools: false };

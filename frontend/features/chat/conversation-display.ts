@@ -72,7 +72,15 @@ export function processHeadline(items: ConversationActivityItem[], finished: boo
   const current = items.find(item => item.status === "running" || item.status === "waiting");
   if (current) return `${current.label} · ${current.status === "waiting" ? "等待执行" : "进行中"}`;
   if (!finished) return thinking ? "正在思考" : items.at(-1)?.status === "feedback" ? "正在调整操作" : "正在继续处理";
-  return items.length ? `处理记录 · ${items.length} 项操作` : "思考记录";
+  if (!items.length) return "思考记录";
+  const issue = items.find(item => ["failed", "blocked", "uncertain", "cancelled"].includes(item.status));
+  if (issue) {
+    const state: Record<string, string> = { failed: "失败", blocked: "受阻", uncertain: "结果待确认", cancelled: "已取消" };
+    return `${issue.label} · ${state[issue.status]}`;
+  }
+  const labels = [...new Set(items.filter(item => item.status === "completed").map(item => item.label))];
+  if (!labels.length) return "操作反馈";
+  return `${labels.slice(0, 2).join("、")}${labels.length > 2 ? ` 等 ${labels.length} 项` : ""} · 已完成`;
 }
 
 export function activityFiles(items: ConversationActivityItem[]) {

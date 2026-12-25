@@ -10,7 +10,8 @@ import type { ResourceFile } from "../resources/willow/willow-api";
 import { ResourceNotice } from "../resources/resource-notice";
 import { directUpload, discardUpload } from "../resources/direct-upload";
 import { UploadProgress } from "../resources/upload-progress";
-import { FilePreview, InlineFileImage } from "../resources/resource-preview";
+import { FilePreview } from "../resources/resource-preview";
+import { MessageGallery } from "./message-gallery";
 import { audioExtensions, documentExtensions, imageExtensions, videoExtensions } from "./attachment-formats";
 import { mediaKind, pdfModeLabel, validateMediaBatch,
   type ChatAttachment, type MediaModel, type PdfInputMode } from "./agent-media";
@@ -168,8 +169,7 @@ function SentAttachment({ item }: { item: ChatAttachment }) {
     try { await downloadFile(`/chat/attachments/${encodeURIComponent(item.id)}/content`, item.filename); }
     catch (e) { setError(e instanceof Error ? e.message : "下载失败，请重试"); }
   }
-  return <li className={item.kind === "image" && !item.reference_only ? "chat-sent-image" : ""} data-attachment-preview={item.id}>
-    {item.kind === "image" && !item.reference_only && item.available !== false && <InlineFileImage file={file} scope={scope} onOpen={() => setOpen(true)} />}
+  return <li data-attachment-preview={item.id}>
     <button type="button" className="chat-attachment-open" disabled={item.available === false}
       onClick={() => item.kind === "audio" ? void download() : setOpen(true)} aria-label={item.kind === "audio" ? `下载音频 ${item.filename}` : `查看 ${item.filename}`}>
       <span className="chat-attachment-thumb">{item.kind === "audio" ? <FileAudio size={22} /> : item.kind === "video" ? <Film size={22} /> : <FileText size={22} />}</span>
@@ -181,9 +181,15 @@ function SentAttachment({ item }: { item: ChatAttachment }) {
 }
 
 export function MessageAttachments({ items }: { items?: ChatAttachment[] }) {
-  return items?.length ? <ul className="chat-attachments chat-sent-attachments" aria-label="消息附件">
-    {items.map(item => <SentAttachment key={item.id} item={item} />)}
-  </ul> : null;
+  if (!items?.length) return null;
+  const visibleImage = (item: ChatAttachment) => item.kind === "image" && !item.reference_only && item.available !== false;
+  const files = items.filter(item => !visibleImage(item));
+  return <>
+    <MessageGallery sent files={items.filter(visibleImage).map(item => ({ type: "attachment", id: item.id, name: item.filename }))} />
+    {!!files.length && <ul className="chat-attachments chat-sent-attachments" aria-label="消息附件">
+      {files.map(item => <SentAttachment key={item.id} item={item} />)}
+    </ul>}
+  </>;
 }
 
 export function AttachmentButton({ disabled, add, select, mention }: { disabled: boolean; add: (files: File[]) => void;

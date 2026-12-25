@@ -53,7 +53,6 @@ export function AnswerContent({ message, conversationId, openCitation }: {
         ? source.call_ids.some(id => callIds.has(id)) : !!firstWebCall && callIds.has(firstWebCall.call_id)) ?? [];
       return <ConversationActivity key={block.id} items={activities.map(activityItem)}
         detailRoot={message.request_id ? `/conversations/${conversationId}/requests/${message.request_id}/tools` : undefined}
-        turnFinished={message.status !== "streaming"}
         finished={message.status !== "streaming" || block.blocks.at(-1)?.id !== message.display_blocks?.at(-1)?.id}
         thinking={block.blocks.some(detail => detail.type === "thinking" && detail.status === "running")}
         steps={block.blocks.map(detail => detail.type === "activity"

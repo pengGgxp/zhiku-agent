@@ -210,6 +210,8 @@ function OfficePage({ reader, page, zoom, onCount, onError }: PageProps) {
 
 type ViewerProps = {
   file: FileReference;
+  gallery?: FileReference[];
+  imageActions?: (file: FileReference) => ReactNode;
   scope: string;
   onClose: () => void;
   restoreFocusSelector?: string;
@@ -218,7 +220,23 @@ type ViewerProps = {
   fileMeta?: { type: string; size: string };
 };
 export function FilePreview(props: ViewerProps) {
-  return <FileViewer key={`${props.scope}:${fileIdentity(props.file)}`} {...props} />;
+  const [index, setIndex] = useState(() => props.gallery?.findIndex(item => fileIdentity(item) === fileIdentity(props.file)) ?? -1);
+  const gallery = props.gallery;
+  if (!gallery || gallery.length < 2 || !gallery[index]) {
+    return <FileViewer key={`${props.scope}:${fileIdentity(props.file)}`} {...props} />;
+  }
+  const step = (by: number) => setIndex(current => (current + by + gallery.length) % gallery.length);
+  return <div onKeyDown={event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    event.preventDefault();
+    step(event.key === "ArrowLeft" ? -1 : 1);
+  }}>
+    <FileViewer {...props} file={gallery[index]} navigation={<>
+      <Tool label="上一张" onClick={() => step(-1)}><ChevronLeft size={18} /></Tool>
+      <span className="file-page-count" aria-live="polite">{index + 1} / {gallery.length}</span>
+      <Tool label="下一张" onClick={() => step(1)}><ChevronRight size={18} /></Tool>
+    </>} />
+  </div>;
 }
 
 const kindLabel: Record<string, string> = {
@@ -232,7 +250,7 @@ function formatBytes(value: number) {
   return `${value} B`;
 }
 
-function FileViewer({ file, scope, onClose, restoreFocusSelector, renderParsedView, fileMeta, initialPage = 1 }: ViewerProps) {
+function FileViewer({ file, scope, onClose, restoreFocusSelector, renderParsedView, fileMeta, initialPage = 1, navigation, imageActions }: ViewerProps & { navigation?: ReactNode }) {
   const [view, setView] = useState("original");
   const parsed = view === "parsed";
   const [attempt, setAttempt] = useState(0), [error, setError] = useState(""), [url, setUrl] = useState(""), [text, setText] = useState<string | null>(null), [truncated, setTruncated] = useState(false);
@@ -241,6 +259,8 @@ function FileViewer({ file, scope, onClose, restoreFocusSelector, renderParsedVi
   const [drag, setDrag] = useState({ x: 0, y: 0 });
   const pointer = useRef<{ x: number; y: number; baseX: number; baseY: number } | null>(null);
   useEffect(() => {
+    setDownloadError("");
+    pointer.current = null;
     setUrl(""); setText(null); setError(""); setPage(initialPage); setCount(0); setZoom(1); setDrag({ x: 0, y: 0 });
     if (!reader || !["image", "text"].includes(reader.access.kind)) return;
     let disposed = false, source = "";
@@ -266,13 +286,14 @@ function FileViewer({ file, scope, onClose, restoreFocusSelector, renderParsedVi
     onClick={() => void downloadFile(fileDownload(file), file.name).catch(() => setDownloadError("下载失败，请重试"))}>
     <Download size={17} aria-hidden="true" /><span>下载原文件</span></button>;
   const tools = <div className="file-viewer-tools">
+    {navigation}
     {paged && <><Tool label="上一页" disabled={page <= 1 || !count} onClick={() => setPage(value => value - 1)}><ChevronLeft size={18} /></Tool><span className="file-page-count">{page} / {count || "—"}</span><Tool label="下一页" disabled={page >= count} onClick={() => setPage(value => value + 1)}><ChevronRight size={18} /></Tool></>}
     {(paged || kind === "image") && <><span className="file-tool-divider" aria-hidden="true" /><Tool label="缩小" disabled={zoom <= .25} onClick={() => setZoom(value => Math.max(.25, value - .25))}><Minus size={18} /></Tool><span className="file-zoom">{Math.round(zoom * 100)}%</span><Tool label="放大" disabled={zoom >= 4} onClick={() => setZoom(value => Math.min(4, value + .25))}><Plus size={18} /></Tool><Tool label="适应窗口" onClick={() => { setZoom(1); setDrag({ x: 0, y: 0 }); }}><Maximize size={18} /></Tool></>}
   </div>;
   // 原件不可读时，下载操作只在原件状态区显示一次；解析页保留原件下载入口。
   const actions = parsed
     ? <div className="file-viewer-header-actions">{download}</div>
-    : failure || !reader || (renderParsedView && kind === "unsupported") ? undefined
+    : failure || !reader || (renderParsedView && kind === "unsupported") ? navigation && <div className="file-viewer-header-actions">{tools}</div>
       : <div className="file-viewer-header-actions">{tools}<span className="file-viewer-divider" aria-hidden="true" />{download}</div>;
   const original = <>
       {failure ? <div className="file-viewer-state" role="alert">
@@ -322,6 +343,7 @@ function FileViewer({ file, scope, onClose, restoreFocusSelector, renderParsedVi
       </Tabs.Root>
     ) : <div className={`file-viewer ${kind === "unsupported" ? "file-viewer-unsupported" : ""}`}>
       {original}
+      {kind === "image" && url && !failure && imageActions?.(file)}
       {downloadError && <p className="file-download-error" role="alert">{downloadError}</p>}
     </div>}
   </Modal>;

@@ -82,12 +82,30 @@ export function ImageStudio({ account }: { account: string }) {
     let active = true;
     setLoading(true);
     setError("");
-    request<{ models: Model[] }>("/image-studio/models").then(({ models }) => {
+    request<{ models: Model[] }>("/image-studio/models").then(async ({ models }) => {
       if (!active) return;
       setModels(models);
       const available = models.filter(item => item.operation === "generate");
       const selected = (available.find(item => item.is_default) ?? available[0])?.model_id || "";
       setDraft(d => d.selected ? d : { ...d, selected });
+      const url = new URL(window.location.href);
+      const action = url.searchParams.get("action"), id = url.searchParams.get("file");
+      if (!id || (action !== "edit" && action !== "reference")) return;
+      const file = await request<{ id: string; version: number; path: string; content_type: string; size_bytes: number; availability: string }>(
+        `/resources/${encodeURIComponent(id)}`);
+      if (!active) return;
+      if (file.availability !== "available" || !formats.includes(file.content_type)) throw Error("图片暂不可用，请从资源库重新选择。");
+      if (url.searchParams.has("version") && String(file.version) !== url.searchParams.get("version")) throw Error("图片已更新，请从资源库重新选择。");
+      const ref = { id: file.id, version: file.version, name: file.path.split("/").at(-1) || file.path };
+      if (action === "edit") open(ref);
+      else {
+        if (file.size_bytes > 20 * 1024 * 1024) throw Error("单张参考图不能超过 20 MiB。");
+        const model = models.find(item => item.operation === "edit" && item.specs.some(spec => spec.max_references > 0));
+        if (!model) throw Error("暂无支持参考图的模型。");
+        setDraft(d => ({ ...d, refs: [ref], selected: model.model_id, choice: model.specs.find(spec => spec.max_references > 0) }));
+      }
+      for (const key of ["file", "version", "action"]) url.searchParams.delete(key);
+      window.history.replaceState(window.history.state, "", url);
     }).catch(cause => { if (active) setError(message(cause)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };

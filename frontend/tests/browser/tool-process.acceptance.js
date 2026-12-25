@@ -243,16 +243,15 @@ async (page) => {
   current.messages[1].display_blocks.push(activity("fixed"));
   await page.getByText("生成文件 · 进行中", { exact: true }).waitFor({ timeout: 10000 });
   assert(await page.getByRole("button", { name: "收起处理过程", exact: true }).count() === 1, "追加操作不能收起用户展开的过程");
-  await page.getByRole("button", { name: "收起处理过程", exact: true }).click();
   current.active_request_id = null;
   current.messages[1].status = "completed";
   current.messages[1].tool_events[1].status = "completed";
   current.messages[1].display_blocks.push(text("answer", "文件已生成。"));
   current.messages[1].content = "文件已生成。";
   await page.getByText("文件已生成。", { exact: true }).waitFor({ timeout: 10000 });
-  assert(await page.locator(".activity-details").count() === 0, "完成不能自动展开过程");
+  assert(await page.locator(".activity-details").count() === 1, "完成后保留主动展开的过程");
   await page.reload();
-  await page.getByText("处理记录 · 2 项操作", { exact: true }).waitFor();
+  await page.getByText("生成文件 · 已完成", { exact: true }).waitFor();
   assert(await page.locator(".activity-details").count() === 0, "刷新后仍采用同一分组规则");
 
   current.messages[1] = { ...assistant, status: "failed", error_detail: "本次回答未能完成，请重试",

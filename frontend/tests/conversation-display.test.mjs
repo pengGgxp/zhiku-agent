@@ -63,8 +63,8 @@ test("headline reports actual running step without turning observations into tas
   const feedback = activityItem(event("bad", "error", { outcome: "feedback" }));
   assert.equal(processHeadline([feedback], false), "正在调整操作");
   assert.equal(processHeadline([feedback, activityItem(event("fixed", "running"))], false), "生成文件 · 进行中");
-  assert.equal(processHeadline([feedback, activityItem(event("fixed"))], true), "处理记录 · 2 项操作");
-  assert.equal(processHeadline([activityItem(event("failed", "error"))], true), "处理记录 · 1 项操作");
+  assert.equal(processHeadline([feedback, activityItem(event("fixed"))], true), "生成文件 · 已完成");
+  assert.equal(processHeadline([activityItem(event("failed", "error")), activityItem(event("fixed"))], true), "生成文件 · 失败");
 });
 
 test("all file artifacts survive grouping and repeated updates use current file metadata", () => {
