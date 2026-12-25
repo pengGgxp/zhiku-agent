@@ -17,7 +17,7 @@
   box-shadow: var(--settings-window-shadow);
 }
 .admin-sidebar {
-  background: var(--background);
+  background: var(--sidebar);
   border-right: 1px solid var(--line);
   padding: 24px 16px;
   display: flex;
@@ -119,10 +119,16 @@
   color: var(--muted);
 }
 .admin-main {
+  position: relative;
   width: 100%;
   max-width: 1440px;
   padding: 36px 40px;
   min-width: 0;
+}
+.admin-main > .theme-trigger { position: absolute; right: 8px; top: 4px; }
+@media (max-width: 760px) {
+  .admin-main > .theme-trigger { position: fixed; top: 5px; z-index: 31; }
+  .admin-mobile-bar .admin-mobile-title { margin-right: 44px; }
 }
 .admin-heading {
   display: flex;

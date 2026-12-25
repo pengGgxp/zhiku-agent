@@ -44,7 +44,7 @@ async page => {
     check(await page.getByRole("dialog").count() === 0, "提示词不应打开模态框");
     const trigger = button("对话模型：对话模型");
     await trigger.click();
-    await page.locator(".studio-menu button:focus").waitFor();
+    await page.locator(".choice-menu button:focus").waitFor();
     await page.keyboard.press("ArrowDown");
     check(await page.getByRole("option", { selected: true }).innerText() === "对话模型", "方向键更改了已选项");
     await page.keyboard.press("Escape");

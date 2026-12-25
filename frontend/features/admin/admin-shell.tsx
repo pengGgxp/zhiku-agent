@@ -12,6 +12,7 @@
 // 不做的事：不在内容区重复铺设一套顶部页签，不把旧入口（模型管理、模型定价、检索默认）
 // 作为第二套可编辑页面暴露；它们的跳转由对应任务在路由层实现。
 
+import { ThemeMenu } from "../../components/ui/theme";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -248,7 +249,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
         <div id="admin-sidebar" className="admin-sidebar-wrap">
           {sidebar}
         </div>
-        <main className="admin-main" id="admin-main" tabIndex={-1}>{children}</main>
+        <main className="admin-main" id="admin-main" tabIndex={-1}><ThemeMenu />{children}</main>
       </div>
     </AdminChangesBoundary>
   );

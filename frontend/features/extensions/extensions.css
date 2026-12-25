@@ -123,7 +123,7 @@
   padding: 10px 12px 4px;
 }
 .extension-picker-section + .extension-picker-section {
-  border-top: 1px solid #f1f5f9;
+  border-top: 1px solid var(--line);
 }
 .extension-picker-section-title {
   display: flex;

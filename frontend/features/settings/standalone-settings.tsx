@@ -1,5 +1,6 @@
 "use client";
 
+import { ThemeMenu } from "../../components/ui/theme";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Dialog } from "../../components/ui/dialog";
@@ -67,6 +68,7 @@ export default function SettingsFrame({ intercepted = false, openingHref, onClos
                   <option key={item.key} value={item.key}>{item.title}</option>)}
               </optgroup>
             </select>
+            <ThemeMenu showLabel />
           </header>
           {pending && <div className="settings-discard" role="alert" tabIndex={-1} ref={confirmation}>
             <span>有尚未保存的修改，要放弃吗？</span>

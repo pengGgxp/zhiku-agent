@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
 import "./styles.css";
+import "../styles/theme.css";
+import { ThemeProvider } from "../components/ui/theme";
 import { AuthBoundary, AuthBootstrapScreen } from "../features/auth/auth";
 import { TooltipProvider } from "../components/ui/tooltip";
 import { MotionProvider } from "../components/ui/motion-provider";
@@ -17,15 +19,21 @@ export default function RootLayout({
   children,
 }: Readonly<{ children: ReactNode }>) {
   return (
-    <html lang="zh-CN">
+    <html lang="zh-CN" suppressHydrationWarning>
+      <head>
+        {/* 首次绘制前应用明确选择。系统模式由 CSS 实时跟随。 */}
+        <script dangerouslySetInnerHTML={{ __html: `try{const m=localStorage.getItem("youpu-theme");if(m==="light"||m==="dark")document.documentElement.dataset.theme=m}catch{}` }} />
+      </head>
       <body>
-        <MotionProvider>
-          <TooltipProvider>
-            <Suspense fallback={<AuthBootstrapScreen />}><AuthBoundary>
-              <SettingsNavigation>{children}</SettingsNavigation>
-            </AuthBoundary></Suspense>
-          </TooltipProvider>
-        </MotionProvider>
+        <ThemeProvider>
+          <MotionProvider>
+            <TooltipProvider>
+              <Suspense fallback={<AuthBootstrapScreen />}><AuthBoundary>
+                <SettingsNavigation>{children}</SettingsNavigation>
+              </AuthBoundary></Suspense>
+            </TooltipProvider>
+          </MotionProvider>
+        </ThemeProvider>
       </body>
     </html>
   );

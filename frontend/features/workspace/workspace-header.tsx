@@ -1,5 +1,6 @@
 "use client";
 
+import { ThemeMenu } from "../../components/ui/theme";
 import type { ReactNode } from "react";
 import { Menu, PanelLeft } from "lucide-react";
 import { Tooltip } from "../../components/ui/tooltip";
@@ -29,6 +30,7 @@ export function WorkspaceHeader({ title, context, actions, titleContent }: {
       aria-label="打开当前区域导航" aria-haspopup="dialog"
       onClick={() => openNavigation(true)}><PanelLeft size={18} aria-hidden="true" /></button>
     {actions && <div className="workspace-header-actions">{actions}</div>}
+    <ThemeMenu />
   </header><SiteAnnouncementBanner /></>;
 }
 
