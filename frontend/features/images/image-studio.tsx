@@ -65,6 +65,7 @@ export function ImageStudio({ account }: { account: string }) {
   const fileInput = useRef<HTMLInputElement>(null);
   const [picker, pick] = useState<"edit" | "reference">();
   const local = useRef<HTMLInputElement>(null);
+  const [editorKey, restart] = useState(0);
   const [source, open] = useState<File | Reference>();
   const editing = refs.length > 0;
   const { choices, model, specs, spec, excess, settings } = resolve(models, draft);
@@ -146,7 +147,7 @@ export function ImageStudio({ account }: { account: string }) {
           closePicker();
         }} />
       </Dialog>}
-      {source && <ImageEditor source={source} account={account} close={() => open(undefined)}
+      {source && <ImageEditor key={editorKey} replace={file => { restart(n => n + 1); open(file); }} source={source} account={account} close={() => open(undefined)}
         canUse={models.some(m => m.operation === "edit")} save={async (file, use) => {
           const position = source instanceof File ? -1 : refs.findIndex(r => r.id === source.id);
           if (use && position < 0 && refs.length >= limit) throw Error(limitError);

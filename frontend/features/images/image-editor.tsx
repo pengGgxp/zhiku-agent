@@ -1,10 +1,24 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Canvas, FabricImage, FabricObject, IText, Rect, Ellipse, PencilBrush, Path, filters, util, type TMat2D } from "fabric";
 import { Dialog } from "../../components/ui/dialog";
 import { FileReaderSession } from "../resources/file-preview-access";
 import { message } from "./use-studio-task";
 
+import { Brush, Check, ChevronDown, Circle, Columns2, Crop, Download, Ellipsis, Eraser, FlipHorizontal, FlipVertical,
+  FolderOpen, ImagePlus, Maximize, Minus, Moon, MousePointer2, MoveRight, PanelRight, Plus, Redo2, RotateCcw,
+  RotateCw, Save, Scan, Shapes, SlidersHorizontal, Square, Sun, Trash2, Type, Undo2 } from "lucide-react";
+import { IconAction, Palette, Slider } from "./editor-controls";
+
+const tools = [
+  ["选择", MousePointer2, "V"], ["裁剪", Crop, "C"], ["旋转", RotateCw, "R"], ["画笔", Brush, "B"],
+  ["橡皮擦", Eraser, "E"], ["文字", Type, "T"], ["形状", Shapes, "U"], ["调色", SlidersHorizontal, "A"],
+] as const;
+const shapes = [["矩形", Square], ["椭圆", Circle], ["直线", Minus], ["箭头", MoveRight]] as const;
+const ratios = [["自由", 0], ["1:1", 1], ["4:3", 4/3], ["16:9", 16/9], ["9:16", 9/16]] as const;
+const handles = { cornerColor: "#fff", cornerStrokeColor: "#333", borderColor: "#fff", transparentCorners: false };
+
 type Props = {
+  replace: (file: File) => void;
   source: File | { id: string; name: string; version: number };
   account: string; close: () => void; canUse: boolean;
   save: (file: File, use: boolean) => Promise<void>;
@@ -13,7 +27,7 @@ const initial = { brightness: 0, contrast: 0, saturation: 0 };
 const adjustments = { brightness: "亮度", contrast: "对比度", saturation: "饱和度" };
 type Frame = { json: string; w: number; h: number; tone: typeof initial };
 
-export default function ImageEditor({ source, account, close, save, canUse }: Props) {
+export default function ImageEditor({ source, account, close, save, canUse, replace }: Props) {
   const [host, mount] = useState<HTMLDivElement | null>(null);
   const area = useRef<HTMLDivElement>(null);
   const canvas = useRef<Canvas | null>(null);
@@ -21,10 +35,28 @@ export default function ImageEditor({ source, account, close, save, canUse }: Pr
   const cursor = useRef(-1);
   const tone = useRef(initial);
   const crop = useRef<Rect | null>(null);
-  const [tool, choose] = useState("选择");
-  const [color, paint] = useState("#2266ee");
-  const [width, size] = useState(8);
-  const [alpha, opacity] = useState(100);
+  const [tool, choose] = useState("画笔");
+  const [color, paint] = useState("#FFE4B5");
+  const [width, size] = useState(12);
+  const [alpha, opacity] = useState(92);
+  const [smooth, smoothness] = useState(12);
+  const [ratio, setRatio] = useState(0);
+  const [panel, expand] = useState(true);
+  const [dark, theme] = useState<boolean | undefined>(() => {
+    const mode = localStorage.getItem("image-editor-theme");
+    return mode === null ? undefined : mode === "dark";
+  });
+  const [mobile, setMobile] = useState(matchMedia("(max-width:760px)").matches);
+  const more = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const query = matchMedia("(max-width:760px)");
+    const change = () => setMobile(query.matches);
+    query.addEventListener("change", change);
+    return () => query.removeEventListener("change", change);
+  }, []);
+  const [fitScale, fitTo] = useState(1);
+  const picker = useRef<HTMLInputElement>(null);
+  const held = useRef(false);
   const [font, family] = useState("sans-serif");
   const [zoom, scale] = useState(1);
   const [url, original] = useState("");
@@ -65,11 +97,14 @@ export default function ImageEditor({ source, account, close, save, canUse }: Pr
       image.set({ selectable: false, evented: false });
       scene.setDimensions({ width: image.width, height: image.height });
       scene.add(image);
-      size(Math.max(2, Math.round(image.width / 120)));
+      scene.on("object:added", ({ target }) => { target.set(handles); });
       original(src);
       snapshot();
       scene.on("object:modified", e => { if (e.target !== crop.current) snapshot(); });
-      scene.on("path:created", snapshot);
+      scene.on("path:created", ({ path }) => {
+        path.set({ stroke: String(path.stroke).slice(0, 7), opacity: parseInt(String(path.stroke).slice(7), 16) / 255 });
+        snapshot();
+      });
       scene.on("selection:created", render);
       scene.on("selection:updated", render);
       scene.on("selection:cleared", render);
@@ -82,7 +117,12 @@ export default function ImageEditor({ source, account, close, save, canUse }: Pr
     if (!c || !url) return;
     const box = area.current!;
     function fit() {
-      const factor = Math.min((box.clientWidth - 32) / c!.width, (box.clientHeight - 32) / c!.height) * zoom;
+      const style = getComputedStyle(box);
+      const w = box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      const h = box.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+      const fitRatio = Math.max(.001, Math.min(w / c!.width, h / c!.height));
+      fitTo(fitRatio);
+      const factor = fitRatio * zoom;
       c!.setDimensions({ width: `${Math.max(1, c!.width * factor)}px`, height: `${Math.max(1, c!.height * factor)}px` }, { cssOnly: true });
       c!.calcOffset();
     }
@@ -95,10 +135,12 @@ export default function ImageEditor({ source, account, close, save, canUse }: Pr
     if (!c) return;
     c.isDrawingMode = tool === "画笔";
     const brush = new PencilBrush(c);
+    c.skipTargetFind = !["选择", "橡皮擦", "裁剪"].includes(tool);
+    brush.decimate = smooth / 3;
     brush.width = width;
     brush.color = color + Math.round(alpha * 2.55).toString(16).padStart(2, "0");
     c.freeDrawingBrush = brush;
-  }, [c, tool, color, width, alpha]);
+  }, [c, tool, color, width, alpha, smooth]);
 
   function select(next: string) {
     if (!c) return;
@@ -112,7 +154,7 @@ export default function ImageEditor({ source, account, close, save, canUse }: Pr
   async function restore(index: number) {
     const frame = history.current[index];
     if (!c || !frame || busy) return;
-    select("选择"); wait(true);
+    select(tool === "裁剪" ? "选择" : tool); wait(true);
     try {
       await c.loadFromJSON(frame.json);
       c.setDimensions({ width: frame.w, height: frame.h });
@@ -122,7 +164,7 @@ export default function ImageEditor({ source, account, close, save, canUse }: Pr
     finally { wait(false); }
   }
   function transform(matrix: TMat2D, w: number, h: number) {
-    select("选择");
+    scale(1);
     for (const obj of c!.getObjects()) {
       util.addTransformToObject(obj, matrix); obj.setCoords();
     }
@@ -130,10 +172,10 @@ export default function ImageEditor({ source, account, close, save, canUse }: Pr
     c!.requestRenderAll(); snapshot();
   }
   function region(ratio: number) {
-    select("裁剪");
+    select("裁剪"); setRatio(ratio);
     const w = Math.floor(.85 * Math.min(c!.width, c!.height * (ratio || c!.width / c!.height)));
     const h = Math.floor(w / (ratio || c!.width / c!.height));
-    const box = new Rect({ width: w, height: h, fill: "#ffffff22", stroke: "#2266ee", strokeWidth: 1,
+    const box = new Rect({ width: w, height: h, fill: "#ffffff22", stroke: "#fff", strokeWidth: 1,
       lockRotation: true, lockScalingFlip: true, excludeFromExport: true });
     box.setControlsVisibility({ mtr: false, mt: !ratio, mb: !ratio, ml: !ratio, mr: !ratio });
     c!.uniformScaling = !!ratio;
@@ -146,6 +188,7 @@ export default function ImageEditor({ source, account, close, save, canUse }: Pr
     const w = Math.min(c!.width, Math.round(bounds.left + bounds.width)) - x;
     const h = Math.min(c!.height, Math.round(bounds.top + bounds.height)) - y;
     if (w < 1 || h < 1) return fail("请将选区移回图片内");
+    select("选择"); fail("");
     transform([1, 0, 0, 1, -x, -y], w, h);
   }
   function add(kind: string) {
@@ -160,14 +203,14 @@ export default function ImageEditor({ source, account, close, save, canUse }: Pr
     snapshot();
   }
   function update(obj: FabricObject, fields: Record<string, unknown>) {
-    obj.set(fields); obj.setCoords(); c!.requestRenderAll(); snapshot();
+    obj.set(fields); obj.setCoords(); c!.requestRenderAll(); render();
   }
-  function adjust(key: keyof typeof initial, value: number) {
+  function adjust(v: typeof initial) {
     const image = c!.item(0) as FabricImage;
-    const v = tone.current = { ...tone.current, [key]: value };
+    tone.current = v;
     image.filters = [new filters.Brightness({ brightness: v.brightness / 100 }),
       new filters.Contrast({ contrast: v.contrast / 100 }), new filters.Saturation({ saturation: v.saturation / 100 })];
-    image.applyFilters(); c!.requestRenderAll(); snapshot();
+    image.applyFilters(); c!.requestRenderAll(); render();
   }
   useEffect(() => {
     if (!c || tool !== "橡皮擦") return;
@@ -202,80 +245,160 @@ export default function ImageEditor({ source, account, close, save, canUse }: Pr
   }
   const cropping = tool === "裁剪";
   const text = active instanceof IText ? active : null;
-  return <Dialog fullScreen title="编辑图片" busy={busy}
-    onClose={() => { if (cursor.current <= 0 || window.confirm("放弃本次编辑并返回工作台？")) close(); }}>
-    {error && <div className="editor-error" role="alert">{error}</div>}
-    <fieldset className="photo-editor" disabled={!url || busy} onKeyDown={e => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || text?.isEditing) return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
-        e.preventDefault(); void restore(cursor.current + (e.shiftKey ? 1 : -1));
+  const editable = !cropping && tool !== "橡皮擦" ? active : undefined;
+  const blocked = !url || busy || compare;
+  function dismiss() {
+    if (more.current?.matches(":popover-open")) more.current.hidePopover();
+    else if (compare) show(false);
+    else if (cropping) select("选择");
+    else if (cursor.current <= 0 || window.confirm("放弃本次编辑并返回工作台？")) close();
+  }
+  function activate(name: string) {
+    expand(true);
+    if (name === "裁剪") region(0);
+    else if (name === "文字") add(name);
+    else select(name);
+  }
+  function remove() {
+    if (!editable || !c) return;
+    c.discardActiveObject(); c.remove(editable); snapshot();
+  }
+  useEffect(() => {
+    function release() {
+      if (held.current) { show(false); held.current = false; }
+    }
+    function keydown(e: KeyboardEvent) {
+      if (busy || !url || e.isComposing || text?.isEditing || e.altKey) return;
+      if (e.target instanceof HTMLElement && e.target.matches("input,textarea,select,summary")) return;
+      const key = e.key.toUpperCase();
+      if (compare) return;
+      if (e.ctrlKey || e.metaKey) {
+        if (key === "Z") { e.preventDefault(); void restore(cursor.current + (e.shiftKey ? 1 : -1)); }
+        return;
       }
-      if (e.key === "Delete" && active && !cropping && !busy) { c!.remove(active); snapshot(); }
-    }}>
-      <div className="editor-bar">
-        <button disabled={cursor.current <= 0} onClick={() => restore(cursor.current - 1)}>撤销</button>
-        <button disabled={cursor.current + 1 >= history.current.length} onClick={() => restore(cursor.current + 1)}>重做</button>
-        <button aria-pressed={compare} onClick={() => show(!compare)}>{compare ? "返回编辑" : "对比原图"}</button>
-        <select aria-label="导出格式" value={format} onChange={e => type(e.target.value)}>
-          <option value="png">PNG</option><option value="jpeg">JPEG</option>
-        </select>
-        {["下载", "保存副本", ...(canUse ? ["用作参考图"] : [])].map(action =>
-          <button key={action} disabled={cropping || compare} onClick={() => output(action)}>{action}</button>)}
-      </div>
+      if (key === " " && !e.repeat && !(e.target instanceof HTMLButtonElement)) {
+        e.preventDefault(); held.current = true; show(true);
+      }
+      const match = tools.find(([, , shortcut]) => shortcut === key);
+      if (match && !e.repeat) activate(match[0]);
+      if (key === "DELETE") remove();
+    }
+    const keyup = (e: KeyboardEvent) => { if (e.key === " ") release(); };
+    window.addEventListener("keydown", keydown);
+    window.addEventListener("keyup", keyup);
+    window.addEventListener("blur", release);
+    return () => {
+      window.removeEventListener("keydown", keydown);
+      window.removeEventListener("keyup", keyup);
+      window.removeEventListener("blur", release);
+    };
+  });
+  const toggleTheme = () => {
+    const next = !(dark ?? matchMedia("(prefers-color-scheme: dark)").matches);
+    theme(next);
+    localStorage.setItem("image-editor-theme", next ? "dark" : "light");
+  };
+  const openFile = <IconAction icon={FolderOpen} label="打开本地图片" onClick={() => picker.current?.click()}>{mobile && "打开本地图片"}</IconAction>;
+  const settings = <>
+    <IconAction icon={Sun} label="切换明暗" onClick={toggleTheme}><Moon size={18}/>{mobile && "切换明暗"}</IconAction>
+    <IconAction icon={PanelRight} label="属性面板" aria-expanded={panel} onClick={() => expand(!panel)}>{mobile && (panel ? "收起属性面板" : "展开属性面板")}</IconAction>
+    {!mobile && <i />}
+    <label>{mobile && "导出格式"}<select aria-label="导出格式" value={format} onChange={e => type(e.target.value)}>
+      <option value="png">PNG</option><option value="jpeg">JPEG</option>
+    </select></label>
+  </>;
+  const bar = <fieldset className="editor-bar" disabled={busy} data-dark={dark}>
+    <input ref={picker} type="file" hidden accept="image/png,image/jpeg,image/webp" onChange={e => {
+      const file = e.target.files?.[0]; e.target.value = "";
+      if (file && (cursor.current <= 0 || window.confirm("放弃未保存的修改，打开新图片？"))) replace(file);
+    }} />
+    {!mobile && openFile}
+    <b title={source.name}>{source.name}</b><small>{c?.width} × {c?.height}</small><i />
+    <IconAction icon={Undo2} label="撤销" shortcut="Ctrl Z" disabled={blocked || cursor.current <= 0} onClick={() => restore(cursor.current - 1)} />
+    <IconAction icon={Redo2} label="重做" shortcut="Ctrl Shift Z" disabled={blocked || cursor.current + 1 >= history.current.length} onClick={() => restore(cursor.current + 1)} />
+    <IconAction icon={Columns2} label={compare ? "返回编辑" : "对比原图"} shortcut="空格" disabled={!url} aria-pressed={compare}
+      onClick={() => show(!compare)}><span>{compare ? "返回编辑" : "对比原图"}</span></IconAction>
+    <div className="editor-space" />
+    {mobile ? <>
+      <button aria-label="更多" popoverTarget="editor-more"><Ellipsis /></button>
+      <div id="editor-more" ref={more} popover="auto" onClick={e => {
+        if ((e.target as HTMLElement).closest("button")) more.current?.hidePopover();
+      }}>{openFile}{settings}</div>
+    </> : settings}
+    <IconAction icon={Download} label="下载" disabled={blocked || cropping} onClick={() => output("下载")} />
+    {canUse && <IconAction icon={ImagePlus} label="用作参考图" disabled={blocked || cropping} onClick={() => output("用作参考图")}><span>用作参考图</span></IconAction>}
+    <IconAction className="editor-save" icon={Save} label="保存副本" disabled={blocked || cropping} onClick={() => output("保存副本")}><span>保存副本</span></IconAction>
+  </fieldset>;
+  return <Dialog fullScreen title="编辑图片" busy={busy} headerActions={bar} restoreFocusSelector="#studio-edit"
+    onClose={dismiss}>
+    {error && <div className="editor-error" role="alert">{error}</div>}
+    <fieldset className="photo-editor" disabled={blocked} data-panel={panel}>
       <div className="editor-tools">
-        {["选择", "裁剪", "旋转", "画笔", "橡皮擦", "文字", "形状", "调色"].map(name =>
-          <button key={name} disabled={compare} aria-pressed={text ? name === "文字" : tool === name}
-            onClick={() => name === "裁剪" ? region(0) : name === "文字" ? add(name) : select(name)}>{name}</button>)}
+        {tools.map(([name, Icon, key], i) => <Fragment key={name}>
+          {(i === 3 || i === 7) && <i />}
+          <IconAction icon={Icon} label={name} shortcut={key} side="right" aria-pressed={text ? name === "文字" : tool === name}
+            onClick={() => activate(name)} />
+        </Fragment>)}
       </div>
-      <div className="editor-stage" ref={area} aria-busy={busy} data-compare={compare}>
+      <div className="editor-stage" ref={area} aria-busy={busy} onPointerDown={() => area.current?.focus({preventScroll:true})} tabIndex={0}>
         <div ref={mount} hidden={compare} />
         {compare && <img src={url} alt="原图" />}
         {!url && !error && <span>打开图片中…</span>}
       </div>
-      <fieldset className="editor-panel" disabled={compare}>
+      <fieldset className="editor-panel" hidden={!panel}>
         <strong>{text ? "文字" : tool}</strong>
-        {c && tool === "旋转" && <>
-          <button onClick={() => transform([0, 1, -1, 0, c.height, 0], c.height, c.width)}>向右旋转</button>
-          <button onClick={() => transform([0, -1, 1, 0, 0, c.width], c.height, c.width)}>向左旋转</button>
-          <button onClick={() => transform([-1, 0, 0, 1, c.width, 0], c.width, c.height)}>水平翻转</button>
-          <button onClick={() => transform([1, 0, 0, -1, 0, c.height], c.width, c.height)}>垂直翻转</button>
+        {c && tool === "旋转" && <div className="editor-actions">
+          <button aria-label="向左旋转" onClick={() => transform([0, -1, 1, 0, 0, c.width], c.height, c.width)}><RotateCcw/>向左</button>
+          <button aria-label="向右旋转" onClick={() => transform([0, 1, -1, 0, c.height, 0], c.height, c.width)}><RotateCw/>向右</button>
+          <button onClick={() => transform([-1, 0, 0, 1, c.width, 0], c.width, c.height)}><FlipHorizontal/>水平翻转</button>
+          <button onClick={() => transform([1, 0, 0, -1, 0, c.height], c.width, c.height)}><FlipVertical/>垂直翻转</button>
+        </div>}
+        {cropping && <div className="editor-actions">
+          {ratios.map(([name, r]) => <button key={name} aria-pressed={ratio === r} onClick={() => region(r)}>{name}</button>)}
+          <button onClick={() => select("选择")}>取消裁剪</button><button onClick={trim}><Check/>应用裁剪</button>
+        </div>}
+        {tool === "形状" && <div className="editor-actions">{shapes.map(([name, Icon]) =>
+          <button key={name} onClick={() => add(name)}><Icon/>{name}</button>)}</div>}
+        {tool === "橡皮擦" && <p>点击笔迹或线条，擦除整笔。</p>}
+        {tool === "调色" && <>
+          <button onClick={() => { adjust(initial); snapshot(); }}><RotateCcw/>重置调色</button>
+          {(Object.keys(initial) as (keyof typeof initial)[]).map(key =>
+            <Slider key={key} label={adjustments[key]} min={-100} max={100} value={tone.current[key]}
+              change={v => adjust({ ...tone.current, [key]: v })} commit={snapshot} />)}
         </>}
-        {cropping && <>
-          {["自由", "1:1", "4:3", "16:9", "9:16"].map((name, i) =>
-            <button key={name} onClick={() => region([0, 1, 4/3, 16/9, 9/16][i])}>{name}</button>)}
-          <button onClick={trim}>应用裁剪</button><button onClick={() => select("选择")}>取消裁剪</button>
-        </>}
-        {tool === "形状" && ["矩形", "椭圆", "直线", "箭头"].map(name =>
-          <button key={name} onClick={() => add(name)}>{name}</button>)}
-        {tool === "橡皮擦" && <span>点按笔迹或线条，擦除整笔。</span>}
-        {tool === "调色" && (Object.keys(initial) as (keyof typeof initial)[]).map(key =>
-          <label key={key}>{adjustments[key]} {tone.current[key]}
-            <input type="range" min="-100" max="100" value={tone.current[key]} onChange={e => adjust(key, +e.target.value)} /></label>)}
         {text && <>
-          <input aria-label="文字内容" value={text.text} onChange={e => update(text, { text: e.target.value })} />
-          <select aria-label="字体" value={text.fontFamily} onChange={e => { family(e.target.value); update(text, { fontFamily: e.target.value }); }}>
+          <input type="text" aria-label="文字内容" value={text.text} onChange={e => { update(text, { text: e.target.value }); snapshot(); }} />
+          <label className="editor-row">字体<select value={text.fontFamily} onChange={e => { family(e.target.value); update(text, { fontFamily: e.target.value }); snapshot(); }}>
             <option value="sans-serif">黑体</option><option value="serif">宋体</option><option value="KaiTi, cursive">楷体</option>
-          </select>
-          <label>字号<input type="number" min={1} value={Math.round(text.fontSize)}
-            onChange={e => update(text, { fontSize: Math.max(1, +e.target.value) })} /></label>
+          </select></label>
+          <Slider label="字号" min={1} max={360} value={Math.round(text.fontSize)} unit="px" change={v => update(text, { fontSize: v })} commit={snapshot} />
         </>}
-        {!cropping && (active || tool === "画笔" || tool === "形状") && <>
-          <label>颜色<input type="color" value={String(text?.fill || active?.stroke || color).slice(0, 7)}
-            onChange={e => { paint(e.target.value); if (active) update(active, { [text ? "fill" : "stroke"]: e.target.value }); }} /></label>
-          {!text && <label>粗细<input type="range" min="1" max="150" value={active?.strokeWidth ?? width}
-            onChange={e => { size(+e.target.value); if (active) update(active, { strokeWidth: +e.target.value }); }} /></label>}
-          <label>不透明度<input type="range" min="1" max="100" value={active ? active.opacity * 100 : alpha}
-            onChange={e => { opacity(+e.target.value); if (active) update(active, { opacity: +e.target.value / 100 }); }} /></label>
+        {(editable || tool === "画笔" || tool === "形状") && <>
+          <Palette value={String(text?.fill || editable?.stroke || color).slice(0,7)} change={v => {
+            paint(v); if (editable) { update(editable, { [text ? "fill" : "stroke"]: v }); snapshot(); }
+          }} />
+          {!text && <Slider label="粗细" min={1} max={150} unit="px" value={Math.round(editable?.strokeWidth ?? width)}
+            change={v => { size(v); if (editable) update(editable, { strokeWidth: v }); }} commit={editable ? snapshot : undefined} />}
+          <Slider label="不透明度" min={1} max={100} unit="%" value={editable ? Math.round(editable.opacity * 100) : alpha}
+            change={v => { opacity(v); if (editable) update(editable, { opacity: v / 100 }); }} commit={editable ? snapshot : undefined} />
         </>}
-        {active && !cropping && <button onClick={() => { c!.remove(active); snapshot(); }}>删除对象</button>}
-        {tool === "选择" && !active && <span>选择文字、形状或笔迹后可移动、缩放和旋转。</span>}
+        {tool === "画笔" && <details open={!mobile}>
+          <summary>笔刷设置<ChevronDown size={14}/></summary>
+          <svg viewBox="0 0 220 70" aria-label="笔迹预览"><path d="M18 47 C54 38 111 -12 100 25 S50 76 111 46 S178 16 202 23"
+            strokeLinecap="round" fill="none" stroke={color} strokeWidth={Math.min(35,width*.52)} opacity={alpha/100}/></svg>
+          <Slider label="平滑" min={0} max={100} unit="%" value={smooth} change={smoothness} />
+        </details>}
+        {editable && <button onClick={remove}><Trash2/>删除对象</button>}
+        {tool === "选择" && !active && <p>点选画布上的笔迹、文字或形状。</p>}
       </fieldset>
       <div className="editor-zoom">
-        <span>{c?.width} × {c?.height}</span>
-        <button aria-label="缩小" onClick={() => scale(Math.max(.25, zoom - .25))}>−</button>
-        {Math.round(zoom * 100)}%
-        <button aria-label="放大" onClick={() => scale(Math.min(5, zoom + .25))}>＋</button>
-        <button onClick={() => scale(1)}>适应画布</button>
+        <IconAction icon={Minus} label="缩小" side="top" disabled={zoom <= Math.min(.2,1/fitScale)} onClick={() => scale(zoom / 1.2)} />
+        <button title="实际大小" onClick={() => scale(1 / fitScale)}>{Math.round(zoom * fitScale * 100)}%</button>
+        <IconAction icon={Plus} label="放大" side="top" disabled={zoom >= Math.max(12,1/fitScale)} onClick={() => scale(zoom * 1.2)} /><i />
+        <IconAction icon={Scan} label="适应画布" side="top" onClick={() => scale(1)} />
+        {document.fullscreenEnabled && <IconAction icon={Maximize} label="全屏" side="top" onClick={() => {
+          void (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => fail("无法切换全屏"));
+        }} />}
       </div>
     </fieldset>
   </Dialog>;
