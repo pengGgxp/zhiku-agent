@@ -531,7 +531,7 @@ export default function KnowledgeWorkspace({ libraryId: libraryIdProp, view: vie
 
   return (
     <>
-      <WorkspaceShell screen={screen}>
+      <WorkspaceShell screen={screen} libraries={libraries}>
       {screen === "chat" ? (
         <ChatWorkspace libraries={libraries} conversationId={params.get("conversation")} libraryId={chatLibraryId}
           libraryLoading={libraryLoading} libraryError={!!libraryError} />

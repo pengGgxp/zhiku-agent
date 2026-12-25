@@ -7,7 +7,8 @@ import { WorkspaceSidebar } from "./workspace-sidebar";
 import "./workspace.css";
 import { useUiStore } from "./ui-store";
 import type { WorkspaceScreen } from "./workspace-types";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
+import { ConversationSearch } from "../chat/conversation-history";
 import { SiteAnnouncementProvider } from "./site-announcement";
 import { SuggestionProvider } from "../site/suggestion";
 
@@ -44,10 +45,15 @@ export function WorkspaceInspector({ children }: { children: ReactNode }) {
 export function WorkspaceShell({
   screen,
   children,
+  libraries,
 }: {
   screen: WorkspaceScreen;
   children: ReactNode;
+  libraries?: { id: string; name: string }[];
 }) {
+  const router = useRouter();
+  const searchOrigin = useUiStore(state => state.searchOrigin);
+  const setSearchOrigin = useUiStore(state => state.setSearchOrigin);
   const sidebarOpen = useUiStore((state) => state.sidebarOpen);
   const setSidebarOpen = useUiStore((state) => state.setSidebarOpen);
   const collapsed = useUiStore(state => state.collapsed);
@@ -61,6 +67,7 @@ export function WorkspaceShell({
   const [inspectorMode, setInspectorMode] = useState<InspectorMode>("text");
   const resizeStart = useRef<{ pointerId: number; x: number; width: number } | null>(null);
   const pathname = usePathname();
+  useEffect(() => () => setSearchOrigin(null), [pathname, setSearchOrigin]);
   useEffect(() => { setSidebarOpen(false); }, [pathname, setSidebarOpen]);
   useEffect(() => {
     const query = window.matchMedia("(max-width: 760px)");
@@ -79,11 +86,16 @@ export function WorkspaceShell({
   useEffect(() => {
     try { setCollapsed(localStorage.getItem("youpu-sidebar-hidden") === "true"); } catch { /* 使用默认布局。 */ }
     function shortcut(event: KeyboardEvent) {
+      const key = event.key.toLowerCase();
       if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.shiftKey ||
-          !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "b" ||
-          document.querySelector('[role="dialog"], :popover-open') ||
+          !(event.ctrlKey || event.metaKey) || (key !== "b" && key !== "k") ||
+          document.querySelector('[role="dialog"]:not(.modal-side-panel), :popover-open') ||
           (event.target instanceof HTMLElement && event.target.isContentEditable)) return;
       event.preventDefault();
+      if (key === "k") {
+        setSearchOrigin(document.activeElement instanceof HTMLElement ? document.activeElement : document.body);
+        return;
+      }
       if (window.matchMedia("(max-width: 760px)").matches) setSidebarOpen(true);
       else {
         const inSidebar = document.activeElement?.closest(".workspace-sidebar");
@@ -93,7 +105,7 @@ export function WorkspaceShell({
     }
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [setCollapsed, setSidebarOpen]);
+  }, [setCollapsed, setSidebarOpen, setSearchOrigin]);
   useEffect(() => {
     if (screen !== "chat") setInspectorOpen(false);
   }, [screen]);
@@ -191,6 +203,21 @@ export function WorkspaceShell({
           onClose={() => setSidebarOpen(false)} restoreFocusSelector="[data-workspace-menu]">
           {navigation}
         </Dialog>}
+        {searchOrigin && <ConversationSearch libraries={libraries} onClose={() => {
+          setSearchOrigin(null);
+          requestAnimationFrame(() => {
+            const target = searchOrigin !== document.body && searchOrigin.getClientRects().length
+              ? searchOrigin : document.querySelector<HTMLElement>(".workspace > main");
+            target?.focus({ preventScroll: true });
+          });
+        }}
+          onSelect={(id, message) => {
+            setSearchOrigin(null);
+            setSidebarOpen(false);
+            const params = new URLSearchParams({ conversation: id });
+            if (message) params.set("message", message);
+            router.push(`/?${params}`, { scroll: false });
+          }} />}
       </InspectorSlot.Provider>
     </NavigationSlot.Provider>
   </SuggestionProvider></SiteAnnouncementProvider>;

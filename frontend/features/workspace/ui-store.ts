@@ -3,6 +3,8 @@
 import { create } from "zustand";
 
 type UiState = {
+  searchOrigin: HTMLElement | null;
+  setSearchOrigin: (origin: HTMLElement | null) => void;
   sidebarOpen: boolean;
   setSidebarOpen: (open: boolean) => void;
   collapsed: boolean;
@@ -12,6 +14,8 @@ type UiState = {
 };
 
 export const useUiStore = create<UiState>((set) => ({
+  searchOrigin: null,
+  setSearchOrigin: (searchOrigin) => set({ searchOrigin }),
   sidebarOpen: false,
   setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
   collapsed: false,

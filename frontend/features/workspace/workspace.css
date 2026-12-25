@@ -19,7 +19,10 @@
 .workspace-brand a { gap: 9px; color: var(--ink); font-size: 16px; font-weight: 600; text-decoration: none; }
 .workspace-navigation { flex: 1; display: flex; flex-direction: column; overflow-y: auto; }
 .workspace-navigation > .managed-history { flex: 1; min-height: 110px; overflow-y: auto; }
-.workspace-navigation :is(.start-chat, .history-search-trigger, .workspace-links a, .recent-toggle) {
+.conversation-actions { display: flex; flex: none; align-items: center; gap: 4px; }
+.workspace-navigation .conversation-actions .start-chat { flex: 1; font-weight: 500; }
+.conversation-actions .history-search-trigger { height: 36px; color: var(--muted); }
+.workspace-navigation :is(.start-chat, .workspace-links a, .recent-toggle) {
   position: relative;
   display: flex;
   align-items: center;

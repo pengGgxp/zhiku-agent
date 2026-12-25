@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { SquarePen } from "lucide-react";
+import { Search, SquarePen } from "lucide-react";
+import { Tooltip } from "../../components/ui/tooltip";
 import { request } from "../../lib/http/api";
 import { useAuth } from "../auth/session";
 import type { WorkspaceScreen } from "../workspace/workspace-types";
@@ -13,9 +14,7 @@ import { RenameConversationDialog, DeleteConversationDialog } from "./conversati
 import type { Conversation } from "./conversation-types";
 import { useConversationHistory } from "./use-conversation-history";
 
-type Library = { id: string; name: string };
-
-// 对话页直接使用正在流式更新的列表；其他页面只读取历史摘要，搜索时再加载知识库筛选项。
+// 对话页直接使用正在流式更新的列表；其他页面只读取历史摘要。
 export function OtherPageHistory({ screen }: { screen: WorkspaceScreen }) {
   const { session } = useAuth();
   const cache = useRef(new Map<string, Conversation>());
@@ -32,11 +31,10 @@ export function updateConversation(item: HistoryItem, changes: { title: string }
   });
 }
 
-export function ConversationNavigation({ screen, history, selected, libraries, onNew, onLeave, onRename, onChange }: {
+export function ConversationNavigation({ screen, history, selected, onNew, onLeave, onRename, onChange }: {
   screen: WorkspaceScreen;
   history: ReturnType<typeof useConversationHistory>;
   selected?: string;
-  libraries?: Library[];
   onNew?: () => void;
   onLeave?: () => void;
   onRename?: (item: HistoryItem) => void;
@@ -45,6 +43,7 @@ export function ConversationNavigation({ screen, history, selected, libraries, o
   const { session } = useAuth();
   const router = useRouter();
   const close = useUiStore(state => state.setSidebarOpen);
+  const setSearchOrigin = useUiStore(state => state.setSearchOrigin);
   const { conversations, historyCursor, historyLoading, historyError, refreshList } = history;
   const [dialog, setDialog] = useState<{ kind: "rename" | "delete"; item: HistoryItem }>();
   const [title, setTitle] = useState("");
@@ -74,9 +73,17 @@ export function ConversationNavigation({ screen, history, selected, libraries, o
   }
   const modal = { title, modalBusy: busy, modalError: error, close: () => { setDialog(undefined); setError(""); } };
   return <>
-    <button className="start-chat" onClick={onNew ?? (() => go("/?chat=1"))}><SquarePen size={16} />新建对话</button>
-    <ConversationHistory items={conversations} selected={selected} libraries={libraries}
-      onSelect={(id, message) => go(`/?conversation=${encodeURIComponent(id)}${message ? `&message=${encodeURIComponent(message)}` : ""}`)}
+    <div className="conversation-actions">
+      <button className="start-chat" onClick={onNew ?? (() => go("/?chat=1"))}><SquarePen size={16} />新建对话</button>
+      <Tooltip content="搜索对话 (Ctrl/⌘+K)" side="right">
+        <button type="button" className="icon-button history-search-trigger" aria-label="搜索对话"
+          aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" onClick={event => setSearchOrigin(event.currentTarget)}>
+          <Search size={16} aria-hidden />
+        </button>
+      </Tooltip>
+    </div>
+    <ConversationHistory items={conversations} selected={selected}
+      onSelect={id => go(`/?conversation=${encodeURIComponent(id)}`)}
       onRename={item => {
         if (item.id === selected && onRename) return onRename(item);
         setError(""); setTitle(item.title); setDialog({ kind: "rename", item });

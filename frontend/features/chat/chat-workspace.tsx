@@ -979,7 +979,7 @@ export function ChatWorkspace({
     <CloudComputerProvider
       scope={{ userId: session.user.id, conversationId: conversation?.id ?? null }}>
       <WorkspaceNavigation>
-        <ConversationNavigation screen="chat" history={history} selected={conversationId ?? undefined} libraries={libraries}
+        <ConversationNavigation screen="chat" history={history} selected={conversationId ?? undefined}
           onNew={newChat} onLeave={saveDraft}
           onRename={item => { setTitle(item.title); setEditing(true); setModalError(""); setSidebar(false); }}
           onChange={(id, updated) => {
