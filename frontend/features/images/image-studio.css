@@ -10,6 +10,31 @@
   --ink:#212124; --muted:#66666d; --line:#e6e6e8; --surface-muted:#f6f6f7;
   --focus-ring:#646469; --hover:color-mix(in srgb,var(--ink) 5%,transparent);
 }
+:is(.workspace-body.image-studio,.studio-comparison,.photo-editor),
+:is(.workspace-body.image-studio,.studio-comparison,.photo-editor) * {
+  scrollbar-color: color-mix(in srgb,var(--muted) 40%,transparent) transparent;
+  scrollbar-width: thin;
+}
+:is(.workspace-body.image-studio,.studio-comparison,.photo-editor)::-webkit-scrollbar,
+:is(.workspace-body.image-studio,.studio-comparison,.photo-editor) *::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+:is(.workspace-body.image-studio,.studio-comparison,.photo-editor)::-webkit-scrollbar-track,
+:is(.workspace-body.image-studio,.studio-comparison,.photo-editor) *::-webkit-scrollbar-track {
+  background: transparent;
+}
+:is(.workspace-body.image-studio,.studio-comparison,.photo-editor)::-webkit-scrollbar-thumb,
+:is(.workspace-body.image-studio,.studio-comparison,.photo-editor) *::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: color-mix(in srgb,var(--muted) 40%,transparent);
+  background-clip: padding-box;
+}
+:is(.workspace-body.image-studio,.studio-comparison,.photo-editor)::-webkit-scrollbar-thumb:hover,
+:is(.workspace-body.image-studio,.studio-comparison,.photo-editor) *::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb,var(--muted) 62%,transparent);
+}
 .modal-fullscreen:has(.photo-editor,.studio-comparison) { background:var(--surface); max-width:100vw; }
 :is(.image-studio,.studio-comparison) .inline-image-failed .secondary {
   background:var(--surface); color:var(--ink); border-color:var(--line);
