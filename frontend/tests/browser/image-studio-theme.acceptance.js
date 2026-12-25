@@ -4,7 +4,10 @@ async page => {
   const tab = await page.context().newPage();
   tab.setDefaultTimeout(10000);
   try {
-    await tab.addInitScript(() => sessionStorage.setItem("studio-batches:theme-test", '["sample"]'));
+    await tab.addInitScript(() => {
+      localStorage.removeItem("image-editor-theme");
+      sessionStorage.setItem("studio-batches:theme-test", '["sample"]');
+    });
     await tab.route("**/*", route => {
       const {origin, pathname} = new URL(route.request().url());
       const sample = '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="150"><rect width="300" height="150" fill="#375571"/><circle cx="120" cy="60" r="35" fill="#fed290"/></svg>';
@@ -72,8 +75,122 @@ async page => {
       input.dispatchEvent(new Event("change",{bubbles:true}));
     });
     await tab.getByRole("button",{name:"画笔"}).click();
-    await tab.getByLabel("不透明度").waitFor();
+    await tab.getByRole("slider",{name:"不透明度"}).waitFor();
     await verify("editor", ".modal-fullscreen, .editor-bar, .editor-tools, .editor-panel label, .editor-zoom, .editor-stage");
+    const click = name => tab.getByRole("button",{name,exact:true}).click();
+    if (await tab.locator(".editor-bar").evaluate(el => el.scrollWidth > el.clientWidth)) throw Error("窄屏顶栏溢出");
+    await click("更多");
+    await click("切换明暗");
+    await check(".editor-bar,.editor-panel","dark");
+    await click("更多");
+    await click("属性面板");
+    await tab.locator(".editor-panel").waitFor({state:"hidden"});
+    await tab.keyboard.press("b");
+    const number = tab.getByLabel("粗细数值");
+    await number.fill("42");
+    await number.press("Escape");
+    if (await number.inputValue() !== "12") throw Error("取消数值输入未恢复");
+    await number.fill("18");
+    await number.press("Enter");
+    if (await tab.getByRole("slider",{name:"粗细"}).inputValue() !== "18") throw Error("粗细不同步");
+    const box = await tab.locator(".upper-canvas").boundingBox();
+    await tab.mouse.move(box.x+20,box.y+20);
+    await tab.mouse.down();
+    await tab.mouse.move(box.x+80,box.y+40,{steps:10});
+    await tab.mouse.up();
+    await click("撤销");
+    await tab.locator('.editor-bar [aria-label="重做"]:enabled').waitFor();
+    for (const width of [1440,375]) {
+      await tab.setViewportSize({width,height:900});
+      const words = tab.getByLabel("文字内容");
+      const font = tab.getByRole("combobox",{name:"字体"});
+      const stage = tab.locator(".upper-canvas");
+      const expectWords = async value => {
+        if (await words.inputValue() !== value) throw Error(`文字未同步为 ${value}`);
+      };
+      const checkTool = name => tab.locator(`.editor-tools [aria-label="${name}"][aria-pressed=true]:enabled`).waitFor();
+      await stage.focus();
+      await tab.keyboard.press("t");
+      await words.selectText();
+      await tab.keyboard.type("studio");
+      await words.press("Enter");
+      await click("撤销");
+      await checkTool("文字");
+      await stage.click();
+      await expectWords("双击编辑文字");
+      await click("重做");
+      await checkTool("文字");
+      const frame = await stage.boundingBox();
+      await stage.dblclick({position:{x:frame.width*.43,y:frame.height/2}});
+      await tab.locator('.modal-fullscreen textarea:focus').waitFor();
+      await tab.keyboard.press("Control+a");
+      await tab.keyboard.insertText("山湖暮色");
+      await expectWords("山湖暮色");
+      await tab.keyboard.press("Escape");
+      await checkTool("选择");
+      await click("撤销");
+      await stage.click();
+      await expectWords("studio");
+      await click("重做");
+      await stage.click();
+      await expectWords("山湖暮色");
+      await font.selectOption("serif");
+      await tab.getByLabel("字号数值").fill("24");
+      await tab.getByLabel("字号数值").press("Enter");
+      await click("#F68A75");
+      await tab.getByLabel("不透明度数值").fill("70");
+      await tab.getByLabel("不透明度数值").press("Enter");
+      await click("文字");
+      if (await font.inputValue() !== "sans-serif") throw Error("新文字未使用默认字体");
+      await words.fill("第二段");
+      await words.press("Escape");
+      await checkTool("选择");
+      await stage.click();
+      await expectWords("第二段");
+      await click("删除对象");
+      await stage.click();
+      await expectWords("山湖暮色");
+      if (await font.inputValue() !== "serif" || await tab.getByLabel("字号数值").inputValue() !== "24" ||
+          await tab.getByLabel("色值").inputValue() !== "#F68A75" || await tab.getByLabel("不透明度数值").inputValue() !== "70") {
+        throw Error("重新选中文字后样式丢失");
+      }
+      await tab.screenshot({path:`output/editor-text-${width}.png`});
+      await click("删除对象");
+    }
+    await click("旋转");
+    for (const [action,width,x,y] of [["向右旋转",150,90,120],["向右旋转",300,180,90],["水平翻转",300,120,90],
+      ["垂直翻转",300,120,60],["向左旋转",150,60,180],["撤销",300,120,60],["重做",150,60,180]]) {
+      await click(action);
+      await tab.locator(`.editor-stage canvas.lower-canvas[width="${width}"][height="${450-width}"]`).waitFor();
+      await tab.locator('.editor-tools [aria-label="旋转"][aria-pressed=true]:enabled').waitFor();
+      // 按色块重心校验方向，单看宽高无法区分左转、右转和镜像。
+      await tab.waitForFunction(([x,y]) => {
+        const canvas = document.querySelector(".editor-stage canvas.lower-canvas");
+        const pixels = canvas.getContext("2d").getImageData(0,0,canvas.width,canvas.height).data;
+        let sx=0, sy=0, count=0;
+        for (let i=0;i<pixels.length;i+=4) {
+          if (pixels[i] < 200) continue;
+          sx += (i/4) % canvas.width;
+          sy += Math.floor(i/4/canvas.width);
+          count++;
+        }
+        return count > 3000 && Math.abs(sx/count-x)<2 && Math.abs(sy/count-y)<2;
+      },[x,y]);
+    }
+    await click("向右旋转");
+    const download = tab.waitForEvent("download");
+    await click("下载");
+    if ((await download).suggestedFilename() !== "test-编辑.png") throw Error("导出文件名错误");
+    await click("对比原图");
+    await tab.getByAltText("原图",{exact:true}).waitFor();
+    await click("返回编辑");
+    await click("裁剪");
+    await click("1:1");
+    await click("应用裁剪");
+    await tab.locator('.editor-tools [aria-label="选择"][aria-pressed=true]').waitFor();
+    const canvas = tab.locator(".editor-stage canvas.lower-canvas");
+    if (!(await canvas.evaluate(el => el.width === el.height && el.width < 150))) throw Error("裁剪尺寸错误");
+    tab.once("dialog",d => d.accept());
     await tab.keyboard.press("Escape");
     await tab.locator(".studio-star").first().click();
     await tab.locator(".studio-star").last().click();
