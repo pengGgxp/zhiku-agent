@@ -183,7 +183,7 @@ export function ChatWorkspace({
     text: string;
     error?: boolean;
   } | null>(null);
-  const { clearDetail, resetInspector, openCitation, openTrace, panel } = useConversationInspector(conversationId, conversation);
+  const { resetInspector, actions, hasDetails, togglePanel, panel } = useConversationInspector(conversationId, conversation, session?.user.id ?? "");
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState("");
   const [modalBusy, setModalBusy] = useState(false);
@@ -550,7 +550,7 @@ export function ChatWorkspace({
     try { sessionStorage.removeItem(draftKey.current); } catch { /* Optional persistence. */ }
     setAsking(false);
     setSidebar(false);
-    clearDetail();
+    resetInspector();
     follow.current = true;
     if (conversationId) router.push("/?chat=1", { scroll: false });
     requestAnimationFrame(() => composerInput.current?.focus());
@@ -1024,13 +1024,13 @@ export function ChatWorkspace({
         <InlineConversationTitle title={conversation.title} busy={modalBusy} error={modalError} value={title}
           editing={editing} onStart={() => { setTitle(conversation.title); setEditing(true); setModalError(""); }}
           onChange={setTitle} onSave={() => void rename()} onCancel={() => { setEditing(false); }} />
-      ) : undefined} actions={!starting &&
+      ) : undefined} actions={!starting && (hasDetails || inspector.open) &&
         <Tooltip content={inspector.open ? "隐藏对话侧栏" : "显示对话侧栏"}>
           <button type="button" className="icon-button" data-chat-inspector-trigger
             aria-label={inspector.open ? "隐藏对话侧栏" : "显示对话侧栏"}
             aria-expanded={inspector.open}
-            aria-controls={inspector.compact && !inspector.open ? undefined : "chat-inspector"}
-            onClick={() => inspector.setOpen(!inspector.open)}>
+            aria-controls={inspector.open ? "chat-inspector" : undefined}
+            onClick={togglePanel}>
             {inspector.open ? <PanelRightClose size={17} /> : <PanelRightOpen size={17} />}
           </button>
         </Tooltip>
@@ -1060,8 +1060,8 @@ export function ChatWorkspace({
             <div className="chat-transcript">
               {conversation.messages.map(message => (
                 <Fragment key={message.id}>
-                <ChatMessage message={message} conversationId={conversation.id} scope={session?.user.id ?? ""}
-                  highlighted={highlightedMessage === message.id} openCitation={openCitation} openTrace={openTrace}
+                <ChatMessage message={message} conversationId={conversation.id} actions={actions}
+                  highlighted={highlightedMessage === message.id}
                   onCopied={() => setNotice({ text: "已复制" })}
                   onFeedback={feedback => setConversation(current => current?.id === conversation.id
                     ? { ...current, messages: current.messages.map(item => item.id === message.id ? { ...item, feedback } : item) }

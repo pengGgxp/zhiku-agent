@@ -54,7 +54,7 @@ export function AnswerMarkdown({
             const file = answerFileLink(href, typeof window !== "undefined" ? window.location.origin : undefined);
             if (file && !files) return <a {...props} href={file.href}>{children}</a>;
             const fileId = file?.id;
-            if (file && fileId && files) return <a {...props} href={file.href} aria-busy={files.busyId === fileId}
+            if (file && fileId && files) return <a {...props} href={file.href}
               data-file-preview-trigger={`${footnotePrefix}file-${_node?.position?.start.offset ?? fileId}`}
               onClick={event => { if (plainLinkClick(event)) { event.preventDefault(); void files.open(fileId, event.currentTarget); } }}>{children}</a>;
             const web = message.web_sources?.find(item => href === `#source-${item.source_id}`);
@@ -66,6 +66,8 @@ export function AnswerMarkdown({
             return citation ? (
               <button
                 className="inline-citation"
+                data-citation-trigger={`${footnotePrefix}${citation.chunk_id}-${_node?.position?.start.offset ?? ""}`}
+                aria-current={files?.activeChunk === citation.chunk_id || undefined}
                 title={`查看来源：${citation.filename}`}
                 aria-label={`查看来源：${citation.filename}`}
                 onClick={() => onCitation(citation)}

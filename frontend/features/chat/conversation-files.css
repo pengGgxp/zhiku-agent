@@ -1,6 +1,6 @@
 .message-files {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 224px), 1fr));
   gap: 8px;
   margin: 20px 0 12px;
 }
@@ -29,8 +29,3 @@
 .message-file-actions { display: flex; align-items: center; gap: 4px; }
 .message-file-actions .message-file { flex: 1; }
 .message-file-actions > .icon-button { width: 44px; height: 44px; flex-shrink: 0; display: grid; place-items: center; }
-
-@media (max-width: 1000px) { .message-files { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 540px) {
-  .message-files { grid-template-columns: minmax(0, 1fr); }
-}

@@ -212,6 +212,7 @@ function OfficePage({ reader, page, zoom, onCount, onError }: PageProps) {
 }
 
 type ViewerProps = {
+  embedded?: boolean;
   file: FileReference;
   gallery?: FileReference[];
   imageActions?: (file: FileReference) => ReactNode;
@@ -253,7 +254,7 @@ function formatBytes(value: number) {
   return `${value} B`;
 }
 
-function FileViewer({ file, scope, onClose, restoreFocusSelector, renderParsedView, fileMeta, initialPage = 1, navigation, imageActions }: ViewerProps & { navigation?: ReactNode }) {
+function FileViewer({ file, scope, onClose, embedded, restoreFocusSelector, renderParsedView, fileMeta, initialPage = 1, navigation, imageActions }: ViewerProps & { navigation?: ReactNode }) {
   const [view, setView] = useState("original");
   const parsed = view === "parsed";
   const [attempt, setAttempt] = useState(0), [error, setError] = useState(""), [url, setUrl] = useState(""), [text, setText] = useState<string | null>(null), [truncated, setTruncated] = useState(false);
@@ -282,11 +283,11 @@ function FileViewer({ file, scope, onClose, restoreFocusSelector, renderParsedVi
   }, []);
   const kind = reader?.access.kind, paged = kind === "pdf" || kind === "docx" || kind === "pptx";
   const failure = accessError || error;
-  const name = file.name.split("/").pop() || file.name;
+  const name = (embedded && reader?.access.filename) || file.name.split("/").pop() || file.name;
   const meta = (reader ? [kindLabel[kind ?? ""] ?? "文件", formatBytes(reader.access.size_bytes)]
     : [fileMeta?.type, fileMeta?.size]).filter(Boolean).join(" · ");
   const download = <button type="button" className="file-download" aria-label="下载原文件"
-    onClick={() => void downloadFile(fileDownload(file), file.name).catch(() => setDownloadError("下载失败，请重试"))}>
+    onClick={() => void downloadFile(fileDownload(file), name).catch(() => setDownloadError("下载失败，请重试"))}>
     <Download size={17} aria-hidden="true" /><span>下载原文件</span></button>;
   const tools = <div className="file-viewer-tools">
     {navigation}
@@ -328,6 +329,11 @@ function FileViewer({ file, scope, onClose, restoreFocusSelector, renderParsedVi
                     <span className="file-viewer-skeleton" aria-hidden="true" />
                     <p><Loader2 size={16} className="spin" aria-hidden="true" />正在打开文件</p>
                   </div>}
+  </>;
+  if (embedded) return <>
+    <div className="embedded-file-heading"><strong title={name}>{name}</strong>{actions}</div>
+    {original}
+    {downloadError && <p className="file-download-error" role="alert">{downloadError}</p>}
   </>;
   return <Modal title={name} wide onClose={onClose} restoreFocusSelector={restoreFocusSelector}
     subtitle={meta || undefined}
