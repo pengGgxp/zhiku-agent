@@ -1,0 +1,55 @@
+name: SWR v0.1.64
+on:
+  push:
+    branches: [ops/swr-v064]
+permissions:
+  actions: read
+jobs:
+  mirror:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - source: backend
+            target: api
+          - source: web
+            target: web
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51698924650
+          name: production-release-v0.1.64
+      - run: command -v skopeo || (sudo apt-get update && sudo apt-get install -y skopeo)
+      - name: Stage and verify the release image
+        run: |
+          set -euo pipefail
+          sha256sum -c zhiku-v0.1.64.tar.gz.sha256
+          tar xOf zhiku-v0.1.64.tar.gz release.json > manifest.json
+          jq -e '.version == "v0.1.64" and .commit == "a121ad366f806b461fa000ddeea6ef9545a50818"' manifest.json
+          src=$(jq -er '.images.${{ matrix.target }}' manifest.json)
+          digest=${src##*@}
+          [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+          test "$src" = "ghcr.io/pengggxp/rag-${{ matrix.source }}@$digest"
+          timeout 300 skopeo copy --retry-times 2 --preserve-digests "docker://$src" "dir:$RUNNER_TEMP/image"
+          echo "${digest#sha256:}  $RUNNER_TEMP/image/manifest.json" | sha256sum -c -
+          echo "DIGEST=$digest" >> "$GITHUB_ENV"
+      - name: Login to SWR
+        env:
+          SWR_USER: ${{ secrets.SWR_USERNAME }}
+          SWR_PASSWORD: ${{ secrets.SWR_PASSWORD }}
+        run: >-
+          printf '%s' "$SWR_PASSWORD" | skopeo login
+          --authfile "$RUNNER_TEMP/auth.json" -u "$SWR_USER"
+          --password-stdin swr.cn-south-1.myhuaweicloud.com
+      - name: Copy and verify immutable image
+        env:
+          REGISTRY_AUTH_FILE: ${{ runner.temp }}/auth.json
+        run: |
+          set -euo pipefail
+          dst="swr.cn-south-1.myhuaweicloud.com/str1ct/zhiku-${{ matrix.target }}:v0.1.64"
+          timeout 900 skopeo copy --retry-times 2 --preserve-digests "dir:$RUNNER_TEMP/image" "docker://$dst"
+          actual=$(skopeo inspect --raw "docker://$dst" | sha256sum | cut -d' ' -f1)
+          test "sha256:$actual" = "$DIGEST"
