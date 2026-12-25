@@ -27,6 +27,11 @@ const initial = { brightness: 0, contrast: 0, saturation: 0 };
 const adjustments = { brightness: "亮度", contrast: "对比度", saturation: "饱和度" };
 type Frame = { json: string; w: number; h: number; tone: typeof initial };
 
+function canDelete(target: FabricObject | undefined, crop: Rect | null): target is FabricObject {
+  return !!target && target !== crop &&
+    (target instanceof IText || target instanceof Rect || target instanceof Ellipse || target instanceof Path);
+}
+
 export default function ImageEditor({ source, account, close, save, canUse, replace }: Props) {
   const [host, mount] = useState<HTMLDivElement | null>(null);
   const area = useRef<HTMLDivElement>(null);
@@ -218,15 +223,6 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
       new filters.Contrast({ contrast: v.contrast / 100 }), new filters.Saturation({ saturation: v.saturation / 100 })];
     image.applyFilters(); c!.requestRenderAll(); render();
   }
-  useEffect(() => {
-    if (!c || tool !== "橡皮擦") return;
-    return c.on("mouse:down", ({ target }) => {
-      if (target instanceof Path) {
-        c.discardActiveObject(); c.remove(target); snapshot();
-      }
-    });
-  }, [c, tool]);
-
   async function output(action: string) {
     if (!c || busy) return;
     wait(true); fail("");
@@ -251,7 +247,7 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
   }
   const cropping = tool === "裁剪";
   const text = active instanceof IText ? active : null;
-  const editable = !cropping && tool !== "橡皮擦" ? active : undefined;
+  const editable = !cropping && tool !== "橡皮擦" && canDelete(active, crop.current) ? active : undefined;
   const blocked = !url || busy || compare;
   function dismiss() {
     if (more.current?.matches(":popover-open")) more.current.hidePopover();
@@ -265,18 +261,22 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
     else if (name === "文字") add(name);
     else select(name);
   }
-  function remove() {
-    if (!editable || !c) return;
-    c.discardActiveObject(); c.remove(editable); snapshot();
+  function remove(target = c?.getActiveObject()) {
+    if (!c || blocked || cropping || !canDelete(target, crop.current)) return;
+    c.discardActiveObject(); c.remove(target); snapshot();
     if (tool === "文字") select("选择");
   }
+  useEffect(() => {
+    if (!c || tool !== "橡皮擦" || blocked) return;
+    return c.on("mouse:down", ({ target }) => { if (target) remove(target); });
+  }, [c, tool, blocked]);
   useEffect(() => {
     function release() {
       if (held.current) { show(false); held.current = false; }
     }
     function keydown(e: KeyboardEvent) {
       if (busy || !url || e.isComposing || text?.isEditing || e.altKey) return;
-      if (e.target instanceof HTMLElement && e.target.matches("input,textarea,select,summary")) return;
+      if (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.matches("input,textarea,select,summary"))) return;
       const key = e.key.toUpperCase();
       if (compare) return;
       if (e.ctrlKey || e.metaKey) {
@@ -288,7 +288,12 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
       }
       const match = tools.find(([, , shortcut]) => shortcut === key);
       if (match && !e.repeat) activate(match[0]);
-      if (key === "DELETE") remove();
+      if (key === "DELETE" || key === "DEL") {
+        if (!e.repeat && !cropping && canDelete(c?.getActiveObject(), crop.current)) {
+          e.preventDefault();
+          remove();
+        }
+      }
     }
     function finishText(e: KeyboardEvent) {
       if (e.key !== "Escape" || busy || compare || (!text && tool !== "文字") ||
@@ -299,7 +304,9 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
       if (e.isComposing) return;
       e.preventDefault();
       area.current?.focus({ preventScroll: true });
-      select("选择");
+      if (text?.isEditing) text.exitEditing();
+      choose("选择");
+      c?.requestRenderAll();
     }
     const keyup = (e: KeyboardEvent) => { if (e.key === " ") release(); };
     window.addEventListener("keydown", finishText, true);
@@ -356,7 +363,7 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
       <div className="editor-tools">
         {tools.map(([name, Icon, key], i) => <Fragment key={name}>
           {(i === 3 || i === 7) && <i />}
-          <IconAction icon={Icon} label={name} shortcut={key} side="right" aria-pressed={text ? name === "文字" : tool === name}
+          <IconAction icon={Icon} label={name} shortcut={key} side="right" aria-pressed={tool === name}
             onClick={() => activate(name)} />
         </Fragment>)}
       </div>
@@ -384,7 +391,7 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
         </div>}
         {tool === "形状" && <div className="editor-actions">{shapes.map(([name, Icon]) =>
           <button key={name} onClick={() => add(name)}><Icon/>{name}</button>)}</div>}
-        {tool === "橡皮擦" && <p>点击笔迹或线条，擦除整笔。</p>}
+        {tool === "橡皮擦" && <p>点击文字、形状或笔迹，擦除整个对象。</p>}
         {tool === "调色" && <>
           <button onClick={() => { adjust(initial); snapshot(); }}><RotateCcw/>重置调色</button>
           {(Object.keys(initial) as (keyof typeof initial)[]).map(key =>
@@ -415,7 +422,7 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
             strokeLinecap="round" fill="none" stroke={color} strokeWidth={Math.min(35,width*.52)} opacity={alpha/100}/></svg>
           <Slider label="平滑" min={0} max={100} unit="%" value={smooth} change={smoothness} />
         </details>}
-        {editable && <button onClick={remove}><Trash2/>删除对象</button>}
+        {editable && <button onClick={() => remove()}><Trash2/>删除对象</button>}
         {tool === "选择" && !active && <p>点选画布上的笔迹、文字或形状。</p>}
         {tool === "文字" && !active && <button onClick={() => add("文字")}><Type/>添加文字</button>}
       </fieldset>

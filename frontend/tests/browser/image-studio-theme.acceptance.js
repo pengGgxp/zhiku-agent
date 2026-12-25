@@ -157,6 +157,67 @@ async page => {
       await tab.screenshot({path:`output/editor-text-${width}.png`});
       await click("删除对象");
     }
+    const surface = tab.locator(".upper-canvas");
+    const readCanvas = () => tab.locator(".lower-canvas").evaluate(async canvas => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return canvas.toDataURL();
+    });
+    const original = await readCanvas();
+    const checkImage = async (clean, action) => {
+      await tab.locator('.editor-stage[aria-busy="false"]').waitFor();
+      const pixels = await readCanvas();
+      if ((pixels === original) !== clean) throw Error(`${action}后画布内容错误`);
+    };
+    await click("文字");
+    const content = tab.getByLabel("文字内容");
+    await content.fill("删除测试");
+    await content.press("Home");
+    await content.press("Delete");
+    if (await content.inputValue() !== "除测试") throw Error("输入时 Delete 应只删除字符");
+    await content.press("Escape");
+    await tab.keyboard.press("Delete");
+    await checkImage(true,"结束输入并按 Delete");
+    for (const kind of ["文字","矩形","椭圆","直线","箭头","笔迹"]) {
+      if (kind === "笔迹") {
+        await click("画笔");
+        const rect = await surface.boundingBox();
+        const x = rect.x + rect.width/2, y = rect.y + rect.height/2;
+        await tab.mouse.move(x-35,y);
+        await tab.mouse.down();
+        await tab.mouse.move(x+35,y,{steps:8});
+        await tab.mouse.up();
+      } else {
+        if (kind !== "文字") await click("形状");
+        await click(kind);
+      }
+      await click("橡皮擦");
+      await checkImage(false,`添加${kind}`);
+      await surface.click();
+      await checkImage(true,`擦除${kind}`);
+      await click("撤销");
+      await checkImage(false,`撤销擦除${kind}`);
+      await tab.keyboard.press("v");
+      await surface.click();
+      await tab.keyboard.press("Delete");
+      await checkImage(true,`Delete 删除${kind}`);
+      await click("撤销");
+      await checkImage(false,`撤销删除${kind}`);
+      await click("重做");
+      await checkImage(true,`重做删除${kind}`);
+    }
+    await tab.setViewportSize({width:1440,height:900});
+    await click("形状");
+    await click("矩形");
+    await click("橡皮擦");
+    const rectangle = await readCanvas();
+    await click("文字");
+    await click("橡皮擦");
+    await surface.click();
+    if (await readCanvas() !== rectangle) throw Error("应只擦除顶层文字");
+    await surface.click();
+    await surface.click();
+    await tab.keyboard.press("Delete");
+    await checkImage(true,"连续擦除并点击原图");
     await click("旋转");
     for (const [action,width,x,y] of [["向右旋转",150,90,120],["向右旋转",300,180,90],["水平翻转",300,120,90],
       ["垂直翻转",300,120,60],["向左旋转",150,60,180],["撤销",300,120,60],["重做",150,60,180]]) {
@@ -186,6 +247,7 @@ async page => {
     await click("返回编辑");
     await click("裁剪");
     await click("1:1");
+    await tab.keyboard.press("Delete");
     await click("应用裁剪");
     await tab.locator('.editor-tools [aria-label="选择"][aria-pressed=true]').waitFor();
     const canvas = tab.locator(".editor-stage canvas.lower-canvas");
