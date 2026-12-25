@@ -57,7 +57,6 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
   const [fitScale, fitTo] = useState(1);
   const picker = useRef<HTMLInputElement>(null);
   const held = useRef(false);
-  const [font, family] = useState("sans-serif");
   const [zoom, scale] = useState(1);
   const [url, original] = useState("");
   const [compare, show] = useState(false);
@@ -97,7 +96,12 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
       image.set({ selectable: false, evented: false });
       scene.setDimensions({ width: image.width, height: image.height });
       scene.add(image);
-      scene.on("object:added", ({ target }) => { target.set(handles); });
+      scene.on("object:added", ({ target }) => {
+        target.set(handles);
+        // 新建和历史恢复的文字都在弹窗内接收输入，避免焦点被弹窗收回。
+        if (target instanceof IText) target.hiddenTextareaContainer = host?.closest<HTMLElement>('[role="dialog"]');
+      });
+      scene.on("text:changed", render);
       original(src);
       snapshot();
       scene.on("object:modified", e => { if (e.target !== crop.current) snapshot(); });
@@ -135,7 +139,7 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
     if (!c) return;
     c.isDrawingMode = tool === "画笔";
     const brush = new PencilBrush(c);
-    c.skipTargetFind = !["选择", "橡皮擦", "裁剪"].includes(tool);
+    c.skipTargetFind = !["选择", "文字", "橡皮擦", "裁剪"].includes(tool);
     brush.decimate = smooth / 3;
     brush.width = width;
     brush.color = color + Math.round(alpha * 2.55).toString(16).padStart(2, "0");
@@ -151,7 +155,9 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
     choose(next);
     c.requestRenderAll();
   }
-  async function restore(index: number) {
+  async function restore(step: -1 | 1) {
+    if (text?.isEditing) text.exitEditing();
+    const index = cursor.current + step;
     const frame = history.current[index];
     if (!c || !frame || busy) return;
     select(tool === "裁剪" ? "选择" : tool); wait(true);
@@ -192,10 +198,10 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
     transform([1, 0, 0, 1, -x, -y], w, h);
   }
   function add(kind: string) {
-    select("选择");
+    select(kind === "文字" ? "文字" : "选择");
     const w = c!.width / 4, h = c!.height / 5;
     const style = { fill: "transparent", stroke: color, strokeWidth: width, opacity: alpha / 100 };
-    const obj = kind === "文字" ? new IText("双击编辑文字", { fontSize: Math.max(10, w / 5), fontFamily: font, fill: color })
+    const obj = kind === "文字" ? new IText("双击编辑文字", { fontSize: Math.max(10, w / 5), fontFamily: "sans-serif", fill: color })
       : kind === "矩形" ? new Rect({ ...style, width: w, height: h })
       : kind === "椭圆" ? new Ellipse({ ...style, rx: w / 2, ry: h / 2 })
       : new Path(`M 0 0 L ${w} 0` + (kind === "箭头" ? ` M ${w*.8} ${-w*.14} L ${w} 0 L ${w*.8} ${w*.14}` : ""), style);
@@ -262,6 +268,7 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
   function remove() {
     if (!editable || !c) return;
     c.discardActiveObject(); c.remove(editable); snapshot();
+    if (tool === "文字") select("选择");
   }
   useEffect(() => {
     function release() {
@@ -273,7 +280,7 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
       const key = e.key.toUpperCase();
       if (compare) return;
       if (e.ctrlKey || e.metaKey) {
-        if (key === "Z") { e.preventDefault(); void restore(cursor.current + (e.shiftKey ? 1 : -1)); }
+        if (key === "Z") { e.preventDefault(); void restore(e.shiftKey ? 1 : -1); }
         return;
       }
       if (key === " " && !e.repeat && !(e.target instanceof HTMLButtonElement)) {
@@ -283,11 +290,24 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
       if (match && !e.repeat) activate(match[0]);
       if (key === "DELETE") remove();
     }
+    function finishText(e: KeyboardEvent) {
+      if (e.key !== "Escape" || busy || compare || (!text && tool !== "文字") ||
+          more.current?.matches(":popover-open") || !(e.target instanceof HTMLElement) ||
+          e.target.matches("select,input:not([aria-label='文字内容'])")) return;
+      // 先退出文字工具；输入法候选仍由输入法处理。
+      e.stopPropagation();
+      if (e.isComposing) return;
+      e.preventDefault();
+      area.current?.focus({ preventScroll: true });
+      select("选择");
+    }
     const keyup = (e: KeyboardEvent) => { if (e.key === " ") release(); };
+    window.addEventListener("keydown", finishText, true);
     window.addEventListener("keydown", keydown);
     window.addEventListener("keyup", keyup);
     window.addEventListener("blur", release);
     return () => {
+      window.removeEventListener("keydown", finishText, true);
       window.removeEventListener("keydown", keydown);
       window.removeEventListener("keyup", keyup);
       window.removeEventListener("blur", release);
@@ -314,8 +334,8 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
     }} />
     {!mobile && openFile}
     <b title={source.name}>{source.name}</b><small>{c?.width} × {c?.height}</small><i />
-    <IconAction icon={Undo2} label="撤销" shortcut="Ctrl Z" disabled={blocked || cursor.current <= 0} onClick={() => restore(cursor.current - 1)} />
-    <IconAction icon={Redo2} label="重做" shortcut="Ctrl Shift Z" disabled={blocked || cursor.current + 1 >= history.current.length} onClick={() => restore(cursor.current + 1)} />
+    <IconAction icon={Undo2} label="撤销" shortcut="Ctrl Z" disabled={blocked || cursor.current <= 0} onClick={() => restore(-1)} />
+    <IconAction icon={Redo2} label="重做" shortcut="Ctrl Shift Z" disabled={blocked || cursor.current + 1 >= history.current.length} onClick={() => restore(1)} />
     <IconAction icon={Columns2} label={compare ? "返回编辑" : "对比原图"} shortcut="空格" disabled={!url} aria-pressed={compare}
       onClick={() => show(!compare)}><span>{compare ? "返回编辑" : "对比原图"}</span></IconAction>
     <div className="editor-space" />
@@ -340,12 +360,17 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
             onClick={() => activate(name)} />
         </Fragment>)}
       </div>
-      <div className="editor-stage" ref={area} aria-busy={busy} onPointerDown={() => area.current?.focus({preventScroll:true})} tabIndex={0}>
+      <div className="editor-stage" ref={area} aria-busy={busy} onPointerDown={() => {
+        if (!text?.isEditing) area.current?.focus({preventScroll:true});
+      }} tabIndex={0}>
         <div ref={mount} hidden={compare} />
         {compare && <img src={url} alt="原图" />}
         {!url && !error && <span>打开图片中…</span>}
       </div>
-      <fieldset className="editor-panel" hidden={!panel}>
+      <fieldset className="editor-panel" hidden={!panel}
+        data-stable={tool === "文字" || (tool === "选择" && (c?.size() ?? 0) > 1)} onFocus={() => {
+        if (text?.isEditing) text.exitEditing();
+      }}>
         <strong>{text ? "文字" : tool}</strong>
         {c && tool === "旋转" && <div className="editor-actions">
           <button aria-label="向左旋转" onClick={() => transform([0, -1, 1, 0, 0, c.width], c.height, c.width)}><RotateCcw/>向左</button>
@@ -367,8 +392,10 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
               change={v => adjust({ ...tone.current, [key]: v })} commit={snapshot} />)}
         </>}
         {text && <>
-          <input type="text" aria-label="文字内容" value={text.text} onChange={e => { update(text, { text: e.target.value }); snapshot(); }} />
-          <label className="editor-row">字体<select value={text.fontFamily} onChange={e => { family(e.target.value); update(text, { fontFamily: e.target.value }); snapshot(); }}>
+          <input type="text" aria-label="文字内容" value={text.text}
+            onChange={e => update(text, { text: e.target.value })} onBlur={snapshot}
+            onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) area.current?.focus({ preventScroll:true }); }} />
+          <label className="editor-row">字体<select value={text.fontFamily} onChange={e => { update(text, { fontFamily: e.target.value }); snapshot(); }}>
             <option value="sans-serif">黑体</option><option value="serif">宋体</option><option value="KaiTi, cursive">楷体</option>
           </select></label>
           <Slider label="字号" min={1} max={360} value={Math.round(text.fontSize)} unit="px" change={v => update(text, { fontSize: v })} commit={snapshot} />
@@ -390,6 +417,7 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
         </details>}
         {editable && <button onClick={remove}><Trash2/>删除对象</button>}
         {tool === "选择" && !active && <p>点选画布上的笔迹、文字或形状。</p>}
+        {tool === "文字" && !active && <button onClick={() => add("文字")}><Type/>添加文字</button>}
       </fieldset>
       <div className="editor-zoom">
         <IconAction icon={Minus} label="缩小" side="top" disabled={zoom <= Math.min(.2,1/fitScale)} onClick={() => scale(zoom / 1.2)} />

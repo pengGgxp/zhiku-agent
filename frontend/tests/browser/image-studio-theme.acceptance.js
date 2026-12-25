@@ -100,6 +100,63 @@ async page => {
     await tab.mouse.up();
     await click("撤销");
     await tab.locator('.editor-bar [aria-label="重做"]:enabled').waitFor();
+    for (const width of [1440,375]) {
+      await tab.setViewportSize({width,height:900});
+      const words = tab.getByLabel("文字内容");
+      const font = tab.getByRole("combobox",{name:"字体"});
+      const stage = tab.locator(".upper-canvas");
+      const expectWords = async value => {
+        if (await words.inputValue() !== value) throw Error(`文字未同步为 ${value}`);
+      };
+      const checkTool = name => tab.locator(`.editor-tools [aria-label="${name}"][aria-pressed=true]:enabled`).waitFor();
+      await stage.focus();
+      await tab.keyboard.press("t");
+      await words.selectText();
+      await tab.keyboard.type("studio");
+      await words.press("Enter");
+      await click("撤销");
+      await checkTool("文字");
+      await stage.click();
+      await expectWords("双击编辑文字");
+      await click("重做");
+      await checkTool("文字");
+      const frame = await stage.boundingBox();
+      await stage.dblclick({position:{x:frame.width*.43,y:frame.height/2}});
+      await tab.locator('.modal-fullscreen textarea:focus').waitFor();
+      await tab.keyboard.press("Control+a");
+      await tab.keyboard.insertText("山湖暮色");
+      await expectWords("山湖暮色");
+      await tab.keyboard.press("Escape");
+      await checkTool("选择");
+      await click("撤销");
+      await stage.click();
+      await expectWords("studio");
+      await click("重做");
+      await stage.click();
+      await expectWords("山湖暮色");
+      await font.selectOption("serif");
+      await tab.getByLabel("字号数值").fill("24");
+      await tab.getByLabel("字号数值").press("Enter");
+      await click("#F68A75");
+      await tab.getByLabel("不透明度数值").fill("70");
+      await tab.getByLabel("不透明度数值").press("Enter");
+      await click("文字");
+      if (await font.inputValue() !== "sans-serif") throw Error("新文字未使用默认字体");
+      await words.fill("第二段");
+      await words.press("Escape");
+      await checkTool("选择");
+      await stage.click();
+      await expectWords("第二段");
+      await click("删除对象");
+      await stage.click();
+      await expectWords("山湖暮色");
+      if (await font.inputValue() !== "serif" || await tab.getByLabel("字号数值").inputValue() !== "24" ||
+          await tab.getByLabel("色值").inputValue() !== "#F68A75" || await tab.getByLabel("不透明度数值").inputValue() !== "70") {
+        throw Error("重新选中文字后样式丢失");
+      }
+      await tab.screenshot({path:`output/editor-text-${width}.png`});
+      await click("删除对象");
+    }
     await click("旋转");
     for (const [action,width,x,y] of [["向右旋转",150,90,120],["向右旋转",300,180,90],["水平翻转",300,120,90],
       ["垂直翻转",300,120,60],["向左旋转",150,60,180],["撤销",300,120,60],["重做",150,60,180]]) {

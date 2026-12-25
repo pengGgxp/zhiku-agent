@@ -102,6 +102,8 @@
     .editor-stage { padding:12px; }
     .editor-zoom { grid-area:2/1; }
     .editor-panel { grid-area:3/1; padding:10px 16px; max-height:31dvh; border:0; border-top:1px solid var(--line); }
+    /* 双击第一下选中对象时，属性变化不能把画布移出第二次点击的位置。 */
+    .editor-panel[data-stable=true] { height:31dvh; }
     .editor-panel strong { font-size:14px; margin:0 18px 0 0; float:left; line-height:30px; }
     .editor-swatches { margin:3px 0 0; clear:both; }
     .editor-swatches button { flex:1; }
