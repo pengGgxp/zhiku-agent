@@ -2,7 +2,7 @@
 
 import { ThemeMenu } from "../../components/ui/theme";
 import type { ReactNode } from "react";
-import { Menu, PanelLeft } from "lucide-react";
+import { Menu, PanelLeftOpen } from "lucide-react";
 import { Tooltip } from "../../components/ui/tooltip";
 import { Skeleton, SkeletonText } from "../../components/ui/skeleton";
 import { useUiStore } from "./ui-store";
@@ -15,20 +15,24 @@ export function WorkspaceHeader({ title, context, actions, titleContent }: {
   actions?: ReactNode;
 }) {
   const openNavigation = useUiStore((state) => state.setSidebarOpen);
+  const setCollapsed = useUiStore(state => state.setCollapsed);
   return <><header className="workspace-header">
     <Tooltip content="打开导航">
       <button className="icon-button mobile-only" data-workspace-menu
         aria-label="打开导航" aria-haspopup="dialog"
         onClick={() => openNavigation(true)}><Menu size={19} aria-hidden="true" /></button>
     </Tooltip>
+    <Tooltip content="展开侧栏 (Ctrl/⌘ B)">
+      <button className="icon-button" data-expand-sidebar aria-label="展开侧栏" aria-expanded={false}
+        onClick={() => {
+          setCollapsed(false);
+          requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-collapse-sidebar]")?.focus());
+        }}><PanelLeftOpen size={18} /></button>
+    </Tooltip>
     <div className="workspace-header-title">
       {titleContent ?? <Tooltip content={title}><h1 tabIndex={0}>{title}</h1></Tooltip>}
       {context && <span className="workspace-header-context">{context}</span>}
     </div>
-    {/* 中窄屏把上下文面板收进抽屉后，标题栏保留一个入口；宽屏由 CSS 隐藏。 */}
-    <button className="icon-button workspace-pane-trigger" data-pane-trigger
-      aria-label="打开当前区域导航" aria-haspopup="dialog"
-      onClick={() => openNavigation(true)}><PanelLeft size={18} aria-hidden="true" /></button>
     {actions && <div className="workspace-header-actions">{actions}</div>}
     <ThemeMenu />
   </header><SiteAnnouncementBanner /></>;

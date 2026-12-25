@@ -2,7 +2,9 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { BookOpen, Files, ImagePlus, MessageSquare, Puzzle } from "lucide-react";
+import { PanelLeftClose } from "lucide-react";
+import { OtherPageHistory } from "../chat/conversation-navigation";
+import { useUiStore } from "./ui-store";
 import { AccountButton } from "../auth/auth";
 import type { WorkspaceScreen } from "./workspace-types";
 import { UploadTaskEntry } from "../knowledge/uploads/document-uploads";
@@ -11,77 +13,35 @@ import { SuggestionEntry } from "../site/suggestion";
 import { Dialog } from "../../components/ui/dialog";
 import { Tooltip } from "../../components/ui/tooltip";
 
-/**
- * 主工作台上下文面板的显式声明。
- *
- * 面板是否出现由壳体按 screen 声明，不通过 DOM 内容探测：业务模块只负责向
- * `.workspace-context-navigation` 这个 portal 宿主填充内容，面板的有无、
- * 列宽和主区占位都由壳体的声明决定。
- */
-export type WorkspaceContextPane = {
-  /** 面板的无障碍名称。 */
-  label: string;
-  /** 面板顶部的可见标题；省略时面板直接展示业务内容（如知识库局部导航）。 */
-  heading?: string;
-};
-
-const destinations = [
-  { mode: "chat", href: "/?chat=1", label: "知识问答", icon: MessageSquare },
-  { mode: "catalog", href: "/knowledge", label: "知识库", icon: BookOpen },
-  { mode: "files", href: "/resources", label: "我的资源", icon: Files },
-  { mode: "studio", href: "/image-studio", label: "图片工作台", icon: ImagePlus },
-  { mode: "extensions", href: "/extensions", label: "扩展", icon: Puzzle },
-] as const;
-
-/**
- * 工作台统一侧栏。
- *
- * 所有页面都渲染同一套图标导轨（品牌、产品导航、意见反馈与账户）；
- * 仅当壳体声明了上下文面板时，才在导轨右侧追加面板列并挂载业务 portal 内容。
- */
-export function WorkspaceSidebar({ screen, pane, navigationTargetRef, onNavigate }: {
+export function WorkspaceSidebar({ screen, mobile, navigationTargetRef, onNavigate }: {
   screen: WorkspaceScreen;
-  pane?: WorkspaceContextPane;
-  navigationTargetRef?: (element: HTMLDivElement | null) => void;
+  mobile: boolean;
+  navigationTargetRef: (element: HTMLDivElement | null) => void;
   onNavigate: () => void;
 }) {
-  const mode = screen === "knowledge" ? "catalog" : screen;
   const [versionOpen, setVersionOpen] = useState(false);
+  const setCollapsed = useUiStore(state => state.setCollapsed);
   return <>
-    <aside className={`workspace-sidebar${pane ? "" : " workspace-sidebar-rail-only"}`}
-      aria-label="工作空间导航">
-      <div className="workspace-navigation-rail">
-        <Tooltip content="有谱" side="right">
-          <Link className="workspace-rail-brand" href="/" aria-label="有谱，进入对话" onClick={onNavigate}>
-            <span className="brand-mark"><img src="/icon.svg" alt="" /></span>
-          </Link>
+    <aside className="workspace-sidebar" aria-label="工作空间导航">
+      {!mobile && <div className="workspace-brand">
+        <Link href="/" aria-label="有谱，进入对话"><img src="/icon.svg" width={24} height={24} alt="" />有谱</Link>
+        <Tooltip content="收起侧栏 (Ctrl/⌘ B)">
+          <button className="icon-button" data-collapse-sidebar aria-label="收起侧栏" aria-expanded onClick={() => {
+            setCollapsed(true);
+            requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-expand-sidebar]")?.focus());
+          }}><PanelLeftClose size={17} /></button>
         </Tooltip>
-        <nav className="workspace-rail-navigation" aria-label="产品导航">
-          {destinations.map(({ mode: itemMode, href, label, icon: Icon }) => (
-            <Tooltip key={itemMode} content={label} side="right">
-              <Link href={href} scroll={false} onClick={onNavigate}
-                className="navigation-item workspace-rail-item"
-                aria-label={label} aria-current={mode === itemMode ? "page" : undefined}>
-                <Icon size={18} />
-              </Link>
-            </Tooltip>
-          ))}
-        </nav>
-        <div className="workspace-rail-spacer" />
-        {/* 公告与上传任务固定收在图标导轨底部，与意见反馈、账户并列：
-            它们属于跨页面的次级入口，不占据上下文面板的业务内容区。 */}
-        <div className="workspace-rail-utilities">
+      </div>}
+      <div className="workspace-navigation" ref={screen === "chat" ? navigationTargetRef : undefined}>
+        {screen !== "chat" && <OtherPageHistory screen={screen} />}
+      </div>
+      <div className="workspace-utilities">
+        <div className="workspace-shortcuts">
           <SiteAnnouncementEntry compact onOpen={onNavigate} />
           <UploadTaskEntry compact onOpen={onNavigate} />
           <SuggestionEntry compact onOpen={onNavigate} />
-          <AccountButton />
         </div>
-      </div>
-      {pane && <section className="workspace-context-panel" aria-label={pane.label}>
-        {pane.heading && <header className="workspace-context-header">
-          <h2>{pane.heading}</h2>
-        </header>}
-        <div className="workspace-context-navigation" ref={navigationTargetRef} />
+        <AccountButton />
         {process.env.NEXT_PUBLIC_TEST_VERSION && <div className="sidebar-footer workspace-context-footer">
           <button type="button"
             className="test-environment-version"
@@ -89,7 +49,7 @@ export function WorkspaceSidebar({ screen, pane, navigationTargetRef, onNavigate
             测试环境 · {process.env.NEXT_PUBLIC_TEST_VERSION} · {process.env.NEXT_PUBLIC_GIT_COMMIT?.slice(0, 7)}
           </button>
         </div>}
-      </section>}
+      </div>
     </aside>
     {versionOpen && <Dialog title="测试环境" onClose={() => setVersionOpen(false)}>
       <p>{process.env.NEXT_PUBLIC_TEST_VERSION}</p>

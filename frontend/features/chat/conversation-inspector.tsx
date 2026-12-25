@@ -84,6 +84,10 @@ export function useConversationInspector(conversationId: string | null, conversa
     return [...new Map(rows.map(row => [row.preview.id, row])).values()];
   }, [conversation?.messages]);
   const hasCloudPreview = cloudPreviewRows.length > 0 || !!cloudPreviewId;
+  const hasDetails = Boolean(citationRows.length || webSourceRows.length || traceRows.length || cloudPreviewRows.length);
+  useEffect(() => {
+    inspector.setOpen(!inspector.compact && hasDetails);
+  }, [conversationId, hasDetails, inspector.compact, inspector.setOpen]);
   useEffect(() => {
     if (!hasCloudPreview && inspectorTab === "preview") {
       setInspectorTab("citations");

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Highlight, HighlightItem } from "@animate-ui/react/primitives/effects/highlight";
 import { spring } from "@animate-ui/react/utils/motion";
 import { CalendarDays, Check, Library, Loader2, MoreHorizontal, Paperclip, Pencil, Pin, Search, Trash2, X } from "lucide-react";
+import { useUiStore } from "../workspace/ui-store";
 import { request } from "../../lib/http/api";
 import { Modal } from "../../components/ui/modal";
 import { Tooltip } from "../../components/ui/tooltip";
@@ -40,20 +41,29 @@ function formatHistoryTime(item: HistoryItem) {
   return dateFormat.format(date);
 }
 
-export function ConversationHistory({ items, selected, onSelect, onRename, onDelete, onPin, libraries, cursor, onMore, busy, error, retry }: {
+export function ConversationHistory({ children, items, selected, onSelect, onRename, onDelete, onPin, libraries, cursor, onMore, busy, error, retry }: {
   items: HistoryItem[]; selected?: string; onSelect: (id: string, message?: string) => void;
   onRename: (item: HistoryItem) => void; onDelete: (item: HistoryItem) => void;
-  onPin: (item: HistoryItem) => void; libraries: { id: string; name: string }[];
+  onPin: (item: HistoryItem) => void; children: React.ReactNode; libraries?: { id: string; name: string }[];
   cursor: string | null; onMore: () => void; busy: boolean; error: string; retry: () => void;
 }) {
   const [searchOpen, setSearchOpen] = useState(false);
+  const hidden = useUiStore(state => state.historyHidden);
+  const [options, setOptions] = useState<{ id: string; name: string }[]>([]);
+  useEffect(() => {
+    if (!searchOpen || libraries) return;
+    const controller = new AbortController();
+    request<typeof options>("/knowledge-bases", { signal: controller.signal }).then(setOptions).catch(() => setOptions([]));
+    return () => controller.abort();
+  }, [searchOpen, libraries]);
   const [menu, setMenu] = useState<{ item: HistoryItem; anchor: HTMLButtonElement } | null>(null);
   const [highlightedAction, setHighlightedAction] = useState<string | null>("rename");
   return <>
     <Motion.button className="history-search-trigger" onClick={() => setSearchOpen(true)} {...springPress}>
       <Search size={15} /><span>搜索对话</span>
     </Motion.button>
-    <nav className="conversation-list managed-history" aria-label="历史对话">
+    {children}
+    <nav hidden={hidden} id="recent-chats" className="conversation-list managed-history" aria-label="历史对话">
       {["置顶", "今天", "昨天", "更早"].map(label => {
         const rows = items.filter(item => group(item) === label);
         return rows.length ? <section key={label} aria-label={label}><h2 className="history-heading">{label}</h2>
@@ -177,7 +187,7 @@ export function ConversationHistory({ items, selected, onSelect, onRename, onDel
         </Highlight>
       </Modal>
     )}
-    {searchOpen && <ConversationSearch libraries={libraries} onClose={() => setSearchOpen(false)} onSelect={(id, message) => {
+    {searchOpen && <ConversationSearch libraries={libraries ?? options} onClose={() => setSearchOpen(false)} onSelect={(id, message) => {
       setSearchOpen(false); onSelect(id, message);
     }} />}
   </>;

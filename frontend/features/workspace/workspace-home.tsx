@@ -12,7 +12,7 @@ import { request } from "../../lib/http/api";
 import { useAuth } from "../auth/session";
 import { RetrievalPanel } from "../knowledge/retrieval/retrieval-panel";
 import { useUiStore } from "./ui-store";
-import { WorkspaceNavigation, WorkspaceShell } from "./workspace-shell";
+import { WorkspaceShell } from "./workspace-shell";
 import { KnowledgeNavigation } from "../knowledge/knowledge-navigation";
 import { WorkspaceHeader, WorkspaceSkeleton } from "./workspace-header";
 import { useDocumentUploads } from "../knowledge/uploads/document-uploads";
@@ -536,26 +536,21 @@ export default function KnowledgeWorkspace({ libraryId: libraryIdProp, view: vie
         <ChatWorkspace libraries={libraries} conversationId={params.get("conversation")} libraryId={chatLibraryId}
           libraryLoading={libraryLoading} libraryError={!!libraryError} />
       ) : <>
-      <WorkspaceNavigation>
-        {screen !== "catalog" && (
-          <KnowledgeNavigation
-            screen={screen}
-            selected={selected}
-            filteredLibraries={filteredLibraries}
-            librarySearch={librarySearch}
-            libraryLoading={libraryLoading}
-            canEdit={canEdit}
-            onCatalog={() => {
-              router.push("/knowledge", { scroll: false });
-              setSidebarOpen(false);
-            }}
-            onLibrarySearchChange={setLibrarySearch}
-            onOpenLibrary={openLibrary}
-            onCreateLibrary={() => openModal("create")}
-          />
-        )}
-      </WorkspaceNavigation>
         <WorkspaceHeader title={screen === "catalog" ? "知识库" : selected?.name || "知识库"}
+          titleContent={screen === "knowledge" ? (
+            <KnowledgeNavigation
+              screen={screen}
+              selected={selected}
+              filteredLibraries={filteredLibraries}
+              librarySearch={librarySearch}
+              libraryLoading={libraryLoading}
+              canEdit={canEdit}
+              onCatalog={() => router.push("/knowledge", { scroll: false })}
+              onLibrarySearchChange={setLibrarySearch}
+              onOpenLibrary={openLibrary}
+              onCreateLibrary={() => openModal("create")}
+            />
+          ) : undefined}
           context={screen === "knowledge" && selected && selected.status !== "ready"
             ? <span className={`library-status ${selected.status}`}>
                 {LIBRARY_STATUS[selected.status] || selected.status}
