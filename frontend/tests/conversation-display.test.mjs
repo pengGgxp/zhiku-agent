@@ -2,6 +2,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { activityFiles, activityItem, appendActivity, processBlocks, processHeadline } from "../features/chat/conversation-display.ts";
 
+test("过程图只来自成功读取的可用图片，不变成最终交付物", () => {
+  const file = { id: "frame", path: "checks/frame.jpg", version: 2 };
+  const read = { call_id: "inspect", name: "read_image", label: "查看图片", status: "completed",
+    files: [file, { id: "old", path: "old.png", availability: "missing" }, { id: "notes", path: "notes.txt" }] };
+  const item = activityItem(read);
+  assert.deepEqual(item.inputImages, [file]);
+  assert.deepEqual(activityFiles([item]), []);
+  assert.equal(activityItem({ ...read, status: "error" }).inputImages, undefined);
+  assert.equal(activityItem({ ...read, name: "list_files" }).inputImages, undefined);
+  assert.equal(processHeadline([item, item, item, item, activityItem({ ...read, status: "error" })], true),
+    "5 次操作 · 查看了 4 张图片 · 1 次失败");
+});
+
 test("interrupted tools do not claim the user cancelled them", () => {
   const event = { call_id: "write", name: "write_file", label: "生成文件", kind: "mcp" };
   assert.equal(activityItem({ ...event, status: "interrupted" }).status, "uncertain");

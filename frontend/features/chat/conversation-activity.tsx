@@ -12,6 +12,7 @@ import { PreviewResultAction, type Preview } from "../cloud-computer/cloud-previ
 import { processHeadline } from "./conversation-display";
 import type { WorkspaceFileReference } from "../resources/workspace-file-link";
 import { useMessageFiles } from "./conversation-files";
+import { MessageGallery } from "./message-gallery";
 import { McpConnectionProposal } from "./mcp-connection-proposal";
 import { PluginProposal } from "./plugin-proposal";
 
@@ -30,6 +31,7 @@ export type ConversationActivityItem = {
   kind: "retrieval" | "tool" | "compaction";
   status: "waiting" | "running" | "completed" | "feedback" | "blocked" | "failed" | "cancelled" | "uncertain";
   files?: WorkspaceFileReference[];
+  inputImages?: WorkspaceFileReference[];
   deliverables?: WorkspaceFileReference[];
   saved_document?: SavedDocument;
   image_task?: ImageTaskResult;
@@ -190,9 +192,15 @@ export function ConversationActivity({ items, finished, detailRoot, steps, think
                   <span className="activity-step-title">
                     {item.kind === "retrieval" && <Search size={13} aria-hidden="true" />}
                     <strong>{item.label}</strong>
-                    <span className="activity-state-label">{statusLabel[item.status]}</span>
+                    {item.status !== "completed" && <span className="activity-state-label">{statusLabel[item.status]}</span>}
+                    {!!item.inputImages?.length && <span className="activity-state-label">{item.inputImages.map(file => file.path.split("/").at(-1)).join("、")}</span>}
                   </span>
-                  {item.summary && <span className="activity-step-summary">{item.summary}</span>}
+                  {item.summary && !(item.status === "completed" && (item.summary === "操作已完成"
+                    || (item.inputImages?.length && item.summary.startsWith("已读取图片「")))) &&
+                    <span className="activity-step-summary">{item.summary}</span>}
+                  {!!item.inputImages?.length && <MessageGallery files={item.inputImages.map(file => ({
+                    type: "resource", id: file.id, version: file.version, name: file.path.split("/").at(-1) || file.path,
+                  }))} />}
                   {detailRoot && item.executionId && <ToolReceipt path={`${detailRoot}/${item.executionId}`} />}
                 </div>
               </Motion.li> : null;

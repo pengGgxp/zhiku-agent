@@ -45,6 +45,9 @@ export function activityItem(item: ToolEvent): ConversationActivityItem {
   return {
     id: item.call_id, label: item.label, summary: item.summary,
     executionId: item.execution_id,
+    inputImages: item.status === "completed" && ["read_image", "read_file"].includes(item.name)
+      ? item.files?.filter(file => file.availability !== "missing" && /\.(png|jpe?g|webp|gif|avif|bmp)$/i.test(file.path))
+      : undefined,
     files: item.files,
     deliverables: item.deliverables ?? (["read_file", "read_image", "get_workspace_file_link", "list_files"].includes(item.name)
       ? [] : item.files),
@@ -74,6 +77,14 @@ export function processHeadline(items: ConversationActivityItem[], finished: boo
   if (!finished) return thinking ? "正在思考" : items.at(-1)?.status === "feedback" ? "正在调整操作" : "正在继续处理";
   if (!items.length) return "思考记录";
   const issue = items.find(item => ["failed", "blocked", "uncertain", "cancelled"].includes(item.status));
+  if (items.length > 4) {
+    const images = items.reduce((count, item) => count + (item.inputImages?.length ?? 0), 0);
+    const failures = items.filter(item => item.status === "failed").length;
+    const summary = `${items.length} 次操作${images ? ` · 查看了 ${images} 张图片` : ""}`;
+    const attention = items.find(item => ["blocked", "uncertain", "cancelled"].includes(item.status));
+    return summary + (failures ? ` · ${failures} 次失败` : "") + (attention
+      ? ` · ${attention.status === "blocked" ? "受阻" : attention.status === "cancelled" ? "已取消" : "结果待确认"}` : "");
+  }
   if (issue) {
     const state: Record<string, string> = { failed: "失败", blocked: "受阻", uncertain: "结果待确认", cancelled: "已取消" };
     return `${issue.label} · ${state[issue.status]}`;

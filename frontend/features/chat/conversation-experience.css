@@ -61,7 +61,7 @@
   border-left: 1px solid var(--line);
 }
 .activity-state-icon { display: flex; padding-top: 3px; position: relative; z-index: 1; }
-.activity-step-copy { display: grid; gap: 3px; min-width: 0; }
+.activity-step-copy { display: grid; gap: 3px; min-width: 0; flex: 1; grid-template-columns: minmax(0, 1fr); }
 .activity-step-title { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
 .activity-step-title strong { font-weight: 500; color: var(--ink); overflow-wrap: anywhere; }
 .activity-state-label { font-size: var(--form-label-size); color: var(--muted); }
@@ -87,7 +87,9 @@
 .activity-file-download:hover { background: var(--surface-muted); color: var(--ink); }
 .activity-file-download-error { color: var(--danger); font-size: var(--form-label-size); }
 .activity-running .activity-state-icon, .activity-running .activity-state-label { color: var(--agent); }
-.activity-completed .activity-state-icon { color: var(--success); }
+.activity-completed .activity-state-icon { color: var(--muted); }
+.activity-step-copy .message-gallery { width: min(100%, 360px); margin: 8px 0; }
+.activity-step-title .activity-state-label { overflow-wrap: anywhere; }
 .activity-failed .activity-state-icon, .activity-failed .activity-state-label { color: var(--danger); }
 .activity-blocked .activity-state-icon, .activity-uncertain .activity-state-icon { color: var(--warning-foreground); }
 .composer-footer > .icon-button {

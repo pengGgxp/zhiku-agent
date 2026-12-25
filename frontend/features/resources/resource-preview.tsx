@@ -44,12 +44,12 @@ function Tool({ label, onClick, disabled, children }: { label: string; onClick: 
   return <Tooltip content={label}><button className="icon-button" type="button" aria-label={label} disabled={disabled} onClick={onClick}>{children}</button></Tooltip>;
 }
 
-type InlineImageProps = { file: FileReference; scope: string; onOpen: (element: HTMLElement) => void };
+type InlineImageProps = { file: FileReference; scope: string; onOpen: (element: HTMLElement) => void; onRatio?: (ratio: number) => void };
 export function InlineFileImage(props: InlineImageProps) {
   return <InlineImage key={`${props.scope}:${fileIdentity(props.file)}`} {...props} />;
 }
 
-function InlineImage({ file, scope, onOpen }: InlineImageProps) {
+function InlineImage({ file, scope, onOpen, onRatio }: InlineImageProps) {
   const element = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false), [attempt, setAttempt] = useState(0), [url, setUrl] = useState(""), [error, setError] = useState("");
   const { reader, error: accessError } = useFileSession(file, scope, attempt, visible);
@@ -68,7 +68,10 @@ function InlineImage({ file, scope, onOpen }: InlineImageProps) {
   }, [reader]);
   return <div ref={element} className="inline-file-image">
     {accessError || error ? <div className="inline-image-failed"><ImageIcon size={24} /><span>{accessError || error}</span><button type="button" className="secondary" onClick={() => setAttempt(value => value + 1)}>重试</button></div>
-      : url ? <button type="button" className="inline-image-open" aria-label={`放大图片 ${file.name}`} onClick={event => onOpen(event.currentTarget)}><img src={url} alt={file.name} onError={() => setError("图片未能加载，请重试")} /></button>
+      : url ? <button type="button" className="inline-image-open" aria-label={`放大图片 ${file.name}`} onClick={event => onOpen(event.currentTarget)}><img src={url} alt={file.name}
+        onLoad={({ currentTarget }) => {
+          if (currentTarget.naturalHeight) onRatio?.(currentTarget.naturalWidth / currentTarget.naturalHeight);
+        }} onError={() => setError("图片未能加载，请重试")} /></button>
         : <div className="inline-image-loading" role="status"><Loader2 className="spin" size={20} /><span>正在加载图片</span></div>}
   </div>;
 }
