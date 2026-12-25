@@ -1,8 +1,6 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Highlight, HighlightItem } from "@animate-ui/react/primitives/effects/highlight";
-import { spring } from "@animate-ui/react/utils/motion";
 import { CalendarDays, Check, Library, Loader2, MoreHorizontal, Paperclip, Pencil, Pin, Search, Trash2, X } from "lucide-react";
 import { useUiStore } from "../workspace/ui-store";
 import { request } from "../../lib/http/api";
@@ -49,7 +47,6 @@ export function ConversationHistory({ children, items, selected, onSelect, onRen
 }) {
   const hidden = useUiStore(state => state.historyHidden);
   const [menu, setMenu] = useState<{ item: HistoryItem; anchor: HTMLButtonElement } | null>(null);
-  const [highlightedAction, setHighlightedAction] = useState<string | null>("rename");
   return <>
     {children}
     <nav hidden={hidden} id="recent-chats" className="conversation-list managed-history" aria-label="历史对话">
@@ -76,7 +73,6 @@ export function ConversationHistory({ children, items, selected, onSelect, onRen
                     onClick={event => {
                       event.stopPropagation();
                       const anchor = event.currentTarget;
-                      setHighlightedAction("rename");
                       setMenu(current => current?.item.id === item.id ? null : { item, anchor });
                     }}
                     {...springPress}
@@ -97,21 +93,13 @@ export function ConversationHistory({ children, items, selected, onSelect, onRen
       <Modal
         title={`管理对话 ${menu.item.title}`}
         anchor={menu.anchor}
-        anchorWidth={184}
-        anchorAlign="end"
+        anchorWidth={158}
+        anchorAlign="right"
         anchorMotion="menu"
         initialFocusSelector='[role="menuitem"]:not(:disabled)'
         restoreFocusSelector={`#history-more-${menu.item.id}`}
         onClose={() => setMenu(null)}
       >
-        <Highlight
-          hover
-          controlledItems
-          value={highlightedAction}
-          onValueChange={setHighlightedAction}
-          transition={spring.highlight}
-          className="history-menu-highlight"
-        >
           <div
             className="history-action-menu"
             role="menu"
@@ -132,48 +120,38 @@ export function ConversationHistory({ children, items, selected, onSelect, onRen
               next?.focus();
             }}
           >
-            <HighlightItem value="rename" className="history-menu-item-slot">
               <Motion.button
                 type="button"
                 role="menuitem"
                 className="history-menu-item"
-                onFocus={() => setHighlightedAction("rename")}
                 onClick={() => { const target = menu.item; setMenu(null); onRename(target); }}
                 {...springPress}
               >
                 <Pencil size={15} aria-hidden="true" />
                 <span>重命名</span>
               </Motion.button>
-            </HighlightItem>
-            <HighlightItem value="pin" className="history-menu-item-slot">
               <Motion.button
                 type="button"
                 role="menuitem"
                 className="history-menu-item"
-                onFocus={() => setHighlightedAction("pin")}
                 onClick={() => { const target = menu.item; setMenu(null); onPin(target); }}
                 {...springPress}
               >
                 <Pin size={15} aria-hidden="true" />
                 <span>{menu.item.pinned_at ? "取消置顶" : "置顶"}</span>
               </Motion.button>
-            </HighlightItem>
             <div className="history-menu-separator" role="separator" aria-hidden="true" />
-            <HighlightItem value="delete" className="history-menu-item-slot" activeClassName="history-menu-highlight-danger">
               <Motion.button
                 type="button"
                 role="menuitem"
                 className="history-menu-item history-delete"
-                onFocus={() => setHighlightedAction("delete")}
                 onClick={() => { const target = menu.item; setMenu(null); onDelete(target); }}
                 {...springPress}
               >
                 <Trash2 size={15} aria-hidden="true" />
                 <span>删除</span>
               </Motion.button>
-            </HighlightItem>
           </div>
-        </Highlight>
       </Modal>
     )}
   </>;

@@ -94,7 +94,7 @@
     min-height: 44px;
   }
   .composer-footer .request-picker-trigger > svg:first-child,
-  .composer-tools :is(span,svg:last-child), .composer-web span, .composer-footer .context-trigger span { display: none; }
+  .composer-tools :is(span,svg:last-child), .composer-web span { display: none; }
   .composer-footer .composer-model-controls { min-width: 96px; gap: 0; }
   .composer-footer .turn-input-actions:has(.text-button) { flex-basis: 100%; }
 }

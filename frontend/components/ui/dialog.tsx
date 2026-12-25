@@ -39,7 +39,7 @@ export function Dialog({
   anchorFocusRef?: React.RefObject<HTMLElement | null>;
   anchor?: HTMLElement | null;
   anchorWidth?: number;
-  anchorAlign?: "start" | "end";
+  anchorAlign?: "start" | "end" | "right";
   anchorMotion?: "popover" | "menu";
   headerActions?: ReactNode;
   subtitle?: ReactNode;
@@ -62,6 +62,14 @@ export function Dialog({
       const measuredHeight = contentRef.current?.offsetHeight ?? (anchorMotion === "menu" ? 168 : 240);
       const spaceBelow = window.innerHeight - rect.bottom - 20;
       const spaceAbove = rect.top - 20;
+      if (anchorAlign === "right" && rect.right + 8 + width <= window.innerWidth - 12) {
+        setPosition({
+          width, left: rect.right + 8,
+          top: Math.max(12, Math.min(rect.top - 6, window.innerHeight - measuredHeight - 12)),
+          maxHeight: window.innerHeight - 24, transformOrigin: "left top",
+        });
+        return;
+      }
       const above = anchorMotion === "menu"
         ? spaceBelow < measuredHeight && spaceAbove > spaceBelow
         : rect.top >= 240;
