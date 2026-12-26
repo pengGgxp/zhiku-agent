@@ -18,12 +18,12 @@ export function mentionToken(item: MentionReference) {
 
 export function appendReadingQuote(
   draft: { text: string; mentions: DraftMention[] },
-  source: Extract<MentionReference, { kind: "document" }>,
+  source: Extract<MentionReference, { kind: "document" | "resource" }>,
   selection: string,
 ) {
   let text = draft.text;
   const mentions = [...draft.mentions];
-  if (!mentions.some(item => item.kind === "document" && item.id === source.id)) {
+  if (!mentions.some(item => item.kind === source.kind && item.id === source.id)) {
     if (text && !text.endsWith("\n")) text += "\n";
     const token = mentionToken(source);
     mentions.push({ ...source, start: text.length, end: text.length + token.length });

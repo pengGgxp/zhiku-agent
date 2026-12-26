@@ -11,9 +11,11 @@ import { ConversationThinking } from "./conversation-thinking";
 function questionText(text: string, mentions: PositionedMention[]) {
   if (!text) return null;
   return <p className="chat-question">{mentionRanges(text, mentions).map((part, index) => part.mention
-    ? <span key={index} className="chat-document-mention"
+    ? part.mention.kind === "resource"
+      ? <a key={index} className="chat-document-mention" title={part.mention.path}
+          href={`/resources?file=${encodeURIComponent(part.mention.id)}`} target="_blank" rel="noopener noreferrer">{part.text}</a>
+      : <span key={index} className="chat-document-mention"
       title={part.mention.kind === "knowledge_base" ? part.mention.name
-        : part.mention.kind === "resource" ? `资源文件 · ${part.mention.path}`
         : `${part.mention.filename} · ${part.mention.knowledge_base_name ?? "知识库"}`}>{part.text}</span>
     : <Fragment key={index}>{part.text}</Fragment>)}</p>;
 }

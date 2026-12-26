@@ -32,7 +32,7 @@ test("WillowExplorer 通过可选 select 进入选择器模式，页面不传", 
     "选择器入口是可选 select prop");
   assert.match(explorer, /const picking = Boolean\(select\)/, "以 select 是否存在判定选择器模式");
   // 页面不传 select：仍是完整资源页。
-  assert.match(page, /<WillowExplorer \/>/, "正式资源页不传 select，是完整页面");
+  assert.match(page, /<ResourceLibrary \/>/, "独立资源页不传 select");
 });
 
 test("选择文件前按路径登记台账身份，再交给调用方", () => {
@@ -91,9 +91,8 @@ test("聊天附件改用新选择器，回调签名保持一致", () => {
   assert.match(attachments, /`\/resources\/\$\{item\.id\}\/attachment`/, "仍按资源 ID 建立附件引用");
 });
 
-test("旧组件保留但不再被任何生产代码引用", () => {
-  assert.doesNotMatch(page, /resource-library"|ResourceLibrary/, "正式资源页不再使用旧组件");
-  assert.match(page, /WillowExplorer/, "正式资源页渲染新页面");
+test("独立资源页不挂载 Willow 选择器", () => {
+  assert.doesNotMatch(page, /WillowExplorer/, "独立资源页和文件选择器分开装配");
 });
 
 test("旧的 /resource-willow 保留路径并 307 到 /resources，查询串原样带过去", () => {
