@@ -83,10 +83,9 @@ export function PluginDetail({ id, listHref, onBack, onRemove }: {
       <section className="plugin-detail-section"><h3>Skills</h3>
         {plugin.manifest.skills.length ? <PluginFileList files={plugin.manifest.skills.map(item => item.path)} /> : <p className="plugin-detail-empty">未包含 Skill。</p>}
       </section>
-      <section className="plugin-detail-section"><h3>MCP 模板</h3>
-        {plugin.manifest.mcp.length ? <PluginBindings plugin={plugin} listHref={listHref} onUpdate={setPlugin} />
-          : <p className="plugin-detail-empty">未包含 MCP 模板。</p>}
-      </section>
+      {plugin.manifest.mcp.length > 0 && <section className="plugin-detail-section"><h3>MCP 模板</h3>
+        <PluginBindings plugin={plugin} listHref={listHref} onUpdate={setPlugin} />
+      </section>}
       {removing && <UninstallPlugin plugin={plugin} onClose={() => setRemoving(false)} onRemove={onRemove} />}
     </>}
   </div>;

@@ -21,8 +21,8 @@
 .hub-tools > div[role="group"] { gap: 2px; }
 .hub-tools button[aria-pressed] { color: var(--text-secondary); border: 0; border-radius: 24px; padding: 0 13px; min-height: 36px; background: transparent; }
 .hub-tools button[aria-pressed="true"] { background: var(--surface-muted); color: var(--ink); font-weight: 600; }
-.hub h2 { margin: 32px 0 12px; font-size: 15px; }
-.hub small { color: var(--muted); font-weight: 400; font-size: 12px; margin-left: 8px; }
+.hub .extension-list-content > section:has(.hub-grid) > h2 { margin: 32px 0 12px; font-size: 15px; }
+.hub-grid small, .hub h2 small { color: var(--muted); font-weight: 400; font-size: 12px; margin-left: 8px; }
 .hub-grid { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 32px; }
 .hub-item { border-bottom: 1px solid var(--line); gap: 4px; min-width: 0; }
 .hub-detail { flex: 1; min-width: 0; min-height: 88px; text-decoration: none; color: inherit; gap: 14px; }

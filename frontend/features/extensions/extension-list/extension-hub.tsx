@@ -20,6 +20,7 @@ import "../plugins/plugins.css";
 import { PLUGINS_API } from "../plugins/plugin-api";
 import { skillDisplayName, skillManifestPath, skillNeedsRepair, type SkillManifest } from "../skill-catalog";
 import { SkillMarketView } from "../skill-market/skill-market-view";
+import { SkillImport } from "../skill-import";
 import { mcpHref, mcpStatus, mcpStatusOptions, readExtensionLocation, skillDetailHref, SKILL_MARKET_PATH } from "./list-state";
 import { useExtensionList } from "./use-extension-list";
 import { connectionReady, hubHref, hubLocation, pluginEntry, readPins, type AgentEntry, type HubItem } from "./hub-state";
@@ -79,6 +80,8 @@ export function ExtensionHub({ market }: { market: boolean }) {
   const returnTo = market ? SKILL_MARKET_PATH : hubHref(kind, query, readExtensionLocation(search).status);
   const [menu, setMenu] = useState<HTMLButtonElement | null>(null);
   const [adding, setAdding] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [skillRevision, setSkillRevision] = useState(0);
   const [entry, setEntry] = useState<AgentEntry | null>(null);
   const [threads, setThreads] = useState<Record<string, string>>({});
   const trigger = useRef<HTMLElement | null>(null);
@@ -112,7 +115,7 @@ export function ExtensionHub({ market }: { market: boolean }) {
             onBack={() => router.replace(pluginList)} onRemove={() => {
               if (entry?.key === `plugin:${plugin}`) setEntry(null);
               router.replace(pluginList);
-            }} /> : <MyExtensions key={session.user.id} user={session.user.id} active={entry?.key} open={open}
+            }} /> : <MyExtensions key={`${session.user.id}:${skillRevision}`} user={session.user.id} active={entry?.key} open={open}
               returnTo={returnTo} pluginList={pluginList} onAdd={() => setAdding("#hub-add-plugin")} />}
         </div>
       </div>
@@ -121,11 +124,15 @@ export function ExtensionHub({ market }: { market: boolean }) {
       initialFocusSelector='[role="menuitem"]' restoreFocusSelector="#hub-manage" onClose={() => setMenu(null)}>
       <div className="skill-action-menu hub-menu" role="menu" aria-label="管理扩展"
         onKeyDown={e => moveSelectionFocus(e, '[role="menuitem"]')}>
-        <button role="menuitem" onClick={() => { setMenu(null); router.push(`/extensions/skills/new?returnTo=${encodeURIComponent(returnTo)}`); }}><Blocks size={16} />导入 Skill</button>
+        <button role="menuitem" onClick={() => { setMenu(null); setImporting(true); }}><Blocks size={16} />导入 Skill</button>
         <button role="menuitem" onClick={() => { setMenu(null); router.push(mcpHref("new", returnTo)); }}><Plug size={16} />添加 MCP</button>
         <button role="menuitem" onClick={() => { setMenu(null); setAdding("#hub-manage"); }}><Package size={16} />添加插件</button>
       </div>
     </Modal>}
+    {importing && <SkillImport onClose={imported => {
+      setImporting(false);
+      if (imported) { setSkillRevision(value => value + 1); router.push(hubHref("Skill", "")); }
+    }} />}
     {adding && <PluginImport restoreFocusSelector={adding} onClose={() => setAdding(null)}
       onInstall={item => { setAdding(null); router.push(`${hubHref("插件", "")}&plugin=${encodeURIComponent(item.id)}`); }} />}
     {entry && <aside className="hub-side" ref={side} aria-label="Agent 对话">

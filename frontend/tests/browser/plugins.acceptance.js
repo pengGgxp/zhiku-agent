@@ -57,7 +57,8 @@ async (page, base = "http://127.0.0.1:3127", api = "http://127.0.0.1:8127") => {
   await page.goto(`${base}/extensions?tab=plugins`);
   await page.getByRole("heading", { name: "扩展" }).waitFor();
   await page.getByRole("button", { name: "添加插件" }).first().click();
-  const dialog = page.getByRole("dialog", { name: "添加插件" });
+  const dialog = page.getByRole("dialog", { name: /添加插件|确认插件内容/ });
+  await dialog.getByRole("button", { name: "从工作区导入" }).click();
   await dialog.getByLabel("工作区插件目录").fill("drafts/team-tools");
   await dialog.getByRole("button", { name: "预览工作区目录" }).click();
   await dialog.getByRole("heading", { name: "团队工具" }).waitFor();
