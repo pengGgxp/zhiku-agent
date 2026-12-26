@@ -30,7 +30,7 @@ const MarkdownBody = memo(function MarkdownBody({ text }: { text: string }) {
           return href && /^https?:\/\//i.test(href)
             ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <>{children}</>;
         },
-        table: ({ children }) => <div className="document-table" tabIndex={0} role="region" aria-label="表格"><table>{children}</table></div>,
+        table: ({ children }) => <div className="markdown-reading-table" tabIndex={0} role="region" aria-label="表格"><table>{children}</table></div>,
       }}>{text}</ReactMarkdown>
   </article>;
 });

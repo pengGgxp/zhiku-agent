@@ -1,4 +1,5 @@
 export type KnowledgeBase = {
+  created_at?:string;
   id: string;
   name: string;
   description?: string | null;

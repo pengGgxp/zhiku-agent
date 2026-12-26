@@ -8,6 +8,8 @@ import { Tooltip } from "../../../components/ui/tooltip";
 import { ApiError, documentFailure, isTemporary, logDocumentFailure, request, retryAfterMs, type DocumentFailure } from "../../../lib/http/api";
 import { canPollUploadTask, canResumeTransfer, isRestorableUploadTask, isUploadTaskPending, requiresFreshUpload, restoreUploadState, uploadIssue } from "./upload-recovery";
 import { useAuth } from "../../auth/session";
+import { WillowExplorer } from "../../resources/willow/willow-explorer";
+import { FileReaderSession } from "../../resources/file-preview-access";
 import { documentRetryLabel, type IngestionRetryProgress } from "../../workspace/workspace-types";
 import { BATCH_COUNT, BATCH_LIMIT, DOCUMENT_ACCEPT, DOCUMENT_LIMIT, droppedDocuments, prepareDocuments, type ImportFile, type ImportIssue } from "./document-import";
 import "./uploads.css";
@@ -163,6 +165,7 @@ export function DocumentUploadProvider({ children }: { children: ReactNode }) {
   const [dialog, setDialog] = useState<{ destination?: Destination } | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [selected, setSelected] = useState<ImportFile[]>([]);
+  const [picking,setPicking]=useState(false);
   const [issues, setIssues] = useState<ImportIssue[]>([]);
   const enqueueing = useRef(false);
   const [preparing, setPreparing] = useState(false);
@@ -563,6 +566,7 @@ export function DocumentUploadProvider({ children }: { children: ReactNode }) {
     } finally { if (selection.current === controller) setPreparing(false); }
   }
   function closeDialog() {
+    setPicking(false);
     selection.current?.abort();
     // Motion 保留退场时的内容；关闭后释放尚未提交的文件。
     setDialogOpen(false);
@@ -707,6 +711,7 @@ export function DocumentUploadProvider({ children }: { children: ReactNode }) {
             <input type="file" ref={folderInput} aria-label="选择文件夹" className="sr-only" tabIndex={-1} disabled={preparing} multiple
               {...{ webkitdirectory: "", directory: "" }} onChange={e => { void choose(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
             <button type="button" className="secondary" disabled={preparing} onClick={() => folderInput.current?.click()}><FolderOpen size={16} aria-hidden="true" />选择文件夹</button>
+            <button type="button" className="secondary" disabled={preparing} onClick={()=>setPicking(true)}>我的资源</button>
             {!!selected.length && <button type="button" className="secondary" disabled={preparing} onClick={() => { setSelected([]); setIssues([]); }}>清空待上传</button>}
           </div>}
           <div className="upload-start">
@@ -716,6 +721,19 @@ export function DocumentUploadProvider({ children }: { children: ReactNode }) {
         </div>}
       </div>
       {successFeedback}
+      {picking&&<Dialog title="从我的资源选择" wide onClose={()=>setPicking(false)}>
+        <WillowExplorer select={async item=>{
+          setPicking(false);
+          await choose(async signal=>{
+            const reader=new FileReaderSession({type:"resource",id:item.id,name:item.path},session.user.id,signal);
+            await reader.validate();
+            const {filename,size_bytes,content_type}=reader.access;
+            if(size_bytes>DOCUMENT_LIMIT)throw new Error("文件超过文档大小限制，请选择其他文件");
+            const blob=await reader.read();
+            return [new File([blob],filename,{type:content_type,lastModified:item.updated_at?Date.parse(item.updated_at):0})];
+          });
+        }}/>
+      </Dialog>}
     </Dialog>}
     {!dialogOpen && successFeedback}
   </Context.Provider>;

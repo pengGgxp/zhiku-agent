@@ -13,9 +13,22 @@ const STATUS: Record<string, string> = {
   deleted: "已删除",
 };
 
-export function DocumentTable({ loading, visibleDocuments, trash, busy, canEdit,
-  showDocument, updateDocument, updateJob, openReplacement }: {
+export function DocumentTable({
+  loading,
+  visibleDocuments,
+  trash,
+  busy,
+  canEdit,
+  checked,
+  setChecked,
+  showDocument,
+  updateDocument,
+  updateJob,
+  openReplacement,
+}: {
   loading: boolean;
+  checked: string[];
+  setChecked: (ids: string[]) => void;
   visibleDocuments: SourceDocument[];
   trash: boolean;
   busy: boolean;
@@ -29,7 +42,23 @@ export function DocumentTable({ loading, visibleDocuments, trash, busy, canEdit,
     <table>
       <thead>
         <tr>
-          <th>文档名称</th>
+          <th>
+            <div className="kb-name">
+              {canEdit && (
+                <input
+                  type="checkbox"
+                  aria-label="全选当前文档"
+                  disabled={busy || loading || !visibleDocuments.length}
+                  ref={(el) => {
+                    if (el) el.indeterminate = checked.length > 0 && checked.length < visibleDocuments.length;
+                  }}
+                  checked={!!visibleDocuments.length && checked.length === visibleDocuments.length}
+                  onChange={(e) => setChecked(e.target.checked ? visibleDocuments.map((d) => d.id) : [])}
+                />
+              )}
+              文档名称
+            </div>
+          </th>
           <th>状态</th>
           <th className="date-column">更新时间</th>
           <th className="actions-column">
@@ -38,46 +67,61 @@ export function DocumentTable({ loading, visibleDocuments, trash, busy, canEdit,
         </tr>
       </thead>
       <tbody>
-        {loading
-          ? <DocumentTableSkeleton rows={4} />
-          : visibleDocuments.map((doc) => {
+        {loading ? (
+          <DocumentTableSkeleton rows={4} />
+        ) : (
+          visibleDocuments.map((doc) => {
             const issue = documentIssue(doc);
             return (
               <tr key={doc.id} data-document-row={doc.id}>
                 <td>
-                  <button
-                    className="document-name"
-                    data-document-preview={doc.id}
-                    onClick={() => showDocument(doc)}
-                    title={doc.filename}
-                  >
-                    <span
-                      className={`file-symbol file-${extension(doc.filename).toLowerCase()}`}
+                  <div className="kb-name">
+                    {canEdit && (
+                      <input
+                        type="checkbox"
+                        aria-label={`选择 ${doc.filename}`}
+                        disabled={busy}
+                        checked={checked.includes(doc.id)}
+                        onChange={(e) =>
+                          setChecked(
+                            e.target.checked ? [...checked, doc.id] : checked.filter((id) => id !== doc.id),
+                          )
+                        }
+                      />
+                    )}
+                    <button
+                      className="document-name"
+                      data-document-preview={doc.id}
+                      onClick={() => showDocument(doc)}
+                      title={doc.filename}
                     >
-                      <FileText size={20} strokeWidth={1.5} />
-                    </span>
-                    <span className="filename">
-                      <strong>{doc.filename}</strong>
-                      <small>
-                        {extension(doc.filename)} · {formatBytes(doc.size_bytes)}
-                      </small>
-                    </span>
-                  </button>
+                      <span className={`file-symbol file-${extension(doc.filename).toLowerCase()}`}>
+                        <FileText size={20} strokeWidth={1.5} />
+                      </span>
+                      <span className="filename">
+                        <strong>{doc.filename}</strong>
+                        <small>
+                          {extension(doc.filename)} · {formatBytes(doc.size_bytes)}
+                        </small>
+                      </span>
+                    </button>
+                  </div>
                 </td>
                 <td>
-                  <span
-                    className={`document-status ${doc.status}`}
-                    title={issue}
-                  >
+                  <span className={`document-status ${doc.status}`} title={issue}>
                     <span className="status-dot" />
-                    {documentRetryLabel(doc.status, doc.job?.state, doc.job?.retry_after, doc.job?.retry_progress)
-                      || STATUS[doc.status] || doc.status}
+                    {documentRetryLabel(
+                      doc.status,
+                      doc.job?.state,
+                      doc.job?.retry_after,
+                      doc.job?.retry_progress,
+                    ) ||
+                      STATUS[doc.status] ||
+                      doc.status}
                   </span>
                   {issue && <small className="document-error">{issue}</small>}
                 </td>
-                <td className="date-column metadata">
-                  {formatDate(doc.updated_at ?? doc.created_at)}
-                </td>
+                <td className="date-column metadata">{formatDate(doc.updated_at ?? doc.created_at)}</td>
                 <td>
                   <DocumentRowMenu
                     doc={doc}
@@ -93,7 +137,8 @@ export function DocumentTable({ loading, visibleDocuments, trash, busy, canEdit,
                 </td>
               </tr>
             );
-          })}
+          })
+        )}
       </tbody>
     </table>
   );
