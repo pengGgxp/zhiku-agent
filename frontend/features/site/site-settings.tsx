@@ -115,7 +115,7 @@ export function AdminSiteSettingsContent() {
             )}
 
             <form
-              className="site-settings-form"
+              className="site-settings-form review-pair"
               onSubmit={(event) => {
                 event.preventDefault();
                 void save();
@@ -181,6 +181,12 @@ export function AdminSiteSettingsContent() {
                   </button>
                 </div>
               </fieldset>
+              <aside>
+                <h2>新账号</h2>
+                <dl className="admin-metrics"><div><dt>注册赠送</dt><dd>{signupValid ? `${Number(form.signupCredits)} 积分` : "待填写"}</dd></div></dl>
+                <h2>意见反馈</h2>
+                <p style={{whiteSpace:"pre-wrap"}}>{form.administratorContact.trim() || "不显示联系方式"}</p>
+              </aside>
             </form>
           </div>
         )}

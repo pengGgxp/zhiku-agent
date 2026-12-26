@@ -104,7 +104,8 @@ export default function MCPPage({ params }: { params: Promise<{ id: string }> })
   const visibleTools = filteredTools.slice((currentPage - 1) * pageSize, currentPage * pageSize);
   return <>
     <WorkspaceHeader title={id === "new" ? "添加 MCP" : saved.name || "编辑 MCP"} />
-    <div className="workspace-body extension-page"><Link href={returnTo} className="extension-back"><ArrowLeft size={16} aria-hidden="true" />返回 MCP 列表</Link>
+    <div className="workspace-body extension-page"><Link href={returnTo} className="extension-back"><ArrowLeft size={16} aria-hidden="true" />
+      {returnTo.startsWith("/extensions?tab=plugins&") ? "返回插件详情" : "返回 MCP 列表"}</Link>
       <span className="sr-only" role="status">{operation ? operationLabel[operation] : ""}</span>
       {resource.loading && id !== "new" ? <WorkspaceSkeleton /> : resource.error
         ? <ExtensionError message={extensionDetailError(resource.errorStatus, "mcp")} retry={() => resource.reload()} />

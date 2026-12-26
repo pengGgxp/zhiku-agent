@@ -26,6 +26,7 @@ import {
 import {
   Activity,
   ArrowLeft,
+  ChevronDown,
   Coins,
   CreditCard,
   FileText,
@@ -35,7 +36,7 @@ import {
   Layers,
   LayoutDashboard,
   Megaphone,
-  Menu,
+  PanelLeft,
   MessageSquare,
   Monitor,
   PlugZap,
@@ -85,11 +86,22 @@ export function AdminShell({ children }: { children: ReactNode }) {
   const navigationRef = useRef<HTMLElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [folded, setFolded] = useState<string[]>([]);
   const activeHref = resolveActiveHref(pathname, ADMIN_NAV_GROUPS);
   const activeGroup = resolveActiveGroup(pathname, ADMIN_NAV_GROUPS);
 
   // 路由变化后关闭抽屉，避免离开页面时遮罩残留。
-  useEffect(() => { setDrawerOpen(false); }, [pathname]);
+  useEffect(() => {
+    setDrawerOpen(false);
+    setFolded(current => current.filter(key => key !== activeGroup?.key));
+  }, [pathname, activeGroup?.key]);
+
+  useEffect(() => {
+    const desktop = window.matchMedia("(min-width: 961px)");
+    const close = () => { if (desktop.matches) setDrawerOpen(false); };
+    desktop.addEventListener("change", close);
+    return () => desktop.removeEventListener("change", close);
+  }, []);
 
   // 抽屉打开时锁定背景滚动；关闭后恢复。
   useEffect(() => {
@@ -117,8 +129,8 @@ export function AdminShell({ children }: { children: ReactNode }) {
     const nav = navigationRef.current;
     if (!nav) return;
     const current = nav.querySelector<HTMLElement>('[aria-current="page"]');
-    if (!current) return;
-    current.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (drawerOpen) (current ?? nav.querySelector<HTMLElement>("a"))?.focus({ preventScroll: true });
+    current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [pathname, drawerOpen]);
 
   const toggleDrawer = useCallback(() => {
@@ -132,7 +144,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
   const onNavKeyDown = useCallback((event: KeyboardEvent<HTMLElement>) => {
     if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
     const items = Array.from(
-      event.currentTarget.querySelectorAll<HTMLElement>(".navigation-item"),
+      event.currentTarget.querySelectorAll<HTMLElement>(".navigation-item, .admin-nav-title"),
     );
     if (!items.length) return;
     event.preventDefault();
@@ -177,14 +189,20 @@ export function AdminShell({ children }: { children: ReactNode }) {
       <nav ref={navigationRef} aria-label="后台导航" onKeyDown={onNavKeyDown}>
         {ADMIN_NAV_GROUPS.map((group) => (
           <div className="admin-nav-group" key={group.key}>
-            <p className="admin-nav-title">{group.title}</p>
-            {group.items.map(({ href, label, icon }) => {
+            {group.items.length > 1 && <button type="button" className="admin-nav-title"
+              aria-expanded={!folded.includes(group.key)}
+              onClick={() => setFolded(keys => keys.includes(group.key)
+                ? keys.filter(key => key !== group.key) : [...keys, group.key])}>
+              {group.title}<ChevronDown size={14} />
+            </button>}
+            {!folded.includes(group.key) && group.items.map(({ href, label, icon }) => {
               const Icon = ICONS[icon];
               return (
                 <Link
                   key={href}
                   className="navigation-item"
                   href={href}
+                  onClick={() => { if (drawerOpen) toggleDrawer(); }}
                   aria-current={activeHref === href ? "page" : undefined}
                 >
                   <Icon size={18} />
@@ -213,30 +231,17 @@ export function AdminShell({ children }: { children: ReactNode }) {
           <button
             type="button"
             ref={triggerRef}
+            tabIndex={drawerOpen ? -1 : 0}
             className="icon-button admin-drawer-trigger"
             aria-label="打开导航"
             aria-expanded={drawerOpen}
             aria-controls="admin-sidebar"
             onClick={toggleDrawer}
           >
-            <Menu size={18} />
+            <PanelLeft size={18} />
           </button>
           <span className="admin-mobile-title">
-            {(() => {
-              const item = activeHref && activeGroup
-                ? activeGroup.items.find((entry) => entry.href === activeHref)
-                : undefined;
-              // 分组只有一个入口且与分组同名时（如「概览」），不重复显示两遍。
-              if (!item || item.label === activeGroup?.title) {
-                return activeGroup?.title ?? "站点管理";
-              }
-              return (
-                <>
-                  {activeGroup?.title ?? "站点管理"}
-                  <small>{item.label}</small>
-                </>
-              );
-            })()}
+            站点管理
           </span>
         </header>
         {drawerOpen ? (
@@ -249,7 +254,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
         <div id="admin-sidebar" className="admin-sidebar-wrap">
           {sidebar}
         </div>
-        <main className="admin-main" id="admin-main" tabIndex={-1}><ThemeMenu />{children}</main>
+        <main className="admin-main" id="admin-main" inert={drawerOpen} tabIndex={-1}><ThemeMenu />{children}</main>
       </div>
     </AdminChangesBoundary>
   );

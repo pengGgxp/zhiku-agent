@@ -8,6 +8,7 @@
 "use client";
 
 import Link from "next/link";
+import { FilterMenu } from "../../../components/ui/filter-menu";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Search } from "lucide-react";
 import {
@@ -34,6 +35,8 @@ type AuditEvent = {
 
 /** 已知动作的中文说明，未收录的动作原样展示。 */
 const ACTIONS: Record<string, string> = {
+  "site.suggestion_updated": "处理意见反馈",
+  "models.default_selected": "更改问答默认线路",
   "search.updated": "更新联网搜索配置",
   "search.tested": "测试联网搜索",
   "auth.login": "登录成功",
@@ -103,6 +106,7 @@ const RESULTS: Record<string, string> = {
 
 /** 对象的中文标签。 */
 const TARGET_LABELS: Record<string, string> = {
+  suggestion: "意见反馈",
   user: "用户",
   workspace: "工作区",
   auth_settings: "认证配置",
@@ -122,7 +126,6 @@ const TARGET_LABELS: Record<string, string> = {
   model_probe: "模型探测",
   search_model_settings: "检索默认模型",
   site_skill: "技能",
-  suggestion: "建议",
 };
 
 /** 动作筛选项。 */
@@ -192,40 +195,9 @@ export function AuditBoard() {
             onChange={(event) => setFilter("actor_id", event.target.value)}
           />
         </label>
-        <label>
-          动作
-          <select name="action" value={values.action} onChange={(event) => setFilter("action", event.target.value)}>
-            {ACTION_OPTIONS.map((option) => (
-              <option value={option.value} key={option.value || "all"}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          对象
-          <select
-            name="target_type"
-            value={values.target_type}
-            onChange={(event) => setFilter("target_type", event.target.value)}
-          >
-            {TARGET_OPTIONS.map((option) => (
-              <option value={option.value} key={option.value || "all"}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          结果
-          <select name="result" value={values.result} onChange={(event) => setFilter("result", event.target.value)}>
-            {RESULT_OPTIONS.map((option) => (
-              <option value={option.value} key={option.value || "all"}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </label>
+        <FilterMenu label="动作" value={values.action} options={ACTION_OPTIONS} onChange={value => setFilter("action", value)} />
+        <FilterMenu label="对象" value={values.target_type} options={TARGET_OPTIONS.map(item => item.value ? item : {...item,label:"全部对象"})} onChange={value => setFilter("target_type", value)} />
+        <FilterMenu label="结果" value={values.result} options={RESULT_OPTIONS.map(item => item.value ? item : {...item,label:"全部结果"})} onChange={value => setFilter("result", value)} />
         <label>
           开始日期
           <input
@@ -264,39 +236,23 @@ export function AuditBoard() {
       <AdminLoad loading={loading} error={error} retry={reload}>
         {data && (
           <>
-            <div className="admin-table-wrap">
-              <table className="admin-table">
-                <thead>
-                  <tr>
-                    <th scope="col">时间</th>
-                    <th scope="col">动作</th>
-                    <th scope="col">操作者</th>
-                    <th scope="col">目标</th>
-                    <th scope="col">结果</th>
-                    <th scope="col">摘要</th>
-                  </tr>
-                </thead>
-                <tbody>
+            <ol className="event-stream audit-stream" aria-label="审计时间线">
                   {data.items.map((event) => (
-                    <tr key={event.id}>
-                      <td>
+                    <li key={event.id}>
                         <time dateTime={event.created_at}>{date(event.created_at)}</time>
-                      </td>
-                      <td>{ACTIONS[event.action] || event.action}</td>
-                      <td>
+                      <strong>{ACTIONS[event.action] || event.action}</strong>
+                      <span>操作者 ·{" "}
                         {event.actor_user_id ? (
                           <Link href={`/admin/users/${event.actor_user_id}`}>{event.actor_user_id}</Link>
                         ) : (
                           "未认证"
                         )}
-                      </td>
-                      <td>{targetCell(event.target_type, event.target_id)}</td>
-                      <td>
+                      </span>
+                      <span>目标 · {targetCell(event.target_type, event.target_id)}</span>
                         <span className="admin-status" data-danger={event.result !== "success"}>
                           {RESULTS[event.result] || event.result}
                         </span>
-                      </td>
-                      <td className="admin-audit-details">
+                      <div className="admin-audit-details">
                         {Object.keys(event.details).length ? (
                           <details>
                             <summary>查看摘要</summary>
@@ -305,12 +261,10 @@ export function AuditBoard() {
                         ) : (
                           "—"
                         )}
-                      </td>
-                    </tr>
+                      </div>
+                    </li>
                   ))}
-                </tbody>
-              </table>
-            </div>
+            </ol>
             {!data.items.length && <p className="admin-empty">没有符合条件的审计记录</p>}
             <Pagination
               total={data.total}

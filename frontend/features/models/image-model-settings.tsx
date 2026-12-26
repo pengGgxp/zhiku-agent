@@ -193,8 +193,15 @@ export function ImageModelSettings({ state }: { state: (dirty: boolean, busy: bo
             <select value={form[`${operation}_model_id`] ?? ""} onChange={event => { setConfirmation(null); setForm({ ...form, [`${operation}_model_id`]: event.target.value || null }); }}>
               <option value="">不开放</option>
               {defaultOptions(models.data ?? [], operation, resource.data?.[`${operation}_model_id`] ?? null).map(model => <option key={model.id} value={model.id}>{model.name}</option>)}
-            </select></label>)}
+            </select>
+            <small>当前生效：{models.data?.find(item => item.model_id === resource.data?.[`${operation}_model_id`])?.model_name
+              ?? resource.data?.[`${operation}_model_id`] ?? "不开放"}</small>
+          </label>)}
         </div></fieldset>
+        {operations.some(op => !defaultOptions(models.data ?? [],op,null).length) &&
+          <p className="billing-muted">{operations.filter(op => !defaultOptions(models.data ?? [],op,null).length)
+            .map(op => op === "generate" ? "图片生成" : "图片编辑").join("、")}暂无可用模型。
+            <a className="admin-back" href="/admin/model-connections">检查供应商线路</a></p>}
         {error && <p className="form-error" role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
         {conflict && <button className="secondary" type="button" disabled={busy} onClick={() => setDiscard(true)}>重新加载</button>}
         {discard && <div className="admin-inline-confirm" role="alert"><span>放弃当前修改并重新加载？</span><button type="button" className="secondary" onClick={() => setDiscard(false)}>继续编辑</button><button type="button" className="danger" onClick={() => { setDiscard(false); setConflict(false); void reloadSettings(); }}>放弃修改</button></div>}

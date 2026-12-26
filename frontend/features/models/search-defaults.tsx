@@ -67,7 +67,7 @@ export function SearchDefaultsBoard({ showHeading = true }: { showHeading?: bool
     return () => { alive = false; };
   }, [reloadKey]);
 
-  const dirty = JSON.stringify(draft) !== original;
+  const dirty = !!defaults && JSON.stringify(draft) !== original;
   useAdminChanges(dirty, busy);
 
   /** 保存：两字段必填，null 表示明确解除；未改动为空串表示该槽位解除。 */
@@ -111,15 +111,18 @@ export function SearchDefaultsBoard({ showHeading = true }: { showHeading?: bool
             <h2>{slot.label}</h2>
             <p>{slot.hint}</p>
           </div>
-          <div className="unified-price-row" style={{ gridTemplateColumns: "minmax(220px, 1fr) minmax(0, 1fr)" }}>
-            <label className="unified-field">标准模型
-              <select value={draft[slot.key]} disabled={busy}
-                onChange={(event) => setDraft((current) => ({ ...current, [slot.key]: event.target.value }))}>
-                <option value="">未选择（{slot.key === "rerank_model_id" ? "检索不重排" : "沿用环境入库"}）</option>
-                {models.filter((model) => model.capabilities.includes(slot.capability)).map((model) =>
-                  <option key={model.id} value={model.id}>{model.name}{model.available ? "" : "（当前不可用）"}</option>)}
-              </select>
-            </label>
+          <div className="review-pair">
+            <div role="radiogroup" aria-label={slot.label}>
+              {[{id:"",name:slot.key === "rerank_model_id" ? "检索不重排" : "沿用环境入库",available:true},
+                ...models.filter(model => model.capabilities.includes(slot.capability))].map(model =>
+                <label className="admin-summary-link" key={model.id}>
+                  <input type="radio" name={slot.key} disabled={busy} checked={draft[slot.key] === model.id}
+                    onChange={() => setDraft(current => ({...current,[slot.key]:model.id}))} />
+                  {model.name}{!model.available && "（当前不可用）"}
+                </label>)}
+              {!models.some(model => model.capabilities.includes(slot.capability) && model.available) &&
+                <Link className="admin-back" href="/admin/model-connections">检查供应商线路</Link>}
+            </div>
             <div className="unified-field">当前生效
               <span className="unified-price-free">
                 {defaults?.[slot.key]

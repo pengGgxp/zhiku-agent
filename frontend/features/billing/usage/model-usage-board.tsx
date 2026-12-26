@@ -174,9 +174,17 @@ function ModelBreakdown({ items, total, limit, offset, changePage }: {
   changePage: (page: number) => void;
 }) {
   const page = Math.floor(offset / Math.max(1, limit)) + 1;
+  const [sort, setSort] = useState<"model_calls" | "covered_cost_credits" | "settled_credits">("model_calls");
+  const ordered = [...items].sort((a,b) => Number(b[sort] ?? -1) - Number(a[sort] ?? -1));
+  const peak = Math.max(1,...items.map(item => Number(item[sort] ?? 0)));
   return (
     <section className="admin-operations-section">
       <h2>按模型拆分</h2>
+      {!!items.length && <div className="desk-tabs" aria-label="本页模型比较">
+        <span>本页对比</span>
+        {(["model_calls","settled_credits","covered_cost_credits"] as const).map((key,index) =>
+          <button key={key} aria-pressed={key === sort} onClick={() => setSort(key)}>{["调用","已结算积分","覆盖成本"][index]}</button>)}
+      </div>}
       <p className="admin-operations-section-note">模型归属只按冻结 ID；无归属的历史用量保留为独立组。</p>
       {items.length === 0 ? (
         <p className="admin-empty">当前筛选范围内没有模型用量。</p>
@@ -194,10 +202,11 @@ function ModelBreakdown({ items, total, limit, offset, changePage }: {
               </tr>
             </thead>
             <tbody>
-              {items.map((row) => (
+              {ordered.map((row) => (
                 <tr key={row.model_id ?? "unattributed"}>
                   <td>
                     {row.model_name ?? "未归属标准模型"}
+                    {row[sort] != null && <meter className="usage-comparison" min={0} max={peak} value={Number(row[sort])} aria-label="本页相对用量" />}
                     {row.model_id && <small>{row.model_id}</small>}
                   </td>
                   <td>{row.model_calls}</td>

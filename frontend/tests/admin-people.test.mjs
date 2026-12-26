@@ -230,8 +230,9 @@ test("公告独立路由拥有预览、发布与撤回，正文按普通文本�
   assert.ok(announcements.includes("保存并发布"));
   assert.ok(announcements.includes("撤回发布"));
   assert.ok(announcements.includes("未发布（仅管理员可见）"));
-  // 预览区说明与用户端一致，且不执行 HTML。
-  assert.ok(announcements.includes("正文按普通文本渲染，不执行 HTML"));
+  assert.match(announcements, /className="announcement-preview-body">\{draft\.body\}/);
+  assert.doesNotMatch(announcements, /dangerouslySetInnerHTML/);
+  assert.ok(announcements.includes("保存并撤回发布"));
   assert.ok(announcements.includes("announcement-preview"));
   // 发布开关决定是否展示。
   assert.match(announcements, /required=\{form\.published\}/);
@@ -272,14 +273,16 @@ test("反馈列表筛选写入 URL，详情保存携带版本并保留草稿", (
   assert.ok(feedback.includes("/site/admin/suggestions"));
   // 搜索、类型、状态筛选都写入查询串，刷新可恢复。
   assert.ok(feedback.includes("buildFeedbackQuery(normalizeFeedbackFilter(next))"));
-  assert.ok(feedback.includes('name="category"'));
-  assert.ok(feedback.includes('name="status"'));
+  assert.match(feedback, /onChange=\{category => applyFilter/);
+  assert.match(feedback, /onChange=\{status => applyFilter/);
   // 详情保存携带版本，409 时给出重新加载入口。
   assert.match(feedback, /saveFeedback\(id, \{/);
   assert.ok(feedback.includes("version: value.version"));
   assert.ok(feedback.includes("放弃修改并重新加载"));
   // 未保存关闭有确认。
-  assert.ok(feedback.includes("放弃尚未保存的状态修改"));
+  assert.match(feedback, /useAdminChanges\(dirty,\s*busy\)/);
+  assert.ok(feedback.includes("useAdminNavigate()"));
+  assert.ok(feedback.includes("/admin/users/${value.user_id}"));
   // 展示站点管理员联系方式。
   assert.ok(feedback.includes("/site/contact"));
 });

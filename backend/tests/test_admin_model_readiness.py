@@ -159,6 +159,13 @@ def test_batched_readiness_filters_before_pagination_and_never_exposes_credentia
 
     filtered = get_json(admin.get(URL, params={"readiness": "attention", "limit": 1, "offset": 1}))
     assert filtered["total"] == 5 and filtered["items"][0]["id"] == missing_id
+    assert "attention_total" not in result
+    descending = get_json(admin.get(URL, params={"include_attention": True, "order": "desc", "limit": 1, "offset": 1}))
+    assert descending["items"][0]["id"] == empty_id
+    assert descending["attention_total"] == 5 and descending["total"] == 6
+    ready = get_json(admin.get(URL, params={"include_attention": True, "capability": "rerank", "readiness": "ready"}))
+    assert ready["attention_total"] == 1 and ready["total"] == 1
+    get_json(admin.get(URL, params={"order": "invalid"}), 422)
     filtered = get_json(admin.get(URL, params={"readiness": "partial", "q": "部分", "capability": "embedding"}))
     assert filtered["total"] == 1 and filtered["items"][0]["id"] == partial_id
     assert get_json(admin.get(URL, params={"readiness": "ready"}))["items"][0]["id"] == good_id

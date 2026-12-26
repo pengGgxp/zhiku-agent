@@ -5,6 +5,6 @@ import { ExtensionDirectory, ExtensionDirectoryFallback } from "../../../../feat
 
 export default function SkillMarketPage() {
   return <Suspense fallback={<ExtensionDirectoryFallback />}>
-    <ExtensionDirectory initialView="market" marketRoute />
+    <ExtensionDirectory marketRoute />
   </Suspense>;
 }

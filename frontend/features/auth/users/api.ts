@@ -72,6 +72,7 @@ export type AnnouncementWrite = {
 
 /** 意见反馈条目。 */
 export type AdminFeedback = {
+  user_id: string;
   id: string;
   category: string;
   summary: string;

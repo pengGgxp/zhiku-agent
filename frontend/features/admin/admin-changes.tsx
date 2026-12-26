@@ -3,7 +3,11 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 
-const Changes = createContext({ setDirty: (_value: boolean) => {}, setBusy: (_value: boolean) => {} });
+const Changes = createContext({ setDirty: (_value: boolean) => {}, setBusy: (_value: boolean) => {}, navigate: (_path: string) => {} });
+
+export function useAdminNavigate() {
+  return useContext(Changes).navigate;
+}
 
 export function useAdminChanges(dirty: boolean, busy: boolean) {
   const { setDirty, setBusy } = useContext(Changes);
@@ -85,7 +89,12 @@ export function AdminChangesBoundary({ children, guardHistory = false }: { child
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
-  return <Changes.Provider value={{ setDirty, setBusy }}>
+  function navigate(path: string) {
+    if (busy) return;
+    if (dirty) setPending(path);
+    else router.push(path);
+  }
+  return <Changes.Provider value={{ setDirty, setBusy, navigate }}>
     <div className="admin-changes-boundary" onClickCapture={event => {
       const link = (event.target as HTMLElement).closest("a[href]") as HTMLAnchorElement | null;
       if (!link || link.target === "_blank" || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;

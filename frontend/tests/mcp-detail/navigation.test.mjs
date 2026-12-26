@@ -18,7 +18,14 @@ test("只写回 MCP 列表的筛选字段，清除片段、额外项和无效状
   assert.equal(normalizeMcpReturnTo("/extensions?tab=mcp&q=&status="), base);
 });
 
-test("非 MCP 列表目标统一回到无筛选的 MCP 列表", () => {
+test("从插件打开连接后保留详情和搜索，忽略无关参数", () => {
+  const detail = "/extensions?tab=plugins&q=notes&plugin=25003476-09e5-48f7-897f-fcddfe6baeb7";
+  assert.equal(normalizeMcpReturnTo(`${detail}&redirect=other`), detail);
+  assert.equal(normalizeMcpReturnTo("/extensions?tab=plugins&plugin=wrong"), base);
+  assert.equal(normalizeMcpReturnTo(`${base}&status=pending`), `${base}&status=pending`);
+});
+
+test("其他目标统一回到无筛选的 MCP 列表", () => {
   for (const target of [null, "", "/extensions?q=a", "/extensions?tab=skills&q=a",
     "/extensions?tab=mcp&tab=skills&q=a", "/extensions/mcp/x?tab=mcp&q=a",
     "/other/../extensions?tab=mcp&q=a", "/extensions/?tab=mcp&q=a",

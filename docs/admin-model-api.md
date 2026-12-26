@@ -5,6 +5,7 @@
 ## 列表和详情
 
 - `GET /site/admin/unified-models`：保留 `q`、`capability`、`limit`（默认 50，最大 200）、`offset` 和 `{items,total,limit,offset}`；新增可选 `readiness=ready|partial|blocked|attention`。`attention` 匹配 `partial` 和 `blocked`；筛选在分页前进行，排序仍为名称、ID。`capability` 过滤模型声明的能力，`readiness` 过滤整个模型的状态。
+- 列表可传 `order=asc|desc` 指定名称方向（默认升序，同名按 ID 升序）。`include_attention=true` 时复用批量就绪判定，附加 `attention_total`，统计搜索和能力条件内、应用状态过滤和分页前的需关注数量。
 - `GET /site/admin/unified-models/{id}`：保留既有标准模型字段。列表和详情都新增 `readiness`；详情另新增 `lines` 和 `pricing_comparison`。保存接口回执仍为既有模型字段，界面应用成功后重新 GET 详情同步状态。
 
 ```json
