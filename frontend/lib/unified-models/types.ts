@@ -174,7 +174,7 @@ export type PricingComparisonRow = {
   lines: PricingComparisonLine[];
 };
 
-export type ModelList = Page<CatalogModel>;
+export type ModelList = Page<CatalogModel> & { attention_total?: number };
 export type ModelListQuery = {
   q?: string;
   capability?: ModelCapability;

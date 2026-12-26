@@ -13,7 +13,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { usePathname, useParams } from "next/navigation";
+import { usePathname, useParams, useSearchParams } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import { getModel, type CatalogModel } from "../../../lib/unified-models";
 import { MODEL_DETAIL_SECTIONS, detailSectionHref } from "./detail-sections";
@@ -22,6 +22,9 @@ import "./admin-models.css";
 export function UnifiedModelDetailFrame({ children }: { children: ReactNode }) {
   const { id } = useParams<{ id: string }>();
   const pathname = usePathname();
+  const list = useSearchParams().get("list");
+  const back = list === null ? "/admin/unified-models"
+    : `/admin/unified-models${list ? `?${new URLSearchParams(list)}` : ""}#model-${id}`;
   const [name, setName] = useState("");
 
   useEffect(() => {
@@ -60,7 +63,7 @@ export function UnifiedModelDetailFrame({ children }: { children: ReactNode }) {
   return <>
     <header className="admin-model-detail">
       <div className="admin-model-detail-head">
-        <Link href="/admin/unified-models" className="admin-back"><ArrowLeft size={15} />标准模型</Link>
+        <Link href={back} className="admin-back"><ArrowLeft size={15} />标准模型</Link>
         <h1 className="admin-model-title">
           {name ? name : <span className="admin-model-title-skeleton" aria-label="正在加载模型" />}
         </h1>
@@ -69,7 +72,7 @@ export function UnifiedModelDetailFrame({ children }: { children: ReactNode }) {
         {MODEL_DETAIL_SECTIONS.map((section) => {
           const href = detailSectionHref(id!, section);
           const Icon = section.icon;
-          return <Link key={section.href} href={href}
+          return <Link key={section.href} href={list === null ? href : `${href}?list=${encodeURIComponent(list)}`}
             aria-current={pathname === href ? "page" : undefined}>
             <Icon size={15} />
             {section.label}
