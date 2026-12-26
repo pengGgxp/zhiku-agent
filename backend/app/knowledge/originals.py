@@ -138,7 +138,10 @@ def change_original_availability(db, access, document_id, request, *, deleted):
                 ready = bool(document.chunks) and all(
                     chunk.embedding_status == EmbeddingStatus.READY and active_vector(chunk, document) is not None
                     for chunk in document.chunks)
-                if failure and failure["code"] == "needs_reconciliation":
+                if document.search_mode == "economy" and document.chunks and document.parsed_text:
+                    document.status, document.error_detail = DocumentStatus.READY, None
+                    library.status = KnowledgeBaseStatus.READY
+                elif failure and failure["code"] == "needs_reconciliation":
                     document.status, document.error_detail = DocumentStatus.FAILED, failure["message"]
                     library.status = KnowledgeBaseStatus.ERROR
                 else:

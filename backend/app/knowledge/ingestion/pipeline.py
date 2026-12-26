@@ -9,7 +9,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from ...identity.auth import aware, now
 from app.billing.credits import CreditError, authorization_hold, authorization_hold_amount, release_embedding_hold, settle_usage, reconcile_hold
 from app.infra.db import SessionLocal
-from ...models import Chunk, Document, DocumentStatus, EmbeddingStatus, IngestionJob, JobState, KnowledgeBaseStatus
+from ...models import Chunk, Document, DocumentStatus, EmbeddingStatus, IngestionJob, JobState, KnowledgeBaseStatus, KnowledgeBase, User
 from app.infra.storage import download_fileobj
 from app.infra.upstream_retries import TRANSIENT_STATUS, retry_scope
 from app.billing.workspace import document_snapshot
@@ -37,7 +37,7 @@ def _process_document(task, session, job_id, prepared_content):
             return
         document = session.get(Document, document_id, with_for_update=True)
         job = session.get(IngestionJob, job_id, with_for_update=True)
-        if job is None or job.state != JobState.QUEUED:
+        if job is None or job.state != JobState.QUEUED or job.phase == "indexing":
             return
         if document is None:
             from .failures import failure, log_worker_failure
@@ -111,11 +111,17 @@ def _process_document(task, session, job_id, prepared_content):
         if not document.chunks:
             raise ValueError("The document did not produce any chunks")
         document.error_detail = None
-        # Parsing and indexing are separate jobs: a document is not READY
-        # until every chunk has a successfully stored embedding.
         document.status = DocumentStatus.PROCESSING
         job.phase = "parsing"
         job.state = JobState.SUCCEEDED
+        if document.search_mode == "economy":
+            for chunk in document.chunks:
+                chunk.embedding_status = EmbeddingStatus.SKIPPED
+            document.status = DocumentStatus.READY
+            if document.knowledge_base.status != KnowledgeBaseStatus.ARCHIVED:
+                document.knowledge_base.status = KnowledgeBaseStatus.READY
+            session.commit()
+            return
         embedding_job = IngestionJob(document_id=document.id, phase="indexing",
                                      original_hash=job.original_hash, original_revision=document.original_revision,
                                      metering_id=job.metering_id or job.id,
@@ -257,6 +263,15 @@ def _embed_document(session, document_id, job_id):
                 raise EmbeddingCancelled()
             return document, job
 
+        def check_upgrade_access(document, job):
+            if not job.upgrade_account_id:
+                return
+            library = session.get(KnowledgeBase, document.knowledge_base_id, populate_existing=True)
+            user = session.get(User, job.upgrade_account_id, populate_existing=True)
+            if (not user or user.is_suspended or library.account_id != job.upgrade_account_id
+                    or library.status == KnowledgeBaseStatus.ARCHIVED):
+                raise EmbeddingConfigurationError("升级权限已失效")
+
         def check_active():
             require_active()
             session.rollback()
@@ -271,7 +286,9 @@ def _embed_document(session, document_id, job_id):
             if managed and value and batch_snapshot is None:
                 # 此分支会创建计费快照，须先于文档、任务和余额锁获取准入锁。
                 lock_model_admission(session)
-            _, job = require_active(lock=True)
+            document, job = require_active(lock=True)
+            if value:
+                check_upgrade_access(document, job)
             if managed and value and batch_snapshot is None:
                 from ..search_usage import reserve_call
                 first = next(chunk.ordinal for chunk in pending if chunk.pending_embedding is None)
@@ -320,6 +337,10 @@ def _embed_document(session, document_id, job_id):
             document, job = target(lock=True)
             if document is None or job is None or job.document_id != document_id or job.state != JobState.QUEUED:
                 return
+            if document.search_mode == "economy" and not (job.upgrade_account_id and job.embedding_rebuild):
+                job.state, job.submission_pending = JobState.CANCELLED, False
+                session.commit()
+                return
             if not matches_original(document, job):
                 job.state, job.error_detail = JobState.CANCELLED, "Document deleted"
                 session.commit()
@@ -360,6 +381,7 @@ def _embed_document(session, document_id, job_id):
             # 先锁准入再锁文档和任务；提交目标空间后才允许向上游发送请求。
             lock_model_admission(session)
             document, job = require_active(lock=True)
+            check_upgrade_access(document, job)
             target_space = job.embedding_target or document.pending_embedding_space
             # 改版前未完成的初次入库，若已经落了旧向量，则只能沿用旧路径。
             partial_legacy = (not job.embedding_rebuild and not target_space
@@ -430,6 +452,7 @@ def _embed_document(session, document_id, job_id):
                              event_key="embedding", metadata={"document_id": str(document_id)},
                              pricing_context=pricing_context)
                 reconcile_hold(session, account_id, None, job_id, 0, authorization_hold_amount())
+            document.search_mode = "smart"
             mark_ready(document, job)
             session.commit()
         except Exception as exc:

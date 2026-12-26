@@ -15,7 +15,7 @@ import { BATCH_COUNT, BATCH_LIMIT, DOCUMENT_ACCEPT, DOCUMENT_LIMIT, droppedDocum
 import "./uploads.css";
 
 const LIMIT = DOCUMENT_LIMIT;
-type Destination = { id: string; name: string; replacement?: { id: string; hash: string }; filename?: string };
+type Destination = { search_mode: "economy" | "smart"; id: string; name: string; replacement?: { id: string; hash: string }; filename?: string };
 type Task = {
   key: string; uploadId?: string; jobId?: string; library: Destination;
   name: string; sourcePath?: string; size: number; modified: number; type: string; partSize: number;
@@ -631,6 +631,9 @@ export function DocumentUploadProvider({ children }: { children: ReactNode }) {
             <span className="upload-destination-label">上传到</span>
             <strong>{dialog.destination.name}</strong>
           </div>
+          <small>{dialog.destination.search_mode === "smart"
+            ? "智能模式 · 向量化和模型重排按用量计费"
+            : "经济模式 · 仅关键词检索，解析、存储和问答仍按用量计费"}</small>
           <label className={`dropzone ${selected.length ? "has-file" : ""}`} onDragOver={e => e.preventDefault()} onDrop={e => {
             e.preventDefault(); if (preparing) return;
             const transfer = e.dataTransfer;

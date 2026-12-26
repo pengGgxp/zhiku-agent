@@ -137,6 +137,8 @@ def publish(db, access, library_id, filename, content_type, size, digest, key, *
             db.add(job)
             library = db.get(KnowledgeBase, library_id, with_for_update=True, populate_existing=True)
             access.library(db, library_id, write=True)
+            if not previous:
+                document.search_mode = library.search_mode
             library.status = KnowledgeBaseStatus.PROCESSING
             record_audit(db, owner_user_id=access.user_id, actor_user_id=access.user_id,
                 action="document.replaced" if previous else "document.uploaded", resource_type="document",

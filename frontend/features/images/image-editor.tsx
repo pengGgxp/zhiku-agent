@@ -62,6 +62,7 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
   const [zoom, scale] = useState(1);
   const [url, original] = useState("");
   const [compare, show] = useState(false);
+  const [usingReference, setUsingReference] = useState(false);
   const [busy, wait] = useState(false);
   const [error, fail] = useState("");
   const [format, type] = useState("png");
@@ -222,6 +223,7 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
   }
   async function output(action: string) {
     if (!c || busy) return;
+    setUsingReference(action === "用作参考图");
     wait(true); fail("");
     try {
       c.discardActiveObject();
@@ -349,7 +351,7 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
     {canUse && <IconAction icon={ImagePlus} label="用作参考图" disabled={blocked || cropping} onClick={() => output("用作参考图")}><span>用作参考图</span></IconAction>}
     <IconAction className="editor-save" icon={Save} label="保存副本" disabled={blocked || cropping} onClick={() => output("保存副本")}><span>保存副本</span></IconAction>
   </fieldset>;
-  return <Dialog fullScreen title="编辑图片" busy={busy} headerActions={bar} restoreFocusSelector="#studio-edit"
+  return <Dialog fullScreen title="编辑图片" busy={busy} headerActions={bar} restoreFocusSelector={usingReference && busy ? ".studio-writing textarea" : "#studio-edit"}
     onClose={dismiss}>
     {error && <div className="editor-error" role="alert">{error}</div>}
     <fieldset className="photo-editor" disabled={blocked} data-panel={panel}>

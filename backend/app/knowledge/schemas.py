@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -22,7 +23,16 @@ def document_read(document, job):
     })
 
 
+class UpgradeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scope: Literal["library", "documents"]
+    document_ids: list[UUID] = Field(default_factory=list)
+    confirmation: str | None = Field(default=None, min_length=64, max_length=64)
+
+
 class KnowledgeBaseCreate(BaseModel):
+    search_mode: Literal["economy", "smart"] = "economy"
     name: str = Field(min_length=1, max_length=200)
     description: str | None = None
     tags: list[str] = Field(default_factory=list, max_length=12)
@@ -61,6 +71,7 @@ class KnowledgeBaseRead(BaseModel):
     name: str
     description: str | None
     tags: list[str]
+    search_mode: Literal["economy", "smart"]
     status: KnowledgeBaseStatus
     created_at: datetime
     document_count: int = 0
@@ -105,6 +116,7 @@ class DocumentRead(BaseModel):
     is_active: bool
     supersedes_id: UUID | None
     content_hash: str | None = None
+    search_mode: Literal["economy", "smart"]
     searchable: bool = False
     filename: str
     content_origin: str = "uploaded"

@@ -125,7 +125,7 @@ function TraceSummary({ trace }: { trace: QueryTrace }) {
         </div>
         <div>
           <dt>向量模型</dt>
-          <dd>{trace.embedding_model || "未配置"}</dd>
+          <dd>{trace.retrieval_mode === "bm25" ? "未使用" : trace.embedding_model || "未配置"}</dd>
         </div>
         <div>
           <dt>向量维度</dt>

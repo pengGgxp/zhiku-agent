@@ -14,6 +14,7 @@ def create_knowledge_base(payload: KnowledgeBaseCreate, request: Request,
                           db: Session, access: Access):
     knowledge_base = KnowledgeBase(
         name=payload.name,
+        search_mode=payload.search_mode,
         description=payload.description,
         tags=payload.tags,
         account_id=access.user_id,

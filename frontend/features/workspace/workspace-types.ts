@@ -1,4 +1,5 @@
 export type KnowledgeBase = {
+  search_mode: "economy" | "smart";
   created_at?:string;
   id: string;
   name: string;
@@ -40,6 +41,7 @@ export function documentIssue(doc: SourceDocument) {
 }
 
 export type SourceDocument = {
+  search_mode: KnowledgeBase["search_mode"];
   id: string;
   knowledge_base_id: string;
   content_origin?: string;

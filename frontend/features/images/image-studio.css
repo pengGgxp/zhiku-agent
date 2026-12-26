@@ -113,6 +113,10 @@
 .studio-thumb > [data-generated-preview] { grid-column: 1 / -1; }
 .studio-thumb :is(.inline-image-open, .inline-image-loading, .inline-image-failed) { width: 96px; height: 84px; min-height: 0; padding: 0; overflow: auto; background: var(--surface-muted); }
 .studio-thumb .inline-image-open img { height: 100%; }
+.studio-thumb .studio-local { display: grid; justify-items: center; width: 100%; }
+.studio-local [role="status"] { font-size: 12px; color: var(--muted); line-height: 24px; }
+.studio-local [role="status"] button { min-width: 44px; min-height: 32px; color: var(--ink); background: transparent; border: 0; text-decoration: underline; }
+.studio-local-preview { width: 100%; max-height: 72dvh; object-fit: contain; }
 .studio-thumb > span { padding-left: 8px; font-size: 12px; color: var(--muted); }
 .studio-thumb > button { display: grid; place-items: center; background: transparent; border: 0; color: var(--ink); border-radius: 6px; width: 32px; height: 32px; }
 .studio-thumb > button:hover { background: var(--surface-muted); }
@@ -122,6 +126,7 @@
   .studio-specs { order: 1; width: 100%; }
   .studio-specs[data-expanded="false"] { display: none; }
   .studio-composer button, .studio-result :is(button, a) { min-height: 44px; }
+  .studio-thumb > span { padding-left: 0; white-space: nowrap; }
   .studio-thumb > button { width: 44px; }
   .studio-submit { padding-inline: 10px; }
 }

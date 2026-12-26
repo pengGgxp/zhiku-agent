@@ -21,17 +21,23 @@ from ..models import Chunk, Document, DocumentStatus, IngestionJob, JobState, Qu
 from ..tasks import embed_document, process_document
 from . import libraries
 from .ingestion import failures as document_failures
-from .ingestion import jobs
+from .ingestion import jobs, upgrades
 from .ingestion.embedding_space import clear_staging
 from .originals import change_original_availability
 from .retrieval import retrieve_knowledge_base
 from .schemas import (
     AnswerRead, AnswerRequest, ChunkRead, CitationRead, DocumentFailureRead, DocumentPreviewRead,
     DocumentRead, JobRead, KnowledgeBaseCreate, KnowledgeBaseRead, KnowledgeBaseUpdate, QueryTraceRead,
-    RetrievalRead, RetrievalRequest, SearchResult, document_read,
+    RetrievalRead, RetrievalRequest, SearchResult, UpgradeRequest, document_read,
 )
 
 router = APIRouter()
+
+
+@router.post("/knowledge-bases/{knowledge_base_id}/upgrade")
+def upgrade_documents(knowledge_base_id: UUID, payload: UpgradeRequest, request: Request,
+                      db: Session = Depends(get_db), access: Access = Depends(get_access)):
+    return upgrades.upgrade(db, access, knowledge_base_id, payload, request)
 
 
 @router.get("/ingestion/options")
@@ -243,6 +249,8 @@ def reindex_document(document_id: UUID, request: Request, db: Session = Depends(
     if document is None or not document.is_active:
         raise HTTPException(status_code=404, detail="Document not found")
     access.library(db, document.knowledge_base_id, write=True)
+    if document.search_mode == "economy":
+        raise HTTPException(409, "请先确认升级为智能模式")
     if document.status in (DocumentStatus.DELETED, DocumentStatus.QUEUED, DocumentStatus.PROCESSING):
         raise HTTPException(status_code=409, detail="请在文档处理结束后重新索引，已删除的文档需先恢复")
     if db.scalar(select(IngestionJob.id).where(IngestionJob.document_id == document_id,

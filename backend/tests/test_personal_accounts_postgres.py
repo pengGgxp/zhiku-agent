@@ -192,7 +192,8 @@ def test_merge_preserves_billing_model_policy_and_physical_keys(legacy_database)
     assert {row.file_id: (row.account_id, row.object_key) for row in db.scalars(
         select(WorkspaceFileVersion).where(WorkspaceFileVersion.file_id.in_((file_a, file_b)))
     )} == {file_a: (owner, key_a), file_b: (owner, key_b)}
-    assert db.get(KnowledgeBase, library_id).account_id == owner
+    # 此处只迁移到 0083，仅读取当时已有的归属字段。
+    assert db.scalar(select(KnowledgeBase.account_id).where(KnowledgeBase.id == library_id)) == owner
     assert db.get(LoginSession, "session").user_id == other
     assert db.get(User, owner).is_site_admin is False
     assert db.get(UserCreditAccount, owner).balance == Decimal("37.0368")
