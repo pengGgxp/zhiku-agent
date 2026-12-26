@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, List, Search, X } from "lucide-react";
+import { ChoiceMenu } from "../../components/ui/choice-menu";
 import { DocumentReader } from "../resources/document-reader";
 
 import { passageOffset, type Passage } from "./passage";
@@ -10,7 +11,13 @@ export function ReadingText({ text, match }: { text: string; match?: Passage }) 
   const [heading, setHeading] = useState<number>();
   const [source, setSource] = useState(!!match);
   const mark = useRef<HTMLElement>(null);
-  const headings = useMemo(() => Array.from(text.matchAll(/^#{1,6}\s+(.+)$/gm)), [text]);
+  const headings = useMemo(() => Array.from(text.matchAll(/^(#{1,6})[ \t]+(.+)$/gm), (hit, i) => ({
+    index: hit.index,
+    length: hit[0].length,
+    value: String(i),
+    label: hit[2],
+    content: <span style={{ paddingInlineStart: (hit[1].length - 1) * 12 }}>{hit[2]}</span>,
+  })), [text]);
   const range = useMemo(() => passageOffset(text, match), [match, text]);
   useLayoutEffect(() => {
     setQuery("");
@@ -30,7 +37,7 @@ export function ReadingText({ text, match }: { text: string; match?: Passage }) 
       : source
         ? range
         : undefined;
-  const length = query.length || (heading !== undefined ? headings[heading]?.[0].length : match?.text.length) || 0;
+  const length = query.length || (heading !== undefined ? headings[heading]?.length : match?.text.length) || 0;
   useLayoutEffect(() => {
     if (offset !== undefined) requestAnimationFrame(() => mark.current?.scrollIntoView({ block: "center" }));
   }, [offset, match]);
@@ -41,25 +48,20 @@ export function ReadingText({ text, match }: { text: string; match?: Passage }) 
     <>
       <div className="kb-find">
         {headings.length > 0 && (
-          <label>
-            <List size={15} />
-            <select
-              aria-label="章节目录"
-              value={heading ?? ""}
-              onChange={(e) => {
-                setHeading(e.target.value === "" ? undefined : Number(e.target.value));
-                setQuery("");
-                setSource(false);
-              }}
-            >
-              <option value="">目录</option>
-              {headings.map((h, i) => (
-                <option key={i} value={i}>
-                  {h[1]}
-                </option>
-              ))}
-            </select>
-          </label>
+          <ChoiceMenu
+            label="章节目录"
+            placeholder="目录"
+            icon={<List size={15} />}
+            triggerClass="kb-outline"
+            width={260}
+            value={heading?.toString() ?? ""}
+            options={headings}
+            onChange={(value) => {
+              setHeading(Number(value));
+              setQuery("");
+              setSource(false);
+            }}
+          />
         )}
         <Search size={14} />
         <input

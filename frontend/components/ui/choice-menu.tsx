@@ -5,18 +5,19 @@ import { Check, ChevronDown } from "lucide-react";
 import type { FilterMenuOption } from "./filter-menu";
 
 // 使用原生浮层，外部点击直接传递给下一个控件，不锁定工作台。
-export function ChoiceMenu({ label, value, options, onChange, icon, width = 172, actionId, disabled, triggerClass, iconOnly, returnFocus }: {
+export function ChoiceMenu({ label, value, options, onChange, icon, width = 172, actionId, disabled, triggerClass, iconOnly, returnFocus, placeholder }: {
   returnFocus?: (trigger: HTMLElement) => HTMLElement | null;
   triggerClass: string; iconOnly?: boolean;
-  label: string; value: string; options: FilterMenuOption[]; onChange: (value: string) => void;
+  label: string; value: string; options: (FilterMenuOption & { content?: ReactNode })[]; onChange: (value: string) => void;
+  placeholder?: string;
   icon?: ReactNode; width?: number; actionId?: string; disabled?: boolean;
 }) {
   const id = useId();
   const menu = useRef<HTMLDivElement>(null);
   const listeners = useRef<AbortController | null>(null);
   useEffect(() => () => listeners.current?.abort(), []);
-  const current = options.find(item => item.value === value) ?? options[0];
-  if (!current) return null;
+  if (!options.length) return null;
+  const current = options.find(item => item.value === value) ?? (placeholder ? { label: placeholder } : options[0]);
   return <>
     <button type="button" id={actionId} disabled={disabled} className={triggerClass} popoverTarget={id} aria-haspopup={actionId ? "menu" : "listbox"}
       aria-label={actionId ? label : `${label}：${current.label}`} title={iconOnly ? `${label}：${current.label}` : label}
@@ -69,7 +70,7 @@ export function ChoiceMenu({ label, value, options, onChange, icon, width = 172,
           menu.current?.hidePopover();
           onChange(item.value);
           if (!actionId) (returnFocus?.(trigger) ?? trigger).focus({preventScroll:true});
-        }}>{item.label}{value && value === item.value && <Check size={15}/>}</button>)}
+        }}>{item.content ?? item.label}{value && value === item.value && <Check size={15}/>}</button>)}
     </div>
   </>;
 }

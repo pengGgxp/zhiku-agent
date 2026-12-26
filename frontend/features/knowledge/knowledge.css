@@ -276,7 +276,7 @@
   margin-bottom: 18px;
 }
 .kb-results > form > label input,
-.kb-find :is(input, select) {
+.kb-find input {
   min-width: 0;
   flex: 1;
   background: none;
@@ -435,14 +435,19 @@
   margin-bottom: 16px;
   font-size: 13px;
 }
-.kb-find label {
-  display: flex;
-  align-items: center;
+.kb-find .kb-outline {
+  min-width: 0;
   max-width: 35%;
-  gap: 6px;
 }
-.kb-find select {
-  width: 100%;
+.kb-outline > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kb-find .choice-menu button[role] {
+  white-space: normal;
+}
+.kb-find svg {
+  flex: none;
 }
 .kb-page mark {
   background: color-mix(in srgb, #e9af31 32%, transparent);
