@@ -46,8 +46,10 @@ const REASON_CODES = [
 
 type Operation = "status" | "sessions" | "email" | null;
 
-export function AdminUserDetailContent() {
-  const { id } = useParams<{ id: string }>();
+export function AdminUserDetailContent({selectedId, refreshList}: {selectedId?: string; refreshList?: () => void} = {}) {
+  const params = useParams<{ id: string }>();
+  const id = selectedId ?? params.id;
+  const [pane, setPane] = useState("账号");
   const user = useAdminResource<AdminUser>(
     `/site/admin/users/${encodeURIComponent(id!)}`,
   );
@@ -121,6 +123,7 @@ export function AdminUserDetailContent() {
       }
       setOperation(null);
       await user.reload();
+      refreshList?.();
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "操作失败");
     } finally {
@@ -132,15 +135,20 @@ export function AdminUserDetailContent() {
   const savedPolicy = policy ?? userData?.model_policy;
   return (
     <>
-      <Link className="admin-back" href="/admin/users">
+      {!selectedId && <Link className="admin-back" href="/admin/users">
         <ArrowLeft size={15} />用户
-      </Link>
-      <AdminHeading title={userData?.name || "用户详情"} />
+      </Link>}
+      {selectedId ? <h2>{userData?.name || "用户详情"}</h2> : <AdminHeading title={userData?.name || "用户详情"} />}
+      <div className="desk-tabs" role="group" aria-label="用户详情">
+        {["账号","积分","模型与计费","存储"].map(item => <button type="button" key={item}
+          aria-pressed={pane === item} disabled={(dirty || storageBusy || busy || policyBusy) && pane !== item}
+          onClick={() => setPane(item)}>{item}</button>)}
+      </div>
       {notice && <p className="auth-success" role="status">{notice}</p>}
       <AdminLoad loading={user.loading} error={user.error} retry={user.reload}>
         {userData && (
           <>
-            <section className="admin-user-detail-section">
+            <section hidden={pane !== "账号"} className="admin-user-detail-section">
               <h2>账号</h2>
               <dl className="admin-details">
                 <div>
@@ -182,7 +190,7 @@ export function AdminUserDetailContent() {
               </dl>
             </section>
 
-            <section className="admin-user-detail-section">
+            <section hidden={pane !== "账号"} className="admin-user-detail-section">
               <h2>账号操作</h2>
               <div className="admin-actions admin-user-actions">
                 <button
@@ -222,13 +230,14 @@ export function AdminUserDetailContent() {
               </div>
             </section>
 
-            <section className="admin-user-detail-section">
+            {pane === "存储" && <section className="admin-user-detail-section">
               <h2>存储与下载</h2>
               <StoragePanel userId={userData.id} onBusyChange={setStorageBusy} />
-            </section>
+            </section>}
 
-            <section className="admin-user-detail-section">
+            {pane === "积分" && <section className="admin-user-detail-section">
               <h2>额度与倍率</h2>
+              <Link className="admin-back" href={`/admin/consumption?account_id=${userData.id}`}>查看消费记录</Link>
               <dl className="admin-details">
                 <div><dt>当前余额</dt><dd>{userData.credits.balance}</dd></div>
                 <div><dt>累计入账</dt><dd>{userData.credits.lifetime_granted}</dd></div>
@@ -256,15 +265,16 @@ export function AdminUserDetailContent() {
               </dl>
               <UserCredits
                 id={userData.id}
-                name={userData.name}
+                name={`${userData.name} · ${userData.email}`}
                 changed={(message) => {
                   setNotice(message);
                   void user.reload();
+                  refreshList?.();
                 }}
               />
-            </section>
+            </section>}
 
-            <section className="admin-user-detail-section">
+            <section hidden={pane !== "模型与计费"} className="admin-user-detail-section">
               <h2>模型与计费设置</h2>
                 {policy && (
                   <div className="admin-policy-editor">

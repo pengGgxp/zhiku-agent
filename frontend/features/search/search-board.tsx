@@ -12,6 +12,7 @@ import { Check, Globe, Loader2, Save } from "lucide-react";
 import { AdminHeading, AdminLoad, useAdminResource } from "../admin/admin-ui";
 import { useAdminChanges } from "../admin/admin-changes";
 import { PolicyTable } from "../billing/policy-table";
+import { RateTrial } from "../billing/rate-trial";
 import { Dialog } from "../../components/ui/dialog";
 import { formatCredits } from "../../lib/credit-format";
 import { testSearch, fetchSearchSettings, saveSearchSettings } from "../admin/resources/resources-api";
@@ -80,6 +81,7 @@ export function SearchBoard() {
           <button className="secondary" disabled={busy} onClick={() => { setFeedback(emptyFeedback()); void resource.reload(); }}>放弃修改并重新加载</button></p>}
         <form className="provider-form model-detail-form search-settings-form" onSubmit={event => { event.preventDefault(); void save(); }}>
           <fieldset className="provider-form-fields" disabled={busy}>
+            <div className="review-pair">
             <section className="model-form-section"><h2>服务配置</h2>
               <div className="provider-form-grid">
                 <label className="provider-enabled provider-form-wide"><input type="checkbox" checked={form.enabled} onChange={e => setForm({ ...form, enabled: e.target.checked })} />启用联网搜索</label>
@@ -91,10 +93,14 @@ export function SearchBoard() {
                   <label key={field}>{label}<input required type="number" min={min} max={max} step={1} value={form[field]} onChange={e => setForm({ ...form, [field]: Number(e.target.value) })} /></label>)}
               </div>
             </section>
+            <aside><h2>调用试算</h2>
+              <RateTrial rates={form.policies} />
+              <p className="site-setting-note">仅有效搜索和读取正文计费，按用户倍率计算。保存后的价格用于新请求。</p>
+            </aside>
+            </div>
             <section className="model-form-section"><h2>工具基准价</h2>
               <PolicyTable name="联网工具" policies={form.policies} busy={busy} requirePrices={form.enabled}
                 update={(policy, patch) => setForm({ ...form, policies: form.policies.map(item => item.capability === policy.capability ? { ...item, ...patch } : item) })} />
-              <p className="site-setting-note">仅有效搜索和读取正文计费，按用户倍率计算。保存后的价格用于新请求。</p>
             </section>
             <div className="pricing-footer"><span>{dirty ? "有未保存的修改" : ""}</span>
               <button type="button" className="secondary" disabled={busy || dirty || !form.enabled || conflict} onClick={() => setConfirmTest(true)}><Globe size={16} />测试搜索</button>

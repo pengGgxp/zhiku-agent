@@ -4,22 +4,15 @@
 
 /* ---------- 用户列表 ---------- */
 
-.admin-people-table {
-  min-width: 760px;
-}
-.admin-people-table td:first-child,
-.admin-people-table th:first-child {
-  min-width: 190px;
-}
-.admin-people-table .admin-user-primary {
+.people-index .admin-user-primary {
   display: grid;
   gap: 4px;
   min-width: 0;
 }
-.admin-people-table .admin-user-primary strong {
+.people-index .admin-user-primary a {
   overflow-wrap: anywhere;
 }
-.admin-people-table .admin-user-badges {
+.people-index .admin-user-badges {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
@@ -202,6 +195,26 @@
   display: grid;
   gap: 24px;
 }
+.announcement-board .announcement-field :is(input,textarea),
+.site-settings-form .site-settings-field :is(input,textarea),
+.people-inspector .admin-policy-editor select,
+.people-inspector .suggestion-form select {
+  width:100%; min-width:0; min-height:var(--form-control-height); padding:10px 12px;
+  background:var(--surface); color:var(--ink); border:1px solid var(--line); border-radius:6px;
+  font:inherit; line-height:1.6;
+}
+.announcement-board .announcement-field textarea { resize:vertical; }
+.announcement-board .announcement-preview-label { display:flex; align-items:center; gap:6px; }
+.site-settings-form .site-settings-field .policy-input { display:flex; align-items:center; gap:10px; }
+.site-settings-form .model-form-section h2 { display:flex; gap:8px; align-items:center; }
+.site-settings-form .model-form-section { padding-bottom:16px; }
+.people-roster .admin-people-field:first-child { flex:1 0 100%; }
+.people-roster .people-index small { font-size:12px; margin:0; }
+.people-roster .people-index :is(td,th):nth-child(2) { width:76px; }
+.people-roster .people-index :is(td,th):last-child { width:21%; }
+.people-roster .admin-user-badges:empty { display:none; }
+.people-inspector .admin-user-detail-section:first-of-type h2 { display:none; }
+.people-inspector .admin-user-detail-section:first-of-type { padding-top:0; }
 .announcement-status-row {
   display: flex;
   flex-wrap: wrap;

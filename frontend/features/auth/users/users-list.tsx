@@ -11,7 +11,10 @@
 // 以及 `components/ui/search-input` 的搜索控件（桌面 40px、窄屏 44px、清除回焦）。
 
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
+import { FilterMenu } from "../../../components/ui/filter-menu";
+import { useAdminNavigate } from "../../admin/admin-changes";
+import { AdminUserDetailContent } from "./user-detail";
 import { useCallback, useEffect, useState } from "react";
 import { AdminHeading, AdminLoad, Pagination, type Page, useAdminResource } from "../../admin/admin-ui";
 import { SearchInput } from "../../../components/ui/search-input";
@@ -20,7 +23,10 @@ import "./admin-people.css";
 
 export function AdminUsersListContent() {
   const params = useSearchParams();
-  const router = useRouter();
+  const navigate = useAdminNavigate();
+  const query = new URLSearchParams(params);
+  query.delete("user");
+  const listPath = `/admin/users?${query}`;
   const filter: AdminUserFilter = {
     q: params.get("q") || undefined,
     verified: (params.get("verified") as AdminUserFilter["verified"]) || "all",
@@ -28,25 +34,28 @@ export function AdminUsersListContent() {
     page: Number(params.get("page") || "1") || 1,
   };
   const resource = useAdminResource<Page<import("./api").AdminUser>>(
-    `/site/admin/users?${new URLSearchParams(params.toString())}`,
+    `/site/admin/users?${query}`,
   );
+  const selected = params.get("user");
+  const active = resource.data?.items.find(item => item.id === selected) ?? resource.data?.items[0];
   const applyFilter = useCallback(
     (next: AdminUserFilter) => {
       const query = new URLSearchParams();
       if (next.q) query.set("q", next.q);
       if (next.verified && next.verified !== "all") query.set("verified", next.verified);
       if (next.status && next.status !== "all") query.set("status", next.status);
-      router.push(`/admin/users?${query}`);
+      navigate(`/admin/users?${query}`);
     },
-    [router],
+    [navigate],
   );
   const changePage = useCallback(
     (page: number) => {
       const query = new URLSearchParams(params.toString());
       query.set("page", String(page));
-      router.push(`/admin/users?${query}`);
+      query.delete("user");
+      navigate(`/admin/users?${query}`);
     },
-    [params, router],
+    [params, navigate],
   );
   const [search, setSearch] = useState(filter.q || "");
   // URL 变化（后退、前进、深链）后同步搜索框内容。
@@ -54,22 +63,18 @@ export function AdminUsersListContent() {
 
   return (
     <>
-      <AdminHeading title="用户" />
+      <AdminHeading title="用户"><span>{resource.data && `${resource.data.total} 个账号`}</span></AdminHeading>
+      <div className="people-desk" data-open={!!selected && active?.id === selected}>
+      <div className="people-roster">
       <form
         key={params.toString()}
         className="admin-filters"
         onSubmit={(event) => {
           event.preventDefault();
-          const form = new FormData(event.currentTarget);
-          applyFilter({
-            q: String(form.get("q") || "").trim() || undefined,
-            verified: (String(form.get("verified") || "all") as AdminUserFilter["verified"]) || "all",
-            status: (String(form.get("status") || "all") as AdminUserFilter["status"]) || "all",
-          });
+          applyFilter({ ...filter, q: search.trim() });
         }}
       >
         <div className="admin-people-field" role="group" aria-label="搜索用户">
-          <span>搜索</span>
           <SearchInput
             label="搜索用户"
             name="q"
@@ -80,55 +85,37 @@ export function AdminUsersListContent() {
             onClear={() => { setSearch(""); applyFilter({ ...filter, q: undefined }); }}
           />
         </div>
-        <label>
-          邮箱验证
-          <select name="verified" defaultValue={filter.verified}>
-            <option value="all">全部</option>
-            <option value="yes">已验证</option>
-            <option value="no">未验证</option>
-          </select>
-        </label>
-        <label>
-          账号状态
-          <select name="status" defaultValue={filter.status}>
-            <option value="all">全部</option>
-            <option value="active">正常</option>
-            <option value="suspended">已停用</option>
-          </select>
-        </label>
+        <FilterMenu label="邮箱验证" value={filter.verified || "all"} options={[{value:"all",label:"全部邮箱"},{value:"yes",label:"已验证"},{value:"no",label:"未验证"}]}
+          onChange={verified => applyFilter({...filter, q:search.trim(), verified:verified as AdminUserFilter["verified"]})} />
+        <FilterMenu label="账号状态" value={filter.status || "all"} options={[{value:"all",label:"全部状态"},{value:"active",label:"正常"},{value:"suspended",label:"已停用"}]}
+          onChange={status => applyFilter({...filter, q:search.trim(), status:status as AdminUserFilter["status"]})} />
         <button className="secondary" type="submit">查询</button>
       </form>
       <AdminLoad loading={resource.loading} error={resource.error} retry={resource.reload}>
         {resource.data && (
           <>
             <div className="admin-table-wrap">
-              <table className="admin-table admin-people-table">
+              <table className="admin-table people-index">
                 <thead>
                   <tr>
                     <th>用户</th>
-                    <th>邮箱</th>
                     <th>账号状态</th>
                     <th>余额</th>
-                    <th>注册时间</th>
                   </tr>
                 </thead>
                 <tbody>
                   {resource.data.items.map((user) => (
-                    <tr key={user.id}>
+                    <tr key={user.id} data-current={user.id === active?.id}>
                       <td>
                         <div className="admin-user-primary">
-                          <Link href={`/admin/users/${user.id}`}>{user.name}</Link>
+                          <Link scroll={false} aria-current={user.id === active?.id || undefined} href={`${listPath}&user=${user.id}`}>{user.name || user.email}</Link>
+                          <small>{user.email}{!user.email_verified && " · 未验证"}</small>
                           <div className="admin-user-badges">
                             {user.is_site_admin && (
                               <span className="admin-user-badge admin-user-admin">站点管理员</span>
                             )}
-                            <span className="admin-user-badge">{user.id}</span>
                           </div>
                         </div>
-                      </td>
-                      <td>
-                        {user.email}
-                        <small>{user.email_verified ? "已验证" : "未验证"}</small>
                       </td>
                       <td>
                         <span
@@ -139,9 +126,6 @@ export function AdminUsersListContent() {
                         </span>
                       </td>
                       <td>{user.credits.balance}</td>
-                      <td>
-                        <time>{new Date(user.created_at).toLocaleString("zh-CN", { hour12: false })}</time>
-                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -159,6 +143,12 @@ export function AdminUsersListContent() {
           </>
         )}
       </AdminLoad>
+      </div>
+      {active && <article className="people-inspector">
+        <Link href={listPath} className="admin-back">返回名单</Link>
+        <AdminUserDetailContent key={`${params}:${active.id}`} selectedId={active.id} refreshList={resource.reload} />
+      </article>}
+      </div>
     </>
   );
 }

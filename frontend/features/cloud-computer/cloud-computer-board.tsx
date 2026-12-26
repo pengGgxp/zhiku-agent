@@ -6,6 +6,7 @@
  */
 
 "use client";
+import { RateTrial } from "../billing/rate-trial";
 
 import { useEffect, useState } from "react";
 import { Check, Loader2, Plug, Save } from "lucide-react";
@@ -67,6 +68,7 @@ export function CloudComputerBoard() {
           <button className="secondary" disabled={busy} onClick={() => { setFeedback(emptyFeedback()); void resource.reload(); }}>重新加载</button></div>}
         <form className="provider-form model-detail-form" onSubmit={event => { event.preventDefault(); void save(); }}>
           <fieldset className="provider-form-fields" disabled={busy}>
+            <div className="review-pair">
             <section className="model-form-section"><h2>阿里云 Agent Sandbox</h2>
               <a href="https://sandbox.console.aliyun.com/" target="_blank" rel="noopener noreferrer">前往阿里云控制台</a>
               <div className="provider-form-grid">
@@ -80,11 +82,14 @@ export function CloudComputerBoard() {
                 <label className="provider-form-wide">禁止访问的业务域名或 IP<textarea rows={3} value={form.blocked_hosts.join("\n")} onChange={event => setForm({ ...form, blocked_hosts: event.target.value.split("\n") })} /></label>
               </div>
             </section>
-            <section className="model-form-section"><h2>计费与运行</h2><div className="provider-form-grid">
+            <section className="model-form-section"><h2>计费与运行</h2>
+              <RateTrial rates={[{capability:"cloud_computer",unit:"minutes",unit_size:1,credits_per_unit:form.credits_per_minute,enabled:form.enabled}]} />
+              <div className="provider-form-grid">
               <label>每分钟积分<input type="number" min={0} max={2147483647} step="0.0001" required={form.enabled} value={form.credits_per_minute ?? ""} onChange={event => setForm({ ...form, credits_per_minute: event.target.value === "" ? null : Number(event.target.value) })} /></label>
               {([["idle_seconds", "闲置结束时间（秒）", 60, 1800], ["max_seconds", "最长运行时间（秒）", 300, 3600]] as const).map(([field, label, min, max]) =>
                 <label key={field}>{label}<input type="number" required min={min} max={max} step={1} value={form[field]} onChange={event => setForm({ ...form, [field]: Number(event.target.value) })} /></label>)}
             </div><p className="site-setting-note">按存续秒数计费，等待期间计费。新价格用于新启动的云电脑。</p></section>
+            </div>
             <div className="pricing-footer"><span>{dirty ? "有未保存的修改" : ""}</span>
               <button type="button" className="secondary" disabled={busy || dirty || !form.has_api_key} onClick={() => void check()}><Plug size={16} />检查连接</button>
               <button className="primary" disabled={busy || !dirty || conflict}>{busy ? <Loader2 className="spin" size={16} /> : <Save size={16} />}保存设置</button>

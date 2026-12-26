@@ -96,6 +96,7 @@ export function RechargeSettings({ onStateChange }: { onStateChange: (dirty: boo
                   <Plus size={16} />添加档位
                 </button>
               </div>
+              <div className="review-pair">
               <div className="payment-package-list">
                 {form.packages.map((p, i) => (
                   <div className="payment-package-row" key={i}>
@@ -126,6 +127,18 @@ export function RechargeSettings({ onStateChange }: { onStateChange: (dirty: boo
                     </button>
                   </div>
                 ))}
+              </div>
+              <aside>
+                <h2>到账预览</h2>
+                <div className="admin-table-wrap"><table className="admin-table">
+                  <thead><tr><th>档位</th><th>支付金额</th><th>到账积分</th></tr></thead>
+                  <tbody>{form.packages.map((p,index) => <tr key={index}>
+                    <td>{p.name || "新档位"}</td><td>{p.amount_fen > 0 ? `¥${(p.amount_fen/100).toFixed(2)}` : "待填写"}</td>
+                    <td>{p.credits > 0 ? p.credits.toLocaleString() : "待填写"}</td>
+                  </tr>)}</tbody>
+                </table></div>
+                {form.custom_recharge_enabled && <p>自定义充值 · 每元到账 {form.custom_credits_per_yuan} 积分</p>}
+              </aside>
               </div>
               <label className="provider-enabled payment-custom-recharge-toggle">
                 <input type="checkbox" checked={form.custom_recharge_enabled} onChange={(e) => setForm({ ...form, custom_recharge_enabled: e.target.checked })} />

@@ -7,6 +7,9 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { FilterMenu } from "../../../components/ui/filter-menu";
+import type { ModelMapping } from "../../../lib/unified-models";
+import { mappingAvailabilityLabel } from "./supplier-types";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight, Plus, Search } from "lucide-react";
 import { AdminHeading, AdminLoad, useAdminResource } from "../../admin/admin-ui";
@@ -54,23 +57,14 @@ export function SupplierCatalog() {
     <AdminHeading title="供应商">
       <Link className="primary" href="/admin/model-connections/new"><Plus size={16} />添加供应商</Link>
     </AdminHeading>
-    <p className="supplier-description">
-      供应商是上游模型的实际接入来源。这里维护连接、密钥、成本倍率与上游模型映射；
-      用户看到的模型名称和售价在「标准模型」与「模型定价」中统一维护。
-    </p>
 
     <form className="admin-filters" onSubmit={(event) => { event.preventDefault(); filter(query.trim(), status); }}>
       <label>搜索供应商
         <input placeholder="名称、平台或调用类型" value={query}
           onChange={(event) => setQuery(event.target.value)} />
       </label>
-      <label>状态
-        <select value={status} onChange={(event) => filter(query.trim(), event.target.value as Status)}>
-          <option value="all">全部</option>
-          <option value="enabled">已启用</option>
-          <option value="disabled">已停用</option>
-        </select>
-      </label>
+      <FilterMenu label="供应商状态" value={status} options={[{value:"all",label:"全部状态"},{value:"enabled",label:"已启用"},{value:"disabled",label:"已停用"}]}
+        onChange={value => filter(query.trim(),value as Status)} />
       <button className="secondary"><Search size={16} />查询</button>
     </form>
 
@@ -79,32 +73,45 @@ export function SupplierCatalog() {
         ? <p className="admin-empty">
             {resource.data?.length ? "没有符合条件的供应商" : "尚未添加供应商。添加后即可发现上游模型并绑定到标准模型。"}
           </p>
-        : <div className="supplier-catalog" role="table" aria-label="供应商列表">
+        : <div className="people-desk supplier-desk" data-open={items.some(item => item.id === params.get("connection"))}>
+          <div className="people-roster">
+          <div className="supplier-catalog" role="table" aria-label="供应商列表">
             <div className="supplier-catalog-head" role="row">
               <span role="columnheader">供应商 / 接入方式</span>
               <span role="columnheader">上游模型</span>
-              <span role="columnheader">成本倍率</span>
-              <span role="columnheader">状态</span>
-              <span role="columnheader" className="sr-only">操作</span>
             </div>
-            {items.map((connection) => <Row key={connection.id} connection={connection} />)}
-          </div>}
+            {items.map(connection => <Link key={connection.id} className="supplier-pick" role="row"
+              aria-current={connection.id === (params.get("connection") || items[0].id)}
+              href={`?${new URLSearchParams({...Object.fromEntries(params), connection:connection.id})}`} scroll={false}>
+              <span role="cell"><strong>{connection.name}</strong><small>{platformLabel(connection.platform)} · {connection.enabled ? "已启用" : "已停用"}</small></span>
+              <span role="cell">{connection.available_model_count ?? 0} / {connection.model_count ?? 0} 可用</span>
+            </Link>)}
+          </div></div>
+          <ConnectionInspector connection={items.find(item => item.id === params.get("connection")) ?? items[0]} />
+        </div>}
     </AdminLoad>
 
-    <section className="supplier-section" style={{ marginTop: "var(--form-section-gap)" }}>
-      <div className="supplier-section-heading">
-        <h2>站点默认图片模型</h2>
-        <p>
-          为全站的图片生成与编辑指定默认标准模型，依赖已启用的供应商与图片能力配置；
-          图片价格在「标准模型定价」维护。
-        </p>
-      </div>
-      <p className="supplier-description">
-        图片默认模型、图片付费测试与待核对图片任务的人工核对，统一在
-        <Link href="/admin/default-models">默认模型</Link>页维护。
-      </p>
-    </section>
   </>;
+}
+
+function ConnectionInspector({connection}: {connection:SupplierConnection}) {
+  const params = new URLSearchParams(useSearchParams());
+  params.delete("connection");
+  const mappings = useAdminResource<ModelMapping[]>("/site/admin/model-mappings");
+  const lines = mappings.data?.filter(line => line.connection_id === connection.id);
+  return <article className="people-inspector">
+    <Link className="admin-back" href={`/admin/model-connections?${params}`}>返回供应商</Link>
+    <Row connection={connection} />
+    <h2>关联线路</h2>
+    <AdminLoad loading={mappings.loading} error={mappings.error} retry={mappings.reload}>
+      {lines?.length ? <div className="admin-table-wrap"><table className="admin-table">
+        <thead><tr><th>上游模型</th><th>标准模型</th><th>状态</th></tr></thead>
+        <tbody>{lines.map(line => <tr key={line.id}><td>{line.name}<small>{line.model}</small></td>
+          <td>{line.model_name}</td><td>{mappingAvailabilityLabel(line.unavailable_reason)}</td></tr>)}</tbody>
+      </table></div> : <p className="admin-empty">暂无关联线路</p>}
+    </AdminLoad>
+    <p><Link className="admin-back" href="/admin/default-models?section=image">图片默认模型与付费测试</Link></p>
+  </article>;
 }
 
 /** 单个供应商行。 */

@@ -9,6 +9,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { FilterMenu } from "../../../components/ui/filter-menu";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Plus, Search } from "lucide-react";
 import { AdminHeading, AdminLoad, date, Pagination } from "../../admin/admin-ui";
@@ -65,9 +66,14 @@ export function SkillsBoard() {
       applyFilters(next);
     }}>
       <label>搜索<input name="q" aria-label="搜索 Skill" placeholder="名称" maxLength={200} defaultValue={params.get("q") ?? ""} /></label>
-      <label>市场状态<select name="published" defaultValue={params.get("published") ?? "all"}>
-        <option value="all">全部状态</option><option value="true">已上架</option><option value="false">未上架</option>
-      </select></label>
+      <input type="hidden" name="published" value={params.get("published") ?? "all"} />
+      <FilterMenu label="市场状态" value={params.get("published") ?? "all"} options={[{value:"all",label:"全部状态"},{value:"true",label:"已上架"},{value:"false",label:"未上架"}]}
+        onChange={value => {
+          const next = new URLSearchParams(params);
+          next.delete("page");
+          if (value === "all") next.delete("published"); else next.set("published",value);
+          applyFilters(next);
+        }} />
       <button className="secondary" type="submit"><Search size={16} />查询</button>
     </form>
     <AdminLoad loading={resource.loading} error={resource.error} retry={resource.reload}>

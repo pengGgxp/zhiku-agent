@@ -364,6 +364,12 @@
 
 .supplier-default-lines .supplier-mapping-actions .secondary {
   white-space: nowrap;
+  width:auto;
+  min-width:108px;
+  display:inline-flex;
+  justify-content:center;
+  align-items:center;
+  gap:6px;
 }
 
 .supplier-mapping-head {
@@ -939,4 +945,25 @@
   .supplier-image-spec-row .icon-button {
     justify-self: end;
   }
+}
+.supplier-desk .supplier-catalog-head,.supplier-desk .supplier-pick { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; align-items:center; padding:14px; color:var(--ink); }
+.supplier-desk .supplier-pick { border-top:1px solid var(--line); font-size:14px; }
+.supplier-desk .supplier-pick small { display:block; margin-top:4px; color:var(--muted); }
+.supplier-desk .supplier-pick:is(:hover,[aria-current=true]) { background:var(--hover); }
+.supplier-desk .people-inspector .supplier-catalog-row { display:flex; flex-wrap:wrap; gap:16px; padding:0 0 20px; margin-bottom:24px; }
+.supplier-desk .supplier-identity { flex:1 1 100%; font-size:18px; }
+.supplier-desk .supplier-catalog,.supplier-default-lines { border:1px solid var(--line); border-radius:8px; overflow:clip; }
+.supplier-desk .supplier-catalog-head,.supplier-default-lines .supplier-mapping-head { background:var(--hover); color:var(--muted); }
+.supplier-desk .supplier-catalog-head { border-bottom:0; }
+.supplier-default-lines :is(.supplier-mapping-row,.supplier-mapping-head) { padding-inline:14px; align-items:center; }
+.supplier-default-lines .supplier-mapping-row:last-child { border-bottom:0; }
+.supplier-default-lines .supplier-mapping-head > span:last-child { text-align:right; padding-right:36px; }
+.supplier-desk .people-inspector table { min-width:0; table-layout:fixed; }
+.supplier-desk .people-inspector table :is(td,th) { min-width:0; }
+.supplier-desk .people-inspector .supplier-catalog-row > .supplier-cell { display:grid; }
+@media(max-width:860px) {
+  .supplier-default-lines .supplier-mapping-row { grid-template-columns:minmax(0,1fr) auto; gap:10px; }
+  .supplier-default-lines .supplier-mapping-name { grid-column:1/-1; }
+  .supplier-default-lines .supplier-cell { display:flex; flex-wrap:wrap; gap:6px; }
+  .supplier-default-lines .supplier-mapping-actions { grid-column:2; }
 }

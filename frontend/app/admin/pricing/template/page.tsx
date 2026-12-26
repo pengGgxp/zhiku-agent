@@ -5,6 +5,7 @@ import { CheckCircle2, CircleAlert, Loader2, Save } from "lucide-react";
 import { request } from "../../../../lib/http/api";
 import { policyPayload, type Policy } from "../../../../features/models/model-types";
 import { PolicyTable } from "../../../../features/billing/policy-table";
+import { RateTrial } from "../../../../features/billing/rate-trial";
 import { AdminHeading, AdminLoad, json, useAdminResource } from "../../../../features/admin/admin-ui";
 import { useAdminChanges } from "../../../../features/admin/admin-changes";
 import { validCredits } from "../../../../lib/credit-format";
@@ -34,7 +35,7 @@ export default function PricingTemplatePage() {
     } catch (e) { setSaveError(e instanceof Error ? e.message : "保存失败，请重试"); }
     finally { setBusy(false); }
   }
-  return <><AdminHeading title="平台价格" />
+  return <><AdminHeading title="平台计费" />
     <section className="pricing-editor" aria-label="平台基准价与模型初始价">
     <p className="pricing-description">OCR 与 Embedding 基准价作用于后续文档处理；模型初始价仅初始化新模型配置，不覆盖已有模型。免费请明确填写 0。</p>
     {notice && <p className="billing-notice" role="status">{notice}</p>}
@@ -47,6 +48,7 @@ export default function PricingTemplatePage() {
         </div>
         {[{ name: "平台文档基准价", model: false }, { name: "新模型初始价", model: true }].map(group => <section className="pricing-group" key={group.name}>
           <div className="pricing-group-heading"><h2>{group.name}</h2></div>
+          <RateTrial rates={form.policies.filter(p => p.capability.startsWith("llm_") === group.model)} />
           <PolicyTable name={group.name} requirePrices={false} policies={form.policies.filter(p => p.capability.startsWith("llm_") === group.model)} busy={busy} update={(policy, patch) => setForm(value => value && ({ ...value,
             policies: value.policies.map(item => item.capability === policy.capability ? { ...item, ...patch } : item) }))} />
         </section>)}
