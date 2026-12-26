@@ -35,6 +35,10 @@ const MarkdownBody = memo(function MarkdownBody({ text }: { text: string }) {
   </article>;
 });
 
+export function MarkdownExcerpt({ text }: { text: string }) {
+  return <ReadingBoundary text={text}><MarkdownBody text={text} /></ReadingBoundary>;
+}
+
 export function DocumentReader({ text, filename }: { text: string; filename?: string }) {
   const [preview, setPreview] = useState(filename === undefined || /\.(md|markdown)$/i.test(filename));
   const [limit, setLimit] = useState(32000);

@@ -63,7 +63,7 @@ export function WorkspaceShell({
   const [inspectorTarget, setInspectorTarget] = useState<HTMLDivElement | null>(null);
   const [compactInspector, setCompactInspector] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
-  const [inspectorWidth, setInspectorWidth] = useState(336);
+  const [inspectorWidth, setInspectorWidth] = useState(420);
   const [inspectorMode, setInspectorMode] = useState<InspectorMode>("text");
   const resizeStart = useRef<{ pointerId: number; x: number; width: number } | null>(null);
   const pathname = usePathname();
@@ -112,7 +112,7 @@ export function WorkspaceShell({
   useEffect(() => {
     const key = "zhiku-chat-inspector-width-text";
     const saved = Number(window.localStorage.getItem(key));
-    setInspectorWidth(Number.isFinite(saved) && saved >= 320 ? saved : 336);
+    setInspectorWidth(Number.isFinite(saved) && saved >= 320 ? saved : 420);
   }, []);
   function inspectorWidthMaximum() {
     if (typeof window === "undefined") return 900;
@@ -129,7 +129,7 @@ export function WorkspaceShell({
   }
   function changeInspectorMode(mode: InspectorMode) {
     setInspectorMode(mode);
-    const fallback = mode === "preview" ? 560 : 336;
+    const fallback = mode === "preview" ? 560 : 420;
     const saved = Number(window.localStorage.getItem(`zhiku-chat-inspector-width-${mode}`));
     setInspectorWidth(clampInspectorWidth(Number.isFinite(saved) && saved >= 320 ? saved : fallback));
   }
@@ -154,7 +154,7 @@ export function WorkspaceShell({
     event.currentTarget.setPointerCapture(event.pointerId);
   }
   function resetInspectorWidth() {
-    const fallback = inspectorMode === "preview" ? 560 : 336;
+    const fallback = inspectorMode === "preview" ? 560 : 420;
     window.localStorage.removeItem(`zhiku-chat-inspector-width-${inspectorMode}`);
     setInspectorWidth(clampInspectorWidth(fallback));
   }
@@ -194,8 +194,7 @@ export function WorkspaceShell({
           )}
         </div>
         {screen === "chat" && compactInspector && inspectorOpen && (
-          <Dialog title="对话详情" fullScreen onClose={() => setInspectorOpen(false)}
-            restoreFocusSelector="[data-chat-inspector-trigger]">
+          <Dialog title="对话详情" fullScreen onClose={() => setInspectorOpen(false)}>
             <div className="workspace-inspector-mobile-target" ref={setInspectorTarget} />
           </Dialog>
         )}

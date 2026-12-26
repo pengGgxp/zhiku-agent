@@ -1,18 +1,20 @@
 "use client";
 
 import { createContext, useCallback, useContext, useId, useState, type ReactNode } from "react";
-import { Download, FileText, Loader2 } from "lucide-react";
+import { Download, FileText } from "lucide-react";
 import { downloadFile } from "../../lib/http/api";
 import { MessageGallery } from "./message-gallery";
 import { Tooltip } from "../../components/ui/tooltip";
 import { activityFiles, activityItem, type ToolEvent } from "./conversation-display";
 import { latestImageTask } from "../images/image-task-state";
 import type { ImageTaskResult } from "../images/image-task-result";
-import { plainLinkClick, useResourceFilePreview } from "../resources/resource-file-link";
+import { plainLinkClick } from "../resources/resource-file-link";
 import type { WorkspaceFileReference } from "../resources/workspace-file-link";
 import "./conversation-files.css";
 
-type FileContextValue = ReturnType<typeof useResourceFilePreview> & {
+type FileContextValue = {
+  open: (id: string, trigger: HTMLElement) => void;
+  activeChunk?: string;
   updateImage: (value: ImageTaskResult) => void;
   available: WorkspaceFileReference[];
   inline: Record<string, string>;
@@ -24,8 +26,7 @@ export const useMessageFiles = () => useContext(FileContext);
 const imagePattern = /\.(png|jpe?g|webp|gif|avif|bmp)$/i;
 const fileName = (path: string) => path.split("/").at(-1) || path;
 
-export function MessageFileProvider({ scope, events = [], children }: { scope: string; events?: ToolEvent[]; children: ReactNode }) {
-  const preview = useResourceFilePreview(scope);
+export function MessageFileProvider({ open, activeChunk, events = [], children }: Pick<FileContextValue, "open" | "activeChunk"> & { events?: ToolEvent[]; children: ReactNode }) {
   const [images, setImages] = useState<Record<string, ImageTaskResult>>({});
   const updateImage = useCallback((value: ImageTaskResult) => setImages(old => ({
     ...old, [value.task_id]: old[value.task_id] ? latestImageTask(old[value.task_id], value) : value,
@@ -41,8 +42,8 @@ export function MessageFileProvider({ scope, events = [], children }: { scope: s
     ...event, image_task: event.image_task
       ? latestImageTask(event.image_task, images[event.image_task.task_id]) : undefined,
   }))).filter(file => file.availability !== "missing");
-  return <FileContext.Provider value={{ ...preview, available, inline, markInline, updateImage }}>
-    {children}{preview.preview}
+  return <FileContext.Provider value={{ open, activeChunk, available, inline, markInline, updateImage }}>
+    {children}
   </FileContext.Provider>;
 }
 
@@ -62,14 +63,13 @@ export function MessageFiles() {
         return <div key={file.id} className="message-file-item">
           <div className="message-file-actions"><a className="message-file" href={file.url || `/resources?file=${encodeURIComponent(file.id)}`}
             data-file-preview-trigger={`${listId}-${file.id}`}
-            title={file.path} aria-label={`查看文件：${file.path}`} aria-busy={context.busyId === file.id}
+            title={file.path} aria-label={`查看文件：${file.path}`}
             onClick={event => { if (plainLinkClick(event)) { event.preventDefault(); void context.open(file.id, event.currentTarget); } }}>
-            {context.busyId === file.id ? <Loader2 size={17} className="spin" aria-hidden="true" /> : <FileText size={17} aria-hidden="true" />}
+            <FileText size={17} aria-hidden="true" />
             <span className="message-file-name">{name}</span>
           </a><Tooltip content={`下载 ${name}`}><button type="button" className="icon-button" aria-label={`下载 ${name}`} onClick={() => void downloadFile(`/resources/${file.id}/download`, name).catch(() => setDownloadError("下载失败，请重试"))}><Download size={17} aria-hidden="true" /></button></Tooltip></div></div>;
       })}
     </div>}
-    {context.error && <p className="message-file-error" role="alert">{context.error}</p>}
     {downloadError && <p className="message-file-error" role="alert">{downloadError}</p>}
   </>;
 }

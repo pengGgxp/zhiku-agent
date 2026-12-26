@@ -1,24 +1,25 @@
-import { Check, ChevronRight, CircleAlert, Copy, FileText, Puzzle, Search } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, Copy, Puzzle, Search } from "lucide-react";
 import { CopyButton, CopyButtonIcon } from "@animate-ui/react/primitives/buttons/copy";
 import { Motion } from "../../components/ui/motion";
 import { Tooltip } from "../../components/ui/tooltip";
 import { AnswerFeedback, type Feedback } from "./answer-feedback";
 import { MessageFileProvider, MessageFiles } from "./conversation-files";
 import { QuestionContent, AnswerContent } from "./message-content";
-import type { Message, Citation, Trace } from "./message-types";
+import type { Message } from "./message-types";
+import type { useConversationInspector } from "./conversation-inspector";
 
 type Props = {
   message: Message;
   conversationId: string;
-  scope: string;
+  actions: ReturnType<typeof useConversationInspector>["actions"];
   highlighted: boolean;
-  openCitation: (citation: Citation, messageId: string) => void;
-  openTrace: (trace: Trace) => void;
   onFeedback: (value: Feedback | null) => void;
   onCopied: () => void;
 };
 
-export function ChatMessage({ message, conversationId, scope, highlighted, openCitation, openTrace, onFeedback, onCopied }: Props) {
+export function ChatMessage({ message, conversationId, highlighted, actions, onFeedback, onCopied }: Props) {
+  const count = message.citations.length + (message.web_sources?.length ?? 0);
+  const activeChunk = actions.activeCitation?.messageId === message.id ? actions.activeCitation.chunk : undefined;
   return (
     <Motion.article
       id={`chat-message-${message.id}`}
@@ -32,8 +33,8 @@ export function ChatMessage({ message, conversationId, scope, highlighted, openC
       {message.role === "user" ? (
         <QuestionContent message={message} />
       ) : (
-        <MessageFileProvider key={message.id} scope={scope} events={message.tool_events}>
-          <AnswerContent message={message} conversationId={conversationId} openCitation={openCitation} />
+        <MessageFileProvider key={message.id} open={actions.openFile} activeChunk={activeChunk} events={message.tool_events}>
+          <AnswerContent message={message} conversationId={conversationId} openCitation={actions.openCitation} />
           {["failed", "cancelled", "interrupted"].includes(
             message.status,
           ) && (
@@ -42,32 +43,9 @@ export function ChatMessage({ message, conversationId, scope, highlighted, openC
               <span>{message.error_detail || "已停止生成"}</span>
             </div>
           )}
-          {!!message.citations.length && (
-            <details className="sources source-disclosure">
-              <summary className="activity-toggle">
-                <ChevronRight size={14} className="activity-chevron" aria-hidden="true" />
-                参考来源<span>{message.citations.length}</span>
-              </summary>
-              <div className="source-list">
-                {message.citations.map((citation, number) => (
-                  <Motion.button
-                    className="source-chip"
-                    key={citation.chunk_id}
-                    title={`${citation.knowledge_base_name} · ${citation.filename}`}
-                    onClick={() => openCitation(citation, message.id)}
-                  >
-                    <span>{number + 1}</span>
-                    <FileText size={14} />
-                    <strong>
-                      {citation.knowledge_base_name} · {citation.filename}{citation.content_origin === "ai_assisted" ? " · AI 辅助生成" : ""}
-                      {citation.page_number ? ` · 第 ${citation.page_number} 页` : ""}
-                    </strong>
-                    <ChevronRight size={14} />
-                  </Motion.button>
-                ))}
-              </div>
-            </details>
-          )}
+          {count > 0 && <button type="button" className="activity-toggle sources" onClick={() => actions.openSources(message.id)}>
+            {count} 个来源<ChevronRight size={14} aria-hidden="true" />
+          </button>}
           {message.status !== "streaming" && <MessageFiles />}
           {message.status !== "streaming" && (
             <div className="answer-actions">
@@ -118,7 +96,7 @@ export function ChatMessage({ message, conversationId, scope, highlighted, openC
                     <button
                       key={item.id}
                       className="text-button"
-                      onClick={() => openTrace(item)}
+                      onClick={() => actions.openTrace(item, message.id)}
                     >
                       <Search size={13} />
                       {item.knowledge_base_name} · 检索记录
