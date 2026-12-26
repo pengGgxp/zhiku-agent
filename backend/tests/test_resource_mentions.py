@@ -204,14 +204,34 @@ def test_retry_keeps_historical_reference_but_skips_missing_file(client, resourc
     assert messages[2]["resource_mentions"] == messages[0]["resource_mentions"]
 
 
-def test_combined_mention_limit(client, resource_store):
+def test_resource_selection_is_independent_of_knowledge_limit(client, resource_store, monkeypatch):
+    http, db, _ = client
+    identifiers = [upload(http, f"file-{i}.txt", b"PRIVATE BODY")["id"] for i in range(12)]
+    library = add_library(db)
+    documents = [add_document(db, library, "needle") for _ in range(8)]
+    calls = []
+    provider(monkeypatch, calls)
+    conversation = create(http)
+    events, _ = turn(http, conversation["id"], "处理所选文件",
+        document_ids=[str(row.id) for row in documents], resource_ids=[*identifiers, identifiers[0]])
+    assert events[-1][1]["status"] == "completed"
+    messages = http.get(f"/conversations/{conversation['id']}").json()["messages"]
+    assert [item["id"] for item in messages[0]["resource_mentions"]] == identifiers
+    assert len(messages[0]["document_mentions"]) == 8
+    assert all(identifier in calls[0][0]["content"] for identifier in identifiers)
+    assert "PRIVATE BODY" not in json.dumps(calls)
+    assert resource_store[1] == []
+
+
+def test_combined_knowledge_mention_limit(client, resource_store):
     http, db, _ = client
     item = upload(http)
     library = add_library(db)
     documents = [add_document(db, library, "needle") for _ in range(8)]
     response = http.post(f"/conversations/{create(http)['id']}/messages", json={
         "model_id": model_id(http), "request_id": str(uuid4()), "query": "总结",
-        "document_ids": [str(row.id) for row in documents], "resource_ids": [item["id"]]})
+        "document_ids": [str(row.id) for row in documents], "knowledge_base_ids": [str(library.id)],
+        "resource_ids": [item["id"]]})
     assert response.status_code == 422
     assert not db.scalars(select(ChatMessage)).all()
 

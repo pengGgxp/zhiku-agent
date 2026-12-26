@@ -17,6 +17,10 @@ export type MentionReference =
   | (MentionDocument & { kind: "document"; knowledge_base_name?: string })
   | (MentionKnowledgeBase & { kind: "knowledge_base" })
   | (MentionResource & { kind: "resource" });
+export function knowledgeMentionCount(items: MentionReference[]) {
+  return new Set(items.filter(item => item.kind !== "resource").map(item => `${item.kind}:${item.id}`)).size;
+}
+
 export type MentionMenuHandle = { keyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean };
 type Catalog = {
   knowledge_bases: MentionKnowledgeBase[];
@@ -98,7 +102,8 @@ export const DocumentMentionMenu = forwardRef<MentionMenuHandle, {
     .filter(item => item.path.toLocaleLowerCase().includes(normalizedQuery)
       && !selectedIds.has(`resource:${item.id}`))
     .map(item => ({ ...item, kind: "resource" as const }));
-  const options = [...knowledgeBases, ...documents, ...resources];
+  const knowledgeFull = knowledgeMentionCount(selected) >= 8;
+  const options = knowledgeFull ? resources : [...knowledgeBases, ...documents, ...resources];
   const activeIndex = Math.min(index, Math.max(0, options.length - 1));
   const ready = open && !loading && !error && supportsTools;
 
@@ -130,7 +135,7 @@ export const DocumentMentionMenu = forwardRef<MentionMenuHandle, {
       if (event.key === "Tab" && (!ready || !options.length)) return false;
       event.preventDefault();
       const item = options[activeIndex];
-      if (item && ready && selected.length < 8) onChoose(item, start, caret);
+      if (item && ready) onChoose(item, start, caret);
       return true;
     }
     return false;
@@ -157,17 +162,17 @@ export const DocumentMentionMenu = forwardRef<MentionMenuHandle, {
   };
   return <SelectionMenuMotion className="extension-slash-menu document-mention-menu" origin="bottom left" menuRef={menu}>
     <div className="extension-slash-heading"><span>提及资料</span><kbd>@</kbd></div>
-    {selected.length >= 8 ? <p role="status">每条消息最多提及 8 项资料</p>
-      : !supportsTools ? <p role="status">当前模型无法使用资料引用，请先更换模型。</p>
+    {!supportsTools ? <p role="status">当前模型无法使用资料引用，请先更换模型。</p>
       : loading ? <p role="status"><Loader2 size={14} className="spin" />正在查找资料…</p>
       : error ? <div role="alert"><p>{error}</p><button type="button" className="text-button" onClick={() => setAttempt(value => value + 1)}><RefreshCw size={14} />重试</button></div>
       : <SelectionHighlight hover={false} value={options.length ? `document-mention-${activeIndex}` : null}>
         <div id="composer-document-options" role="listbox" aria-label="提及知识库、文档或资源文件" className="extension-slash-options">
-          {!!knowledgeBases.length && <>
+          {knowledgeFull && <p role="status">知识库和文档已达 8 项，仍可选择资源文件</p>}
+          {!knowledgeFull && !!knowledgeBases.length && <>
             <div className="document-mention-group">知识库</div>
             {knowledgeBases.map(item => renderOption(item, options.indexOf(item)))}
           </>}
-          {!!documents.length && <>
+          {!knowledgeFull && !!documents.length && <>
             <div className="document-mention-group">文档</div>
             {documents.map(item => renderOption(item, options.indexOf(item)))}
           </>}

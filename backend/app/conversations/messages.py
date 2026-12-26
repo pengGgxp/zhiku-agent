@@ -16,8 +16,8 @@ from .feedback import feedback_read
 def resolve_input_mentions(db, access, document_ids, knowledge_base_ids, resource_ids, *, skip_unavailable=False):
     documents, libraries, resources = map(lambda ids: list(dict.fromkeys(ids)),
         (document_ids, knowledge_base_ids, resource_ids))
-    if len(documents) + len(libraries) + len(resources) > 8:
-        raise HTTPException(422, "每条消息最多可以提及 8 项资料")
+    if len(documents) + len(libraries) > 8:
+        raise HTTPException(422, "每条消息最多提及 8 项知识库和文档")
 
     def ready_library(identifier):
         library = access.library(db, identifier)

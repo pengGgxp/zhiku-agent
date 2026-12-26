@@ -35,7 +35,8 @@ class InputReferences(BaseModel):
     attachment_modes: dict[UUID, Literal["native_pdf", "parsed_text"]] = Field(default_factory=dict, max_length=6)
     document_ids: list[UUID] = Field(default_factory=list, max_length=8)
     knowledge_base_ids: list[UUID] = Field(default_factory=list, max_length=8)
-    resource_ids: list[UUID] = Field(default_factory=list, max_length=8)
+    # 文件引用与资源库批量操作使用相同的请求规模上限，不占用知识库提及额度。
+    resource_ids: list[UUID] = Field(default_factory=list, max_length=10000)
 
     @model_validator(mode="after")
     def validate_attachment_modes(self):

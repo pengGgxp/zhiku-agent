@@ -453,10 +453,6 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
   const picked = items.filter((item): item is FileItem => item.kind === "file" && selected.has(item.path));
   async function ask() {
     setMenu(null);
-    if (picked.length > 8) {
-      setNotice({ text: "一次最多引用 8 个文件，请减少选择后再提问。" });
-      return;
-    }
     setBusy(true); setError(""); setNotice(null);
     const linked: ResourceFile[] = [];
     try {
