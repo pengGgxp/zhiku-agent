@@ -2,10 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowUpRight, ChevronLeft, ChevronRight, CreditCard, Info, Loader2, RefreshCw } from "lucide-react";
+import { ArrowUpRight, ChevronLeft, ChevronRight, CreditCard, Info, Loader2, Plus, RefreshCw } from "lucide-react";
+import { Dialog } from "../../components/ui/dialog";
+import { BillingHistory } from "./billing-history";
 import { request } from "../../lib/http/api";
 import { formatCredits } from "../../lib/credit-format";
-import { CloudComputerUsage } from "../cloud-computer/cloud-computer-usage";
 import "./billing.css";
 
 export type CreditUsage = {
@@ -15,7 +16,7 @@ export type CreditUsage = {
   lifetime_spent: number;
   usage?: {
     events: number;
-    units: Record<string, { units: number; credits: number }>;
+    units: Record<string, { units: number; credits: number; events: number }>;
   };
   entries: {
     id: string;
@@ -69,6 +70,12 @@ export function creditKind(kind: string) {
   } as Record<string, string>)[kind] ?? "积分变动";
 }
 const usageLabel: Record<string, string> = {
+  image_generation: "图片生成",
+  image_edit: "图片编辑",
+  model_tokens: "模型用量结算",
+  chat: "对话",
+  embedding: "知识库向量处理",
+  rerank: "检索重排",
   web_search: "联网搜索次数",
   web_fetch: "网页读取次数",
   llm_input_tokens: "模型输入量",
@@ -91,6 +98,9 @@ export function BillingPanel({ onBusyChange }: {
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [orders, setOrders] = useState<OrderPage | null>(null);
   const [page, setPage] = useState(1);
+  const [day, setDay] = useState("");
+  const [loadedDay, setLoadedDay] = useState("");
+  const [recharge, setRecharge] = useState(searchParams.has("package"));
   const [selected, setSelected] = useState(searchParams.get("package") ?? "");
   const [customAmount, setCustomAmount] = useState(searchParams.get("amount") ?? "");
   const [loading, setLoading] = useState(true);
@@ -106,9 +116,9 @@ export function BillingPanel({ onBusyChange }: {
     try {
       const [options, history] = await Promise.all([
         request<Catalog>("/payments/catalog"),
-        request<OrderPage>(`/payments/orders?page=${page}&page_size=10`),
+        request<OrderPage>(`/payments/orders?page=${page}&page_size=10${day ? `&day=${day}` : ""}`),
       ]);
-      const balance = await request<CreditUsage>("/usage");
+      const balance = await request<CreditUsage>(day ? `/usage?day=${day}` : "/usage");
       if (current !== generation.current) return;
       const newlyPaid = history.items.some((order) =>
         order.status === "paid" && previousStates.current.has(order.id)
@@ -116,6 +126,7 @@ export function BillingPanel({ onBusyChange }: {
       );
       history.items.forEach((order) => previousStates.current.set(order.id, order.status));
       setUsage(balance);
+      setLoadedDay(day);
       setCatalog(options);
       setOrders(history);
       setSelected((value) => options.custom?.id === value || options.packages.some((pkg) => pkg.id === value)
@@ -127,7 +138,7 @@ export function BillingPanel({ onBusyChange }: {
     } finally {
       if (current === generation.current) setLoading(false);
     }
-  }, [page]);
+  }, [page, day]);
 
   useEffect(() => {
     void load();
@@ -192,16 +203,20 @@ export function BillingPanel({ onBusyChange }: {
           disabled={loading || busy} onClick={() => void load()}>
           <RefreshCw size={16} className={loading ? "spin" : ""} />
         </button>
+        {catalog?.enabled ? <button className="primary" onClick={() => setRecharge(true)}><Plus size={16} />充值</button>
+          : catalog && <small>暂未开放充值</small>}
       </div>
-      {error && <p className="form-error" role="alert">{error}</p>}
+      {error && !(recharge && catalog?.enabled) && <p className="form-error" role="alert">{error}</p>}
       {Boolean(usage?.pending_credits) && <div className="billing-pending" role="status"><Info size={18} aria-hidden="true" /><div><strong>{count(usage!.pending_credits!)} 积分待结算</strong><p>请充值补足，下次使用模型前将优先结清。</p></div></div>}
       {notice && <p className="billing-notice" role="status"><Info size={16} />{notice}</p>}
       {loading && !catalog ? (
         <div className="settings-skeleton" role="status" aria-label="加载中"><span /><span /><span /></div>
-      ) : catalog?.enabled ? (
+      ) : recharge && catalog?.enabled && (
+        <Dialog title="积分充值" busy={busy} onClose={() => setRecharge(false)}>
         <form className="recharge-form" onSubmit={(event) => { event.preventDefault(); void checkout(); }}>
+          {error && <p className="form-error" role="alert">{error}</p>}
           <fieldset className="recharge-options" disabled={busy}>
-            <legend>积分充值</legend>
+            <legend className="sr-only">积分充值</legend>
             {catalog.packages.map((item) => (
               <label className="recharge-option" key={item.id} data-selected={selected === item.id}>
                 <input type="radio" name="recharge-package" value={item.id}
@@ -239,24 +254,11 @@ export function BillingPanel({ onBusyChange }: {
             </button>
           </div>
         </form>
-      ) : catalog && <div className="billing-empty">暂未开放充值</div>}
-      {usage?.usage && Object.keys(usage.usage.units).length > 0 && (
-        <section className="billing-section" aria-label="最近使用量">
-          <h3>最近使用量</h3>
-          <div className="billing-ledger">
-            {Object.entries(usage.usage.units).map(([capability, value]) => (
-              <div key={capability}>
-                <span>{usageLabel[capability] ?? "其他能力"}<small>累计</small></span>
-                <strong>{count(value.units)}</strong>
-                <small>{capability === "cloud_computer" ? "秒" : "使用量"}</small>
-              </div>
-            ))}
-          </div>
-        </section>
+        </Dialog>
       )}
-      <CloudComputerUsage />
-      <section className="billing-section" aria-label="我的充值订单">
-        <h3>我的充值订单</h3>
+      {usage && <BillingHistory usage={usage} labels={usageLabel} kindLabel={creditKind}
+        day={day} setDay={date => { setDay(date); setPage(1); }} current={day === loadedDay}>
+      <section aria-label="我的充值订单">
         {!orders?.items.length ? <p className="billing-muted">暂无充值订单</p> : (
           <div className="recharge-order-list">
             {orders.items.map((order) => (
@@ -293,20 +295,7 @@ export function BillingPanel({ onBusyChange }: {
           </div>
         )}
       </section>
-      <section className="billing-section" aria-label="最近积分流水">
-        <h3>最近积分流水</h3>
-        {!usage?.entries.length ? <p className="billing-muted">暂无积分流水</p> : (
-          <div className="billing-ledger">
-            {usage.entries.map((entry) => (
-              <div key={entry.id}>
-                <span>{creditKind(entry.kind)}<small>{time(entry.created_at)}</small></span>
-                <strong data-negative={entry.amount < 0}>{entry.amount > 0 ? "+" : ""}{count(entry.amount)}</strong>
-                <small>余额 {count(entry.balance_after)}</small>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
+      </BillingHistory>}
     </section>
   );
 }

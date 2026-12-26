@@ -84,6 +84,57 @@ def switch(client, workspace_id):
     assert response.status_code == 200, response.text
 
 
+def test_personal_settings_and_ledger_scope(accounts):
+    from app.billing.credits import _entry, ensure_account
+    (owner, other, anonymous), db = accounts
+    uid = UUID(register(owner)["user"]["id"])
+    register(other, "other@example.com", "Other")
+    assert anonymous.get("/usage/ledger").status_code == 401
+    assert owner.patch("/auth/me", json={"name": "   "}).status_code == 422
+    assert owner.patch("/auth/me", json={"name": "New", "is_site_admin": True}).status_code == 422
+    assert owner.patch("/auth/me", json={"name": " New "}).status_code == 200
+    assert owner.get("/auth/me").json()["user"]["name"] == "New"
+    assert other.get("/auth/me").json()["user"]["name"] == "Other"
+    account = ensure_account(db, uid)
+    for i, value in enumerate([100] + [-1] * 21 + [-5]):
+        _entry(db, account, actor_user_id=uid, amount=value, idempotency_key=str(i),
+               kind="usage_hold" if i == 22 else "manual_debit" if i else "manual_credit",
+               metadata={"reason": "private"})
+    db.commit()
+    data = owner.get("/usage/ledger?direction=debit").json()
+    assert data["total"] == data["spent"] == sum(d["spent"] for d in data["days"]) == 21
+    assert len(data["items"]) == 20 and all(not item["metadata"] for item in data["items"])
+    day = data["days"][-1]["date"]
+    assert len(owner.get(f"/usage/ledger?day={day}&direction=debit&page=2").json()["items"]) == 1
+    assert other.get("/usage/ledger?direction=debit").json()["total"] == 0
+
+
+def test_usage_day_and_related_entries(accounts):
+    from app.billing.credits import _entry, billing_week, ensure_account
+    from app.models import UsageEvent
+    (owner, other, _), db = accounts
+    uid = UUID(register(owner)["user"]["id"])
+    register(other, "other@example.com", "Other")
+    account = ensure_account(db, uid)
+    day, start = list(billing_week().items())[-1]
+    for i, when in enumerate([start - timedelta(seconds=1), start]):
+        key = f"usage-day:{i}"
+        db.add(UsageEvent(account_id=uid, capability="ocr_pages", units=2, credits=1, policy_version=1,
+                          idempotency_key=key, created_at=when))
+        row = _entry(db, account, actor_user_id=uid, amount=-1, kind="usage_settlement",
+                     idempotency_key=key, metadata={"capability": "ocr_pages", "units": 2})
+        row.created_at = when
+    db.commit()
+    assert owner.get(f"/usage?day={day}").json()["usage"]["units"]["ocr_pages"] == {
+        "units": 2, "credits": 1, "events": 1,
+    }
+    path = f"/usage/ledger?day={day}&capability=ocr_pages"
+    assert owner.get(path).json()["total"] == 1
+    assert other.get(path).json()["total"] == 0
+    assert owner.get("/usage/ledger?capability=image_generation").json()["total"] == 0
+    assert owner.get("/payments/orders?day=2000-01-01").status_code == 422
+
+
 def test_registration_sessions_csrf_logout_and_expiry(accounts):
     (owner, _, anonymous), db = accounts
     assert anonymous.get("/knowledge-bases").status_code == 401
