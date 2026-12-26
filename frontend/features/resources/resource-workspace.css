@@ -1,6 +1,58 @@
 .workspace-files-page .workspace-explorer { padding: 0; max-width: none; }
-.workspace-explorer .workspace-file-commands { flex-wrap: wrap; }
-.workspace-explorer .workspace-file-commands .icon-button:disabled { display: none; }
+.resource-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.resource-controls .workspace-address-bar { flex: 1 1 100%; padding: 0; }
+.resource-controls .resource-root { flex: 1 1 212px; }
+.resource-controls .resource-browser-toolbar { display: contents; }
+.resource-controls .workspace-file-commands { order: 3; width: auto; gap: 6px; }
+.resource-controls .resource-toolbar-tail, .resource-clipboard { display: flex; gap: 2px; align-items: center; }
+.resource-controls .resource-toolbar-tail { order: 2; margin-left: auto; width: auto; flex-wrap: nowrap; }
+.resource-controls .resource-clipboard { order: 1; }
+.resource-clipboard:not(:has(:enabled)), .resource-clipboard .icon-button:disabled { display: none; }
+.resource-controls .resource-view-switch { padding: 0; border: none; }
+.resource-controls .filter-menu-trigger > :is(span,svg:last-child) { display: none; }
+.resource-controls :is(.filter-menu-trigger,.icon-button,.resource-view-switch button) {
+  display: inline-flex; align-items: center; justify-content: center; color: var(--muted);
+  width: 34px; height: 34px; border: none; border-radius: 6px; padding: 0;
+}
+.resource-controls :is(.filter-menu-trigger,.icon-button,.resource-view-switch button):is(:hover,.active,[aria-pressed=true],[aria-expanded=true]) {
+  color: var(--ink); background: var(--brand-soft);
+}
+.resource-controls .resource-view-switch::after { content: ""; width: 1px; height: 16px; margin: auto 5px; order: -1; background: var(--line); }
+.resource-controls :is(.resource-create,.resource-upload) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 36px; padding: 0 12px;
+  border: none; border-radius: 7px; font-size: 13px; font-weight: 500; white-space: nowrap;
+}
+.resource-upload { color: var(--ink); background: transparent; }
+.resource-upload:hover { background: var(--hover); }
+.resource-create { color: var(--brand-foreground); background: var(--brand); }
+.resource-create:is(:hover,[aria-expanded=true]) { background: var(--brand-hover); }
+.resource-create > svg:last-child { opacity: .8; }
+.resource-create[aria-expanded=true] > svg:last-child { transform: rotate(180deg); }
+.resource-create-menu { display: grid; gap: 2px; padding: 5px; }
+.resource-create-menu button {
+  display: flex; align-items: center; justify-content: flex-start; gap: 10px;
+  min-height: 38px; padding: 0 10px; border: none; border-radius: 5px;
+  background: transparent; color: var(--ink); font-size: 13px; text-align: left;
+}
+.resource-create-menu button:hover { background: var(--hover); }
+.resource-create-menu button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.resource-create-menu svg { color: var(--muted); }
+.resource-create-menu button:first-child svg { color: var(--reference); }
+.resource-create-menu small { margin-left: auto; font-size: 12px; color: var(--muted); }
+.resource-create-menu hr { border: 0; border-top: 1px solid var(--line); margin: 3px 6px; }
+@media (pointer: coarse) {
+  .resource-create-menu button, .resource-controls :is(.resource-create,.resource-upload) { min-height: 44px; }
+}
+@container workspace-files (max-width: 745px) {
+  .resource-controls { gap: 6px; }
+  .resource-controls .workspace-file-commands { order: 0; margin-left: auto; }
+  .resource-controls .resource-upload span { display: none; }
+  .resource-controls .resource-upload { padding: 0 8px; }
+  .resource-controls .resource-root { flex-basis: 160px; flex-wrap: nowrap; gap: 4px; }
+  .resource-controls .resource-root .resource-search { min-width: 0; flex: 1; }
+  .resource-controls .resource-toolbar-tail { order: 1; }
+  .resource-controls .resource-clipboard { order: 2; }
+}
 .workspace-explorer .workspace-address-bar > .icon-button,
 .workspace-explorer .workspace-command { border-color: transparent; }
 .workspace-explorer .workspace-address-bar > [aria-expanded=true],
