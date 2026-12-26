@@ -16,7 +16,6 @@ import {
   CircleAlert,
   Copy,
   FileText,
-  Globe,
   Loader2,
   Minimize2,
   PanelRightClose,
@@ -58,6 +57,8 @@ import { ConversationContextControl, type ConversationContextState } from "./con
 import { acceptContextState } from "./conversation-context-state";
 import { type ToolEvent } from "./conversation-display";
 import "./conversation-experience.css";
+import { ComposerRecent, rememberLibrary } from "./composer-recent";
+import "./composer.css";
 import { AttachmentButton, DraftAttachments, useChatAttachments, type ChatAttachment } from "./chat-attachments";
 import { acceptsAttachments, mediaForThinking, planAttachments, plannedRouteSupportsTools, resolveWebSearch, type WebSearchMode } from "./agent-media";
 import { resolveAgentThinking, scopedThinkingOverride, type ThinkingOverride } from "./agent-thinking";
@@ -142,6 +143,7 @@ export function ChatWorkspace({
   const [slashState, setSlashState] = useState<{ open: boolean; option?: string }>({ open: false });
   const [mentionState, setMentionState] = useState<{ open: boolean; option?: string }>({ open: false });
   const composerInput = useRef<HTMLTextAreaElement>(null);
+  const insertionCaret = useRef<number | null>(null);
   const slashMenu = useRef<SlashMenuHandle>(null);
   const mentionMenu = useRef<MentionMenuHandle>(null);
   const updateSlashState = useCallback((open: boolean, option?: string) => setSlashState(current =>
@@ -926,6 +928,44 @@ export function ChatWorkspace({
     }
   }
   const running = asking || !!conversation?.active_request_id;
+  const starting = !loading && !conversationError && !running && !conversation?.messages.length;
+  function insertReference(item?: { id: string; name: string }) {
+    const offset = composerInput.current?.selectionEnd ?? question.length;
+    const before = question.slice(0, offset);
+    const prefix = before && !/\s$/u.test(before) ? " " : "";
+    const reference = item && { kind: "knowledge_base" as const, id: item.id, name: item.name };
+    const inserted = prefix + (reference ? `${mentionToken(reference)} ` : "@");
+    const next = before + inserted + question.slice(offset);
+    const position = offset + inserted.length;
+    setQuestion(next);
+    setCaret(position);
+    setDocumentMentions(current => {
+      const kept = pruneMentions(question, next, position, current);
+      return reference ? [...kept, { ...reference, start: offset + prefix.length, end: position - 1 }] : kept;
+    });
+    if (item) rememberLibrary(session.user.id, item.id);
+    insertionCaret.current = position;
+  }
+  // 在输入值写入后立即恢复插入点，避免连续输入落在引用前。
+  useLayoutEffect(() => {
+    const position = insertionCaret.current;
+    if (position === null) return;
+    insertionCaret.current = null;
+    composerInput.current?.focus();
+    composerInput.current?.setSelectionRange(position, position);
+  });
+  useLayoutEffect(() => {
+    const input = composerInput.current;
+    if (!input) return;
+    const resize = () => {
+      input.style.height = "auto";
+      input.style.height = `${input.scrollHeight}px`;
+    };
+    resize();
+    const observer = new ResizeObserver(resize);
+    if (input.parentElement) observer.observe(input.parentElement);
+    return () => observer.disconnect();
+  }, [question, starting]);
   const activeTurn = conversation?.active_request_id ?? generation.current?.requestId;
   const draftReferencesDisabled = loading || (running && !conversation?.active_request_id);
   function addAttachmentFiles(files: File[]) {
@@ -992,7 +1032,7 @@ export function ChatWorkspace({
         <InlineConversationTitle title={conversation.title} busy={modalBusy} error={modalError} value={title}
           editing={editing} onStart={() => { setTitle(conversation.title); setEditing(true); setModalError(""); }}
           onChange={setTitle} onSave={() => void rename()} onCancel={() => { setEditing(false); }} />
-      ) : undefined} actions={
+      ) : undefined} actions={!starting &&
         <Tooltip content={inspector.open ? "隐藏对话侧栏" : "显示对话侧栏"}>
           <button type="button" className="icon-button" data-chat-inspector-trigger
             aria-label={inspector.open ? "隐藏对话侧栏" : "显示对话侧栏"}
@@ -1003,7 +1043,7 @@ export function ChatWorkspace({
           </button>
         </Tooltip>
       } />
-      <div className="chat-main">
+      <div className={`chat-main${starting ? " chat-start" : ""}`}>
         {conversationError && <div className="workspace-request-error" role="alert">
           <CircleAlert size={16} /><span>{conversationError}</span>
           <button className="secondary" onClick={() => setReloadAttempt(value => value + 1)}><RefreshCw size={15} />重试</button>
@@ -1024,19 +1064,7 @@ export function ChatWorkspace({
         >
           {loading ? (
             <WorkspaceSkeleton variant="messages" />
-          ) : !conversation?.messages.length ? (
-            <Motion.div
-              className="answer-empty"
-              initial={{ opacity: 0, y: 12, filter: "blur(4px)" }}
-              animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
-              transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
-            >
-              <span className="answer-emblem">
-                <img src="/icon.svg" width={38} height={38} alt="" />
-              </span>
-              <h2>今天想了解什么？</h2>
-            </Motion.div>
-          ) : (
+          ) : !conversation?.messages.length ? null : (
             <div className="chat-transcript">
               {conversation.messages.map(message => (
                 <Fragment key={message.id}>
@@ -1199,13 +1227,14 @@ export function ChatWorkspace({
           follow.current = true; setLatest(false);
         }}><ArrowDown size={14} />回到最新</button></div>}
         <div className="composer-area">
+          {starting && <h2 className="composer-greeting">今天想完成什么？</h2>}
           {running && <div className="turn-status">
             <Loader2 size={15} className="spin" aria-hidden="true" />
             <span role="status">
               <ShimmeringText
                 text={browserReconnecting ? "正在恢复对话连接…" : phase || "处理中"}
                 color="var(--agent)"
-                shimmeringColor="#a5b4fc"
+                shimmeringColor="var(--muted)"
               />
             </span>
             {startedAt && <time>{Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, "0")}</time>}
@@ -1268,6 +1297,7 @@ export function ChatWorkspace({
               supportsTools={toolsFit}
               selected={documentMentions} input={composerInput} onActive={updateMentionState}
               onChoose={(item, start, end) => {
+                if (item.kind !== "resource") rememberLibrary(session.user.id, item.kind === "document" ? item.knowledge_base_id : item.id);
                 const token = mentionToken(item);
                 const tail = question.slice(end);
                 const inserted = `${token} `;
@@ -1276,7 +1306,7 @@ export function ChatWorkspace({
                 setQuestion(value); setCaret(nextCaret);
                 setDocumentMentions(current => [...pruneMentions(question, value, nextCaret, current),
                   { ...item, start, end: start + token.length }]);
-                requestAnimationFrame(() => { composerInput.current?.focus(); composerInput.current?.setSelectionRange(nextCaret, nextCaret); });
+                insertionCaret.current = nextCaret;
               }} />
             <ExtensionSlashMenu key={`extensions:${session.user.id}:${conversation?.id ?? "draft"}`} ref={slashMenu}
               compactDisabled={contextLoading || modelLoading || !!contextError || !!modelError || !!conversationError || thinkingStale || !conversation || !selectedModel?.available || !contextInfo.eligible || contextInfo.status === "running"}
@@ -1286,7 +1316,7 @@ export function ChatWorkspace({
               onActive={updateSlashState} onChange={changeExtensions} onInsert={(value, position) => {
                 setDocumentMentions(items => pruneMentions(question, value, position, items));
                 setQuestion(value); setCaret(position);
-                requestAnimationFrame(() => { composerInput.current?.focus(); composerInput.current?.setSelectionRange(position, position); });
+                insertionCaret.current = position;
               }} />
             <div className={`composer-input-shell${documentMentions.length ? " has-document-mentions" : ""}`}>
               {!!documentMentions.length && <div className="composer-mention-overlay" aria-hidden="true">
@@ -1301,7 +1331,7 @@ export function ChatWorkspace({
               aria-autocomplete={activeComposerMenu.open ? "list" : undefined}
               aria-controls={activeComposerMenu.open ? (mentionState.open ? "composer-document-options" : "composer-extension-options") : undefined}
               aria-activedescendant={activeComposerMenu.option}
-              placeholder="输入消息，@ 引用资料，/ 命令与扩展"
+              placeholder={running ? "补充当前任务…" : "描述任务，@ 引用资料，/ 使用命令"}
               rows={2}
               value={question}
               disabled={loading || extensionBusy || libraryEntryBlocked}
@@ -1333,26 +1363,16 @@ export function ChatWorkspace({
             />
             </div>
             <div className="composer-footer">
-              <AttachmentButton disabled={draftReferencesDisabled || modelLoading}
+              <AttachmentButton disabled={draftReferencesDisabled || modelLoading || libraryEntryBlocked || extensionBusy}
+                mention={() => insertReference()}
                 select={item => attachments.selectResource(item, selectedModel)} add={addAttachmentFiles} />
-              <RequestModelPicker models={modelOptions?.models ?? []} modelId={modelId} thinking={thinking}
-                loading={modelLoading} disabled={running || loading || modelLoading || !!modelError}
-                onModelChange={id => {
-                  if (id === modelId) return;
-                  setModelId(id); setThinkingOverride(null); setThinkingStale(false);
-                }} onThinkingChange={id => setThinkingOverride(id && id !== thinking.defaultOption?.id
-                  ? { scope: draftRouteKey, modelId, version: thinkingVersion, optionId: id } : null)} />
               <ExtensionPicker disabled={running || loading || extensionBusy} supportsTools={toolsFit}
-                selection={selectedExtensions}
-                onChange={changeExtensions} />
-              <Tooltip content={webStatus}>
-                <button type="button" className="icon-button web-search-toggle" aria-label={webFailed && webMode !== "on" ? "重试联网状态" : "自动联网"}
-                  aria-description={webStatus} aria-pressed={webMode === "on" || autoWebActive}
-                  disabled={running || loading || (webMode !== "on" && !webFailed && (!webAvailable || !toolsFit))}
-                  onClick={() => webFailed && webMode !== "on" ? setWebAttempt(value => value + 1)
-                    : setWebMode(webMode === "on" || autoWebActive ? "off" : "on")}><Globe size={17} /></button>
-              </Tooltip>
-              <ConversationContextControl state={contextInfo} loading={contextLoading || modelLoading || loading}
+                selection={selectedExtensions} onChange={changeExtensions}
+                web={{ active: webMode === "on" || autoWebActive, status: webStatus, retry: webFailed && webMode !== "on",
+                  disabled: webMode !== "on" && !webFailed && (!webAvailable || !toolsFit),
+                  toggle: () => webFailed && webMode !== "on" ? setWebAttempt(value => value + 1)
+                    : setWebMode(webMode === "on" || autoWebActive ? "off" : "on") }} />
+              {!starting && <ConversationContextControl state={contextInfo} loading={contextLoading || modelLoading || loading}
                 compactRequest={compactRequest}
                 modelSelected={!!selectedModel} loadError={modelError || contextError || conversationError}
                 disabled={running || loading || modelLoading || thinkingStale || !conversation || !selectedModel?.available}
@@ -1360,7 +1380,16 @@ export function ChatWorkspace({
                   if (modelError) setModelAttempt(value => value + 1);
                   else if (conversationError) setReloadAttempt(value => value + 1);
                   else setContextAttempt(value => value + 1);
-                }} onCompact={() => void compact()} />
+                }} onCompact={() => void compact()} />}
+              <RequestModelPicker models={modelOptions?.models ?? []} modelId={modelId} thinking={thinking}
+                loading={modelLoading} disabled={running || loading || modelLoading || !!modelError}
+                onModelChange={id => {
+                  if (id === modelId) return;
+                  setModelId(id); setThinkingOverride(null); setThinkingStale(false);
+                }} onThinkingChange={id => {
+                  setThinkingOverride(id && id !== thinking.defaultOption?.id
+                    ? { scope: draftRouteKey, modelId, version: thinkingVersion, optionId: id } : null);
+                }} />
               {running ? (
                 <div className="turn-input-actions">
                   {canFollowUp && <>
@@ -1391,9 +1420,12 @@ export function ChatWorkspace({
               )}
             </div>
           </form>
-          <div className="composer-meta">
+          {starting && !question && !attachments.items.length && !libraryEntryBlocked && !extensionBusy &&
+            <ComposerRecent user={session.user.id} libraries={libraryLoading || libraryError ? [] : libraries}
+              conversations={history.conversations} onChoose={insertReference} />}
+          {!starting && <div className="composer-meta">
             <span>AI 回答仅供参考，请核对来源</span>
-          </div>
+          </div>}
         </div>
       </div>
       <AnimatePresence>

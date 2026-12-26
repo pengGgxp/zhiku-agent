@@ -97,7 +97,8 @@ test("同价工具线路必须同时支持附件；扩展在不兼容时仍可�
   const extensions = readFileSync(new URL("../features/extensions/extension-picker.tsx", import.meta.url), "utf8");
   assert.match(slash, /onChange\(\{ \.\.\.effective, skill_ids: \[\.\.\.effective\.skill_ids, item\.id\]/);
   assert.match(extensions, /!supportsTools && !effective\.mcp_server_ids\.includes\(item\.id\)/);
-  assert.match(extensions, /skill_ids: effective\.skill_ids\.filter\(id => id !== item\.id\)/);
+  assert.match(extensions, /!supportsTools && !effective\.skill_ids\.includes\(item\.id\)/);
+  assert.match(extensions, /skill_ids: effective\.skill_ids\.includes\(item\.id\)\s*\? effective\.skill_ids\.filter\(id => id !== item\.id\)/);
 });
 
 const scan = { id: "scan", filename: "scan.pdf", size_bytes: 10, content_type: "application/pdf", kind: "document", text_fallback_available: false };

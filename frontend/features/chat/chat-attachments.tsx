@@ -1,10 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Download, FileAudio, FileImage, FileText, Files, Film, Loader2, Paperclip, RotateCw, X } from "lucide-react";
+import { AtSign, Download, FileAudio, FileImage, FileText, Files, Film, Loader2, Plus, RotateCw, Upload, X } from "lucide-react";
 import { downloadFile, request } from "../../lib/http/api";
 import { Tooltip } from "../../components/ui/tooltip";
-import { Motion, springPress } from "../../components/ui/motion";
 import { Modal } from "../../components/ui/modal";
 import { WillowExplorer } from "../resources/willow/willow-explorer";
 import type { ResourceFile } from "../resources/willow/willow-api";
@@ -187,20 +186,35 @@ export function MessageAttachments({ items }: { items?: ChatAttachment[] }) {
   </ul> : null;
 }
 
-export function AttachmentButton({ disabled, add, select }: { disabled: boolean; add: (files: File[]) => void;
+export function AttachmentButton({ disabled, add, select, mention }: { disabled: boolean; add: (files: File[]) => void;
+  mention: () => void;
   select: (item: ResourceFile) => Promise<void> }) {
   const input = useRef<HTMLInputElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const nextFocus = useRef<HTMLElement>(null);
   const [open, setOpen] = useState(false);
   const [library, setLibrary] = useState(false);
   const formats = [imageExtensions, documentExtensions, videoExtensions, audioExtensions].join(",");
   return <><input ref={input} type="file" className="chat-attachment-input" accept={formats} multiple
     tabIndex={-1} disabled={disabled} onChange={event => { add(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
-    <Tooltip content="添加附件"><Motion.button type="button" className="chat-attach-button" disabled={disabled}
-      aria-label="添加附件" onClick={() => setOpen(true)} {...springPress}><Paperclip size={18} /></Motion.button></Tooltip>
-    {open && <Modal title={library ? "选择资源" : "添加附件"} wide={library} restoreFocusSelector=".chat-attach-button" onClose={() => { setOpen(false); setLibrary(false); }}>
-      {library ? <WillowExplorer select={async item => { await select(item); setOpen(false); setLibrary(false); }} /> :
-        <div className="attachment-source-body"><div className="attachment-source-actions"><Motion.button type="button" onClick={() => { setOpen(false); input.current?.click(); }} {...springPress}><span className="attachment-source-icon"><Paperclip size={20} /></span><span><strong>上传文件</strong><small>从设备选择附件</small></span></Motion.button>
-          <Motion.button type="button" onClick={() => setLibrary(true)} {...springPress}><span className="attachment-source-icon"><Files size={20} /></span><span><strong>从我的资源选择</strong><small>使用已保存的文件</small></span></Motion.button></div><ResourceNotice /></div>}
+    <Tooltip content="添加附件或引用资料"><button ref={trigger} type="button" className="chat-attach-button" disabled={disabled}
+      aria-label="添加附件或引用资料" aria-expanded={open} aria-haspopup="dialog" onClick={() => { nextFocus.current = null; setOpen(value => !value); }}><Plus size={19} /></button></Tooltip>
+    {open && <Modal title="添加资料" anchor={trigger.current} anchorMotion="menu" anchorWidth={284} anchorFocusRef={nextFocus}
+      initialFocusSelector=".composer-source-menu > button" onClose={() => setOpen(false)}>
+      <div className="composer-source-menu">
+        <button type="button" onClick={() => { setOpen(false); input.current?.click(); }}><Upload size={16} />上传文件</button>
+        <button type="button" onClick={() => { setOpen(false); setLibrary(true); }}><Files size={16} />从我的资源添加附件</button>
+        <hr />
+        <button type="button" onClick={() => {
+          nextFocus.current = trigger.current?.form?.querySelector("textarea") ?? null;
+          setOpen(false);
+          mention();
+        }}><AtSign size={16} />引用知识库或文档</button>
+        <ResourceNotice />
+      </div>
+    </Modal>}
+    {library && <Modal title="选择资源" wide restoreFocusSelector=".chat-attach-button" onClose={() => setLibrary(false)}>
+      <WillowExplorer select={async item => { await select(item); setLibrary(false); }} />
     </Modal>}
   </>;
 }

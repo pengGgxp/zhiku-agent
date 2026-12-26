@@ -1208,31 +1208,6 @@ tbody tr:hover {
   margin: 0 auto;
   padding: 35px 40px 0;
 }
-.answer-empty {
-  min-height: 290px;
-  display: flex;
-  align-items: center;
-  flex-direction: column;
-  justify-content: center;
-  text-align: center;
-}
-.answer-emblem {
-  color: var(--agent);
-  margin-bottom: 18px;
-}
-.answer-empty h2 {
-  font-size: 19px;
-  font-weight: 550;
-  overflow-wrap: anywhere;
-}
-.answer-empty p {
-  margin-top: 9px;
-  font-size: 12px;
-  color: var(--muted);
-}
-.answer-empty p span {
-  padding: 0 10px;
-}
 .answer-divider {
   width: 30px;
   height: 1px;
@@ -2587,12 +2562,6 @@ thead {
   }
   .conversation {
     padding: 28px 23px 0;
-  }
-  .answer-empty {
-    min-height: 245px;
-  }
-  .answer-empty h2 {
-    font-size: 18px;
   }
   .composer-area {
     padding: 20px 17px;

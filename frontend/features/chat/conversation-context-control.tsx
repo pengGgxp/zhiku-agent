@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Check, CircleAlert, CircleGauge, Loader2, Minimize2, RefreshCw, X } from "lucide-react";
+import { Circle, CircleAlert, Loader2, Minimize2, RefreshCw } from "lucide-react";
 import { Dialog } from "../../components/ui/dialog";
 import { Tooltip } from "../../components/ui/tooltip";
 
@@ -32,10 +32,10 @@ export function ConversationContextControl({ state, disabled, onCompact, loading
   loadError?: string;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
+  const compactButton = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const ready = !loading && modelSelected && !loadError && state.capacity !== null && state.outputReserve !== null;
-  const usableInput = ready ? Math.max(0, state.capacity! - state.outputReserve!) : null;
   const percent = ready && state.capacity! > 0 && state.estimatedInputTokens !== null
     ? Math.min(100, Math.ceil(state.estimatedInputTokens / state.capacity! * 100)) : null;
   useEffect(() => {
@@ -44,49 +44,48 @@ export function ConversationContextControl({ state, disabled, onCompact, loading
   const busy = state.status === "running";
   const over = percent !== null && percent >= 90;
   const close = () => { setOpen(false); setConfirm(false); };
-  return <>
-    <Tooltip content={busy ? "正在整理上下文" : loading ? "正在读取上下文状态" : loadError ? "上下文状态读取失败"
+  const hint = busy ? "正在压缩上下文" : loading ? "正在读取上下文状态" : loadError ? "上下文状态读取失败"
+      : state.status === "failed" ? "上下文压缩失败"
       : !modelSelected ? "请先选择模型" : !ready ? "上下文用量暂不可用"
-      : percent === null ? "上下文" : `上下文已用 ${percent}%`}>
+      : percent === null ? "上下文" : `上下文已用 ${percent}% · 剩余 ${100 - percent}%`;
+  return <>
+    <Tooltip content={hint}>
       <button ref={trigger} type="button" className={`context-trigger ${over ? "context-near-limit" : ""}`}
-        aria-label="上下文" aria-haspopup="dialog" aria-expanded={open} onClick={() => { setOpen(value => !value); setConfirm(false); }}>
-        {busy || loading ? <Loader2 size={17} className="spin" aria-hidden="true" /> : <CircleGauge size={17} aria-hidden="true" />}
-        {percent !== null && <span>已用 {percent}%</span>}
+        aria-label="上下文" aria-description={hint} aria-haspopup="dialog" aria-expanded={open} onClick={() => { setOpen(value => !value); setConfirm(false); }}>
+        {busy || loading ? <Loader2 size={17} className="spin" aria-hidden="true" />
+          : loadError || state.status === "failed" ? <CircleAlert size={16} aria-hidden="true" />
+          : percent === null ? <Circle size={16} aria-hidden="true" />
+          : <span aria-hidden="true" className="context-ring" style={{ backgroundImage:
+            `conic-gradient(currentColor ${percent}%, color-mix(in srgb, currentColor 30%, transparent) 0)` }} />}
       </button>
     </Tooltip>
-    {open && <Dialog title="上下文" anchor={trigger.current} onClose={close}>
-      <div className="context-panel">
-        <div className="context-panel-heading">
-          <strong>上下文</strong>
-          <button type="button" className="icon-button" aria-label="关闭上下文" onClick={close}><X size={16} /></button>
-        </div>
+    {open && <Dialog title="上下文" anchor={trigger.current} anchorWidth={confirm ? 288 : 244}
+      anchorMotion="menu" initialFocusSelector=".context-panel" onClose={close}>
+      <div className="context-panel" tabIndex={-1}>
         {loading ? <p className="context-status" role="status">正在读取上下文状态…</p>
         : loadError ? <p className="context-status context-warning" role="alert"><CircleAlert size={15} />{loadError}</p>
         : !modelSelected ? <p className="context-status">请先选择模型，再查看上下文状态。</p>
         : ready ? <>
-          {percent === null ? <p className="context-status">发送消息后查看用量</p> : <>
-            <div className="context-budget"><strong>已用 {percent}%</strong></div>
-            <progress className={over ? "context-progress near-limit" : "context-progress"}
-              aria-label="上下文已用比例" max={100} value={percent} />
-          </>}
-          <p className="context-note">共 {formatK(state.capacity!)} · 已用 {state.estimatedInputTokens === null ? "—" : formatK(state.estimatedInputTokens)}</p>
+          {percent === null ? <p className="context-status">发送消息后查看用量</p> :
+            <p className="context-budget"><span>上下文已用 {percent}%</span>
+              <small>{formatK(state.estimatedInputTokens!)} / {formatK(state.capacity!)}</small></p>}
         </> : <p className="context-status context-warning"><CircleAlert size={15} />暂时无法查看用量，请稍后重试。</p>}
-        {state.status === "completed" && <p className="context-status"><Check size={14} />上下文已整理</p>}
         {state.status === "failed" && <p className="context-status context-warning" role="alert"><CircleAlert size={14} />{state.error || "整理失败，原始上下文已保留"}</p>}
         {(loadError || state.status === "failed") && onRetry && <button type="button" className="text-button" onClick={onRetry}><RefreshCw size={14} />重新加载</button>}
-        <div className="context-panel-footer">
-          {confirm && !busy ? <div className="context-confirm">
+          {busy ? <p className="context-status" role="status">正在压缩上下文…</p> :
+          confirm ? <div className="context-confirm">
             <p>压缩较早的对话以腾出空间，完整记录仍保留。此次操作按当前模型用量计费。</p>
-            <div><button type="button" className="text-button" onClick={() => setConfirm(false)}>取消</button>
+            <div><button type="button" className="text-button" autoFocus onClick={() => {
+              setConfirm(false);
+              requestAnimationFrame(() => compactButton.current?.focus());
+            }}>取消</button>
               <button type="button" className="primary" disabled={disabled || !state.eligible || !ready}
                 onClick={() => { setConfirm(false); setOpen(false); onCompact(); }}>确认压缩</button></div>
-          </div> : <button type="button" className="context-compact" disabled={disabled || busy || !state.eligible || !ready}
+          </div> : ready && state.eligible && <button ref={compactButton} type="button" className="context-compact" disabled={disabled}
             onClick={() => setConfirm(true)}>
-            {busy ? <Loader2 size={15} className="spin" /> : <Minimize2 size={15} />}
-            {busy ? "正在压缩…" : "压缩上下文"}
+            <Minimize2 size={14} />压缩上下文
           </button>}
-          {ready && !state.eligible && !busy && <span className="context-note">暂无需要整理的历史内容</span>}
-        </div>
+          {ready && !state.eligible && !busy && <p className="context-status">暂时无需压缩</p>}
       </div>
     </Dialog>}
   </>;

@@ -76,28 +76,15 @@
   pointer-events: auto;
 }
 .history-more-trigger { display:flex; align-items:center; justify-content:center; width:28px; height:28px; padding:0; border:0; background:transparent; cursor:pointer; border-radius:6px; color:var(--muted); }
-.history-more-trigger:hover { background: var(--line); color:var(--ink); }
-.history-more-trigger:focus-visible { outline:none; background: var(--brand-soft); color: var(--brand); }
-.history-more.open .history-more-trigger { background: var(--brand-soft); color: var(--brand); }
-.history-action-menu { display:grid; gap:2px; padding:6px; }
-.history-menu-item-slot { position:relative; }
-.history-menu-highlight { inset:0; border-radius:6px; background:var(--brand-soft); }
-.history-menu-highlight.history-menu-highlight-danger { background: var(--danger-soft); }
+.history-more-trigger:hover, .history-more.open .history-more-trigger { color:var(--ink); }
+.history-action-menu { display:grid; padding:5px; }
 .history-menu-item { position:relative; z-index:1; display:flex; align-items:center; justify-content:flex-start; gap:10px; width:100%; min-height:36px; padding:6px 10px; border:0; border-radius:6px; background:transparent; text-align:left; font-size:13px; font-weight:500; color:var(--ink); transition:color 0.14s ease; }
 .history-menu-item svg { flex-shrink:0; color:var(--muted); transition:color 0.14s ease; }
-.history-menu-item:hover,
-.history-menu-item:focus-visible { color:var(--brand); }
-.history-menu-item:hover svg,
-.history-menu-item:focus-visible svg { color:var(--brand); }
-.history-menu-item:focus { outline:none; }
-.history-menu-item:focus-visible { outline:none; }
+.history-menu-item:hover { background:var(--surface-muted); }
+.history-menu-item:focus-visible { outline: 1px solid var(--focus-ring); outline-offset:-2px; box-shadow:none; }
+.history-menu-item:is(:hover,:focus-visible) svg { color:inherit; }
 .history-menu-separator { height:1px; margin:4px; background:var(--line); }
-.history-action-menu .history-delete { color:var(--danger); }
-.history-action-menu .history-delete svg,
-.history-action-menu .history-delete:hover,
-.history-action-menu .history-delete:focus-visible,
-.history-action-menu .history-delete:hover svg,
-.history-action-menu .history-delete:focus-visible svg { color:var(--danger); }
+.history-action-menu .history-delete:is(:hover,:focus-visible) { color:var(--danger); }
 .history-load-more { display:block; width:100%; padding:12px; background:transparent; border:0; color:var(--muted); font-size:12px; }
 .conversation-title-button { display:block; min-width:0; max-width:100%; border:0; background:transparent; text-align:left; padding:5px 0; }
 .conversation-title-button h1 { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
