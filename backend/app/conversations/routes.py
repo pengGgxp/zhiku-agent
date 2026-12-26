@@ -353,12 +353,22 @@ def uses_selected_extensions(db, access, conversation):
 
 
 def select_turn_route(db, access, model_id, thinking_option_id, thinking_config_version,
-                      messages, *, require_tools, bind):
+                      messages, *, require_tools, bind, prefer_tools=False):
     from .attachments import has_attachments, required_modalities
 
-    return request_chat_config(db, access.user_id, model_id, thinking_option_id, thinking_config_version,
-        bind=bind, required_input_modalities=required_modalities(messages),
-        require_attachments=has_attachments(messages), require_tools=require_tools)
+    def select(tools):
+        return request_chat_config(db, access.user_id, model_id, thinking_option_id, thinking_config_version,
+            bind=bind, required_input_modalities=required_modalities(messages),
+            require_attachments=has_attachments(messages), require_tools=tools)
+
+    # 资源只提供定位信息；优先让模型能读文件，但不强制用户更换模型。
+    if prefer_tools and not require_tools:
+        try:
+            return select(True)
+        except HTTPException as exc:
+            if exc.status_code != 503:
+                raise
+    return select(require_tools)
 
 
 def require_compatible_route(exc, require_tools, messages, initial_config):
@@ -568,7 +578,7 @@ def send(conversation_id: UUID, payload: TurnRequest, db: Session = Depends(get_
         try:
             provider_config = select_turn_route(db, checked_access, payload.model_id,
                 payload.thinking_option_id, payload.thinking_config_version,
-                preferred, require_tools=require_tools, bind=True)
+                preferred, require_tools=require_tools, bind=True, prefer_tools=bool(resource_ids))
         except HTTPException as exc:
             implicit_pdf = {row.id: "parsed_text" for row in attachments if row.content_type == "application/pdf"
                             and row.text_content and not (modes or {}).get(row.id)
@@ -581,7 +591,7 @@ def send(conversation_id: UUID, payload: TurnRequest, db: Session = Depends(get_
             try:
                 provider_config = select_turn_route(db, checked_access, payload.model_id,
                     payload.thinking_option_id, payload.thinking_config_version,
-                    alternative, require_tools=require_tools, bind=True)
+                    alternative, require_tools=require_tools, bind=True, prefer_tools=bool(resource_ids))
             except HTTPException as failed:
                 require_compatible_route(failed, require_tools, alternative, provider_config)
         manager = ContextManager(factory, checked_access, conversation.id, provider_config, None, None, None)

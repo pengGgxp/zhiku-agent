@@ -124,13 +124,12 @@ def test_explicit_search_cannot_drop_when_site_search_unavailable(astra):
 
 
 @pytest.mark.parametrize("pending", [False, True])
-def test_reference_and_history_continuation_require_tools_before_hold(astra, objects, pending):
+def test_resource_prefers_tools_but_history_requires_them_before_hold(astra, objects, pending):
     http, db, primary = astra
     image = upload(http, "scan.pdf", blank_pdf()).json()
     conversation = create(http)
-    before = ledger(db)
-    rejected = send(http, conversation, primary, resource_ids=[image["resource_id"]])
-    assert rejected.status_code == 422 and ledger(db) == before
+    _, _, plain, _ = queued(db, send(http, create(http), primary, resource_ids=[image["resource_id"]]))
+    assert plain.site_provider_id == str(primary.id) and not plain.thinking.supports_tools
     responses = add_responses(db, primary)
     _, _, selected, search = queued(db, send(http, conversation, primary, resource_ids=[image["resource_id"]]))
     assert selected.site_provider_id == str(responses.id) and search is None
@@ -156,7 +155,7 @@ def test_reference_and_history_continuation_require_tools_before_hold(astra, obj
     assert chosen.site_provider_id == str(responses.id)
 
 
-def test_selected_mcp_cannot_be_dropped_and_active_cc_rejects_tool_steering(astra, objects):
+def test_selected_mcp_cannot_be_dropped_but_active_cc_accepts_resources(astra, objects):
     http, db, primary = astra
     owner = access_for(http, db).user_id
     mcp = MCPServer(account_id=owner, owner_id=owner, name="已授权工具", url="https://synthetic.test/mcp",
@@ -177,7 +176,7 @@ def test_selected_mcp_cannot_be_dropped_and_active_cc_rejects_tool_steering(astr
     assert active.api_protocol == "chat_completions"
     steer = http.post(f"/conversations/{info['conversation_id']}/requests/{info['request_id']}/steer", json={
         "message_id": str(uuid4()), "text": "引用这项资料", "resource_ids": [resource["resource_id"]]})
-    assert steer.status_code == 422 and "支持工具" in steer.text
+    assert steer.status_code == 200 and steer.json()["status"] == "pending"
     result = send(http, conversation, primary, web_search=True)
     assert result.status_code == 422 and "同价线路" in result.text
 
