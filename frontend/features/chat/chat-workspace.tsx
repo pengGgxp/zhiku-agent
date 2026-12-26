@@ -42,7 +42,7 @@ import { RequestModelPicker } from "../models/request-model-picker";
 import { ExtensionPicker } from "../extensions/extension-picker";
 import { ExtensionSlashMenu, type SlashMenuHandle } from "../extensions/extension-slash-menu";
 import type { ExtensionSelection } from "../extensions/extension-data";
-import { DocumentMentionMenu, type MentionMenuHandle } from "./document-mention-menu";
+import { DocumentMentionMenu, knowledgeMentionCount, type MentionMenuHandle } from "./document-mention-menu";
 import { CloudComputerProvider } from "../cloud-computer/cloud-computer-context";
 import { Tooltip } from "../../components/ui/tooltip";
 import { ConversationContextControl, type ConversationContextState } from "./conversation-context-control";
@@ -1002,7 +1002,7 @@ export function ChatWorkspace({
     const error = attachments.add(files, selectedModel);
     if (error) report(new Error(error));
   }
-  const tooManyMentions = new Set(documentMentions.map(item => `${item.kind}:${item.id}`)).size > 8;
+  const tooManyMentions = knowledgeMentionCount(documentMentions) > 8;
   const hasQuestion = libraryId
     ? mentionRanges(question, documentMentions).some(part => !part.mention && !!part.text.trim())
     : !!question.trim();
@@ -1181,7 +1181,7 @@ export function ChatWorkspace({
             {libraryEntryBlocked && <p className="chat-attachment-warning" role="status">
               {libraryLoading ? "正在确认知识库…" : libraryError ? "暂时无法确认知识库，请刷新后重试。" : "该知识库不可用于问答，可新建普通对话。"}
             </p>}
-            {tooManyMentions && <p className="chat-attachment-warning" role="alert">每条消息最多可以提及 8 项资料。</p>}
+            {tooManyMentions && <p className="chat-attachment-warning" role="alert">每条消息最多提及 8 项知识库和文档。</p>}
             {!modelLoading && (draftMedia.error || webUnavailableError) &&
               <p className="chat-attachment-warning" role="alert">{draftMedia.error || webUnavailableError}</p>}
             {selectedModel?.available && !acceptsAttachments(selectedModel) && !draftMedia.error && !attachments.items.length &&
