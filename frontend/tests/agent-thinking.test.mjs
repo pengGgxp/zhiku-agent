@@ -151,7 +151,7 @@ test("具体默认档也按实际请求 ID 查找；旧目录没有逐档表时�
   assert.strictEqual(currentMedia(legacy, "medium"), legacy);
   assert.match(workspace, /useMemo\(\(\) => mediaForThinking\(model, thinkingId\), \[model, thinkingId\]\)/);
   assert.match(workspace, /attachments\.add\(files, selectedModel\)/);
-  assert.match(workspace, /selectResource\(item, selectedModel\)/);
+  assert.doesNotMatch(workspace, /selectResource\(item, selectedModel\)/);
 });
 
 test("已加载会话以服务端过滤后的扩展为准；残留草稿不阻止无工具对话", () => {

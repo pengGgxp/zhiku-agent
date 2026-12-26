@@ -561,7 +561,8 @@ def send(conversation_id: UUID, payload: TurnRequest, db: Session = Depends(get_
         history = manager.history(db, conversation)
         web_search = payload.web_search if "web_search" in payload.model_fields_set else None
         require_tools = (web_search is True or uses_selected_extensions(db, checked_access, conversation)
-                         or any(saved_mentions.values()) or manager.requires_tools())
+                         or bool(saved_mentions["knowledge_base_mentions"] or saved_mentions["document_mentions"])
+                         or manager.requires_tools())
         prefer_native = attachment_manifest(attachments, None, modes, previous_manifest)
         preferred = [*history, {"content": user_content("", attachments, prefer_native)}]
         try:
