@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ImagePlus, Layers, Pencil, Ratio, SlidersHorizontal, X, Images, ArrowUp } from "lucide-react";
 import { StudioMenu as FilterMenu } from "./studio-menu";
 import { Dialog } from "../../components/ui/dialog";
@@ -9,6 +9,7 @@ import "../resources/willow/willow.css";
 import "../resources/willow/willow-menu.css";
 import { request } from "../../lib/http/api";
 import { directUpload } from "../resources/direct-upload";
+import { LocalReference, isReady, type Reference, type Resource, type UploadResult } from "./local-reference";
 import { GeneratedImagePreview } from "./generated-image-preview";
 import { qualities, StudioBoard } from "./studio-board";
 import { message, useStudioTask, type Settings } from "./use-studio-task";
@@ -24,7 +25,6 @@ const sources = [{value:"local", label:"从本地选择"}, {value:"library", lab
 
 type Spec = { size: string; quality: string; max_count: number; max_references: number; ratio: boolean };
 type Model = { operation: "generate" | "edit"; model_id: string; model_name: string; description: string; specs: Spec[]; is_default: boolean };
-type Reference = { id: string; version: number; name: string };
 type Draft = { selected: string; choice?: Pick<Spec, "size" | "quality">; count: number; prompt: string; refs: Reference[] };
 const blank: Draft = { selected: "", count: 1, prompt: "", refs: [] };
 
@@ -34,7 +34,7 @@ function resolve(models: Model[], draft: Draft) {
   const specs = model?.specs ?? [];
   const spec = draft.choice ? specs.find(s => s.size === draft.choice?.size && s.quality === draft.choice?.quality) : specs[0];
   const excess = spec ? draft.refs.length - spec.max_references : 0;
-  const settings: Settings | undefined = model && spec && excess <= 0 && draft.count <= spec.max_count ? {
+  const settings: Settings | undefined = draft.refs.every(isReady) && model && spec && excess <= 0 && draft.count <= spec.max_count ? {
     model_id: model.model_id, size: spec.size, quality: spec.quality, count: draft.count,
     prompt: draft.prompt.trim(), references: draft.refs.map(({ id, version }) => ({ id, version })),
   } : undefined;
@@ -66,7 +66,17 @@ export function ImageStudio({ account }: { account: string }) {
   const [picker, pick] = useState<"edit" | "reference">();
   const local = useRef<HTMLInputElement>(null);
   const [editorKey, restart] = useState(0);
-  const [source, open] = useState<File | Reference>();
+  const [editor, setEditor] = useState<{ source: File | Resource; position: number }>();
+  function open(source: File | Resource, position = source instanceof File ? -1 : refs.findIndex(r => r.id === source.id)) {
+    setEditor({ source, position });
+  }
+  const finishReference = useCallback((key: string, result: UploadResult) => {
+    setDraft(old => ({ ...old, refs: old.refs.map(ref => {
+      if (ref.local?.key !== key) return ref;
+      if (typeof result === "object") return { ...result, local: ref.local };
+      return { name: ref.name, local: ref.local, failed: result === "failed" };
+    }) }));
+  }, []);
   const editing = refs.length > 0;
   const { choices, model, specs, spec, excess, settings } = resolve(models, draft);
   const state = useStudioTask(account, !loading && !uploading && settings ? Array.from({ length: quantity }, () => settings) : []);
@@ -115,7 +125,7 @@ export function ImageStudio({ account }: { account: string }) {
     change({ refs: next, ...(!!next.length !== editing ? { choice: undefined, count: 1 } : {}) });
   }
 
-  async function saveImage(file: File): Promise<Reference> {
+  async function saveImage(file: File): Promise<Resource> {
     const controller = new AbortController();
     uploadController.current = controller;
     try {
@@ -136,12 +146,12 @@ export function ImageStudio({ account }: { account: string }) {
     if (files.some(file => !formats.includes(file.type)))
       return setError("请选择 PNG、JPEG 或 WebP 图片。");
     if (files.some(file => file.size > 20 * 1024 * 1024)) return setError("单张参考图不能超过 20 MiB。");
+    setError("");
     setUploading(true);
-    const next = [...refs];
     try {
       for (const file of files) {
-        next.push(await saveImage(file));
-        changeRefs([...next]);
+        const item = await saveImage(file);
+        setDraft(old => ({ ...old, refs: [...old.refs, item], ...(!old.refs.length ? { choice: undefined, count: 1 } : {}) }));
       }
     } catch (cause) { setError(message(cause)); }
     finally { setUploading(false); }
@@ -165,27 +175,31 @@ export function ImageStudio({ account }: { account: string }) {
           closePicker();
         }} />
       </Dialog>}
-      {source && <ImageEditor key={editorKey} replace={file => { restart(n => n + 1); open(file); }} source={source} account={account} close={() => open(undefined)}
+      {editor && <ImageEditor key={editorKey} replace={file => { restart(n => n + 1); open(file, editor.position); }}
+        source={editor.source} account={account} close={() => setEditor(undefined)}
         canUse={models.some(m => m.operation === "edit")} save={async (file, use) => {
-          const position = source instanceof File ? -1 : refs.findIndex(r => r.id === source.id);
-          if (use && position < 0 && refs.length >= limit) throw Error(limitError);
-          const item = await saveImage(file);
           if (use) {
-            changeRefs(position < 0 ? [...refs, item] : refs.map((r, i) => i === position ? item : r));
+            const { position } = editor;
+            if (position < 0 && refs.length >= limit) throw Error(limitError);
+            if (file.size > 20 * 1024 * 1024) throw Error("单张参考图不能超过 20 MiB。");
+            const item = { name: file.name, local: { key: crypto.randomUUID(), file } };
+            setDraft(old => ({ ...old, ...(!old.refs.length ? { choice: undefined, count: 1 } : {}),
+              refs: position < 0 ? [...old.refs, item] : old.refs.map((r, i) => i === position ? item : r) }));
+            setError("");
             setQuantity(1);
-            setTimeout(() => input.current?.focus(), 0);
-          }
-          open(undefined);
+          } else await saveImage(file);
+          setEditor(undefined);
         }} />}
       <section className="studio-composer" aria-label="图片创作">
         <fieldset disabled={!!state.busy || uploading || loading}>
           {!!refs.length && <div className="studio-refs">
-            {refs.map((ref, i) => <div key={ref.id} className="studio-thumb">
-              <GeneratedImagePreview id={ref.id} name={ref.name} />
+            {refs.map((ref, i) => <div key={ref.local?.key ?? ref.id} className="studio-thumb">
+              {ref.local ? <LocalReference local={ref.local} account={account} finish={finishReference} />
+                : isReady(ref) && <GeneratedImagePreview id={ref.id} name={ref.name} />}
               <span>图 {i + 1}</span>
-              <button aria-label={`编辑图 ${i + 1}`} onClick={() => open(ref)}>编辑</button>
+              <button aria-label={`编辑图 ${i + 1}`} onClick={() => { if (ref.local) open(ref.local.file, i); else if (isReady(ref)) open(ref, i); }}>编辑</button>
               <button type="button" aria-label={`移除图 ${i + 1} ${ref.name}`}
-                onClick={() => changeRefs(refs.filter(item => item.id !== ref.id))}><X size={15} /></button>
+                onClick={() => changeRefs(refs.filter((_, index) => index !== i))}><X size={15} /></button>
             </div>)}
           </div>}
           <div className="studio-writing"><textarea ref={input} aria-label={reviewing ? "提示词预览" : editing ? "修改要求" : "画面描述"} rows={reviewing ? 4 : 2}
@@ -235,7 +249,8 @@ export function ImageStudio({ account }: { account: string }) {
                 studio?.scrollTo(0, 0);
                 studio?.querySelector(".studio-result")?.scrollTo(0, 0);
               } }}>
-              {state.pending ? "正在确认任务" : quote ?
+              {state.pending ? "正在确认任务" : refs.some(r => r.failed) ? "请重试或移除失败的参考图" :
+                !refs.every(isReady) ? "等待参考图就绪" : quote ?
                 <>确认{action} · {quote.total_credits} 积分 <ArrowUp size={15}/></> :
                 settings && !state.error && !uploading && !loading ? "正在计算费用…" : "确认提交"}
             </button>
