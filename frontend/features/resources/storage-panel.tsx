@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Loader2, Plus, RefreshCw } from "lucide-react";
 import { Dialog } from "../../components/ui/dialog";
+import { Tooltip } from "../../components/ui/tooltip";
 import { request } from "../../lib/http/api";
 import { useAuth } from "../auth/session";
 import { formatCredits } from "../../lib/credit-format";
@@ -12,8 +13,8 @@ import "./storage-packages.css";
 const json = (body: unknown) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 const date = (value: string) => new Date(value).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
 
-export function StoragePanel({ userId, onBusyChange }: {
-  userId?: string; onBusyChange?: (busy: boolean) => void;
+export function StoragePanel({ userId, onBusyChange, inlineRefresh = false }: {
+  userId?: string; onBusyChange?: (busy: boolean) => void; inlineRefresh?: boolean;
 }) {
   const { session } = useAuth();
   const admin = Boolean(userId);
@@ -49,12 +50,25 @@ export function StoragePanel({ userId, onBusyChange }: {
     finally { setBusy(false); }
   }
   return <section className="storage-allowances" aria-label="存储与下载额度">
-    <div className="storage-toolbar"><span>{loading ? "正在读取" : ""}</span><button className="secondary" disabled={loading || busy} onClick={() => void load()}><RefreshCw size={16} />刷新</button></div>
-    {error && <p className="auth-error" role="alert">{error}</p>}
+    {!inlineRefresh && <div className="storage-toolbar"><span>{loading ? "正在读取" : ""}</span><button className="secondary" disabled={loading || busy} onClick={() => void load()}><RefreshCw size={16} />刷新</button></div>}
+    {inlineRefresh && loading && !data && <div className="settings-skeleton" role="status" aria-label="正在读取额度"><span /></div>}
+    {error && <p className="auth-error" role="alert">
+      {inlineRefresh ? <>额度更新失败，请重试。{!data && <button className="text-button" onClick={() => void load()}>重试</button>}</> : error}
+    </p>}
     {notice && <p className="auth-success" role="status"><Check size={16} />{notice}</p>}
     {data && <>
-      <dl className="storage-summary"><div><dt>存储空间</dt><dd>{bytes(data.used_bytes)} <small>/ {bytes(data.limit_bytes)}</small></dd></div>
-        <div><dt>剩余下载额度</dt><dd>{bytes(data.download_remaining_bytes)}</dd></div></dl>
+      <div className={inlineRefresh ? "storage-overview" : undefined}>
+        <dl className="storage-summary">
+          <div><dt>存储空间</dt><dd>{bytes(data.used_bytes)} <small>/ {bytes(data.limit_bytes)}</small></dd></div>
+          <div><dt>剩余下载额度</dt><dd>{bytes(data.download_remaining_bytes)}</dd></div>
+        </dl>
+        {inlineRefresh && <Tooltip content="刷新额度">
+          <button className="icon-button" aria-label="刷新额度" aria-busy={loading}
+            disabled={loading || busy} onClick={() => void load()}>
+            <RefreshCw size={16} className={loading ? "spin" : ""} />
+          </button>
+        </Tooltip>}
+      </div>
       <p className="storage-note">每月免费额度于 {date(data.download_resets_at)} 重置。</p>
       {data.download_usage && <p className="storage-note">本月用户下载 {bytes(data.download_usage.user_download)} · 模型读取 {bytes(data.download_usage.model_read)}</p>}
       {data.over_quota_since && <p className="auth-error" role="alert">存储空间已超出额度，暂停新增。请删除不需要的资源或增加额度；持续超额将于 {data.cleanup_due_at ? date(data.cleanup_due_at) : "宽限期结束"} 起清理最早存入的资源。</p>}

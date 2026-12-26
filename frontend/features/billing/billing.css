@@ -4,7 +4,8 @@
 }
 .billing-heading > .icon-button { margin-left: auto; }
 .billing-heading > .primary { flex: none; }
-.modal .recharge-form, .credit-detail { padding: 0 24px 24px; }
+.modal .recharge-form { padding: 20px 24px 24px; }
+.credit-detail { padding: 0 24px 24px; }
 .credit-week { display: grid; grid-template-columns: minmax(120px, auto) minmax(0, 1fr); align-items: center; gap: 16px; border-top: 1px solid var(--line); padding: 28px 0 36px; color: var(--muted); font-size: 13px; }
 .credit-week strong { display: block; color: var(--ink); font-size: 24px; margin-block: 8px; overflow-wrap: anywhere; }
 .credit-bars { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }

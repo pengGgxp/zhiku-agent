@@ -269,7 +269,7 @@ function AccountPage({
                 </form>
               </>
             ) : tab === "storage" ? (
-              <StoragePanel onBusyChange={setBusy} />
+              <StoragePanel inlineRefresh onBusyChange={setBusy} />
             ) : tab === "billing" ? (
               <BillingPanel
                 key={session.user.id}

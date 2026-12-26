@@ -1,4 +1,6 @@
 .modal.modal-settings {
+  /* 与遮罩同层，后打开的充值和购买遮罩才能盖住设置窗口。 */
+  z-index: 40;
   --settings-window-width: 980px;
   --settings-window-height: min(760px, calc(100dvh - 96px));
   --settings-sidebar-width: 192px;
@@ -46,6 +48,10 @@
 .settings-mobile-select { display: none; }
 .settings-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 28px var(--settings-content-padding) 40px; }
 .settings-content { width: 100%; max-width: 800px; margin: 0 auto; }
+.storage-overview { display: flex; align-items: center; gap: 8px; padding-bottom: 20px; border-bottom: 1px solid var(--line); }
+.storage-overview .storage-summary { flex: 1; min-width: 0; padding: 0; border: 0; }
+.storage-overview .icon-button { flex: none; width: 44px; height: 44px; }
+.storage-overview dd small { display: inline-block; }
 .settings-content .account-identity { margin: 0 0 28px; padding: 0; }
 .settings-details { display: grid; margin: 0; }
 .settings-details > div { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 16px; padding: 20px 0; border-bottom: 1px solid var(--line); }
