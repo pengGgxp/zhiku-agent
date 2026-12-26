@@ -1,5 +1,6 @@
 "use client";
 
+import { UpgradeDialog, type UpgradeTarget } from "../knowledge/upgrade-dialog";
 import { LibrarySettings } from "../knowledge/library-settings";
 import { DocumentTable } from "../knowledge/document-table";
 import "../knowledge/knowledge.css";
@@ -128,6 +129,7 @@ export default function KnowledgeWorkspace({ libraryId: libraryIdProp, view: vie
   const selectedId = libraryIdProp ?? (screen === "knowledge" ? params.get("library") ?? "" : "");
   const cachedDocuments = selectedId ? readCachedDocuments(cacheScope, selectedId) : undefined;
   const [documents, setDocuments] = useState<SourceDocument[]>(() => cachedDocuments ?? []);
+  const [upgrade, setUpgrade] = useState<UpgradeTarget>();
   const [checked,setChecked]=useState<string[]>([]);
   const [deleting,setDeleting]=useState<SourceDocument[]>([]);
   const [sort,setSort]=useState("date");
@@ -327,7 +329,7 @@ export default function KnowledgeWorkspace({ libraryId: libraryIdProp, view: vie
   useEffect(() => {
     if (
       !selectedId ||
-      !documents.some((doc) => ["queued", "processing"].includes(doc.status))
+      !documents.some((doc) => ["queued", "processing"].includes(doc.status) || ["queued", "running"].includes(doc.job?.state ?? ""))
     )
       return;
     const timer = setInterval(() => {
@@ -344,7 +346,7 @@ export default function KnowledgeWorkspace({ libraryId: libraryIdProp, view: vie
 
   function openModal(next: "create" | "edit" | "upload") {
     if (next === "upload") {
-      if (selected) uploads.open({ id: selected.id, name: selected.name });
+      if (selected) uploads.open({ id: selected.id, name: selected.name, search_mode: selected.search_mode });
       return;
     }
     setModalError("");
@@ -403,7 +405,7 @@ export default function KnowledgeWorkspace({ libraryId: libraryIdProp, view: vie
   }
   function openReplacement(doc: SourceDocument) {
     setModal(null);
-    if (selected && doc.content_hash) uploads.open({ id: selected.id, name: selected.name, replacement: { id: doc.id, hash: doc.content_hash }, filename: doc.filename });
+    if (selected && doc.content_hash) uploads.open({ id: selected.id, name: selected.name, search_mode: doc.search_mode, replacement: { id: doc.id, hash: doc.content_hash }, filename: doc.filename });
   }
   async function refresh(id: string) {
     if (selectedRef.current === id) setDocumentsRevalidating(true);
@@ -436,6 +438,7 @@ export default function KnowledgeWorkspace({ libraryId: libraryIdProp, view: vie
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          search_mode: new FormData(event.currentTarget as HTMLFormElement).get("search_mode"),
           name: name.trim(),
           description: description.trim() || null,
           tags: tagsInput.split(",").map((tag) => tag.trim()).filter(Boolean),
@@ -678,6 +681,7 @@ export default function KnowledgeWorkspace({ libraryId: libraryIdProp, view: vie
             )}
             {screen === "knowledge" && view === "settings" ? (
               <LibrarySettings key={selected.id} selected={selected} busy={busy} canEdit={canEdit}
+                upgrade={() => setUpgrade({ library: selected })}
                 documents={activeDocuments} unavailable={loading||!!documentError} refresh={loadLibraries}
                 restore={() => void changeLibraryArchive("restore")} archive={() => setConfirmArchive(true)} />
             ) : screen === "knowledge" && view === "retrieval" ? (
@@ -771,6 +775,8 @@ export default function KnowledgeWorkspace({ libraryId: libraryIdProp, view: vie
                 </div>
                 {!!batch.length&&selected.status!=="archived"&&<div className="kb-line kb-batch">
                   <span>已选 {batch.length} 份</span>
+                  {!trash && canEdit && batch.some(doc => doc.search_mode === "economy") &&
+                    <button disabled={busy} onClick={() => setUpgrade({ library: selected, documents: batch })}>升级为智能模式</button>}
                   {!trash&&<button id="kb-ask" disabled={busy||!canAsk} onClick={()=>setSourcePreview({document:batch[0],ask:batch,trigger:"#kb-ask"})}>
                     <MessageSquare size={15}/>{canAsk?"询问 Agent":"最多选择 8 份已就绪文档"}</button>}
                   <button disabled={busy} onClick={()=>trash?void updateDocuments(batch,"restore"):setDeleting(batch)}>{trash?"恢复":"移至回收站"}</button>
@@ -783,6 +789,7 @@ export default function KnowledgeWorkspace({ libraryId: libraryIdProp, view: vie
                   aria-busy={loading || documentsRevalidating}
                 >
                   <DocumentTable loading={loading} visibleDocuments={visibleDocuments} trash={trash}
+                    upgrade={doc => setUpgrade({ library: selected, documents: [doc] })}
                     checked={batch.map(d=>d.id)} setChecked={setChecked}
                     busy={busy} canEdit={canEdit&&selected.status!=="archived"} showDocument={showDocument} updateDocument={(doc,action)=>action==="delete"?setDeleting([doc]):void updateDocuments([doc],action)}
                     updateJob={updateJob} openReplacement={openReplacement} />
@@ -800,7 +807,7 @@ export default function KnowledgeWorkspace({ libraryId: libraryIdProp, view: vie
                       <section className="empty-state document-empty-guide" aria-label="开始使用这个知识库">
                         <h2>这个知识库还没有文档</h2>
                         <p className="document-empty-hint">
-                          导入资料后，系统会解析并建立索引，完成后才能在检索与问答中找到它。
+                          {selected.search_mode === "economy" ? "解析完成后可按关键词检索，也可选择文档升级为智能模式。" : "解析和向量化完成后可使用关键词和语义检索。"}
                         </p>
                         <ol className="document-empty-steps">
                           <li>
@@ -906,6 +913,12 @@ export default function KnowledgeWorkspace({ libraryId: libraryIdProp, view: vie
           </Motion.div>
         )}
       </AnimatePresence>
+      {upgrade && <UpgradeDialog target={upgrade} close={() => setUpgrade(undefined)} complete={count => {
+        setUpgrade(undefined);
+        setChecked([]);
+        setNotice({ text: count ? `已提交 ${count} 份文档升级` : "已更新检索模式" });
+        void refresh(upgrade.library.id).catch(notifyError);
+      }} />}
       {confirmArchive && (
         <ArchiveLibraryDialog name={selected?.name} busy={busy} close={() => setConfirmArchive(false)}
           archive={() => void changeLibraryArchive("archive")} />

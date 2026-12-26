@@ -41,6 +41,7 @@ export function DocumentRowMenu({
   onRetry,
   onCancel,
   onReplace,
+  onUpgrade,
 }: {
   doc: SourceDocument;
   trash: boolean;
@@ -51,6 +52,7 @@ export function DocumentRowMenu({
   onRetry: () => void;
   onCancel: () => void;
   onReplace: () => void;
+  onUpgrade: () => void;
 }) {
   const triggerId = `document-actions-${doc.id}`;
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
@@ -65,7 +67,12 @@ export function DocumentRowMenu({
     { key: "preview", label: "查看原文", icon: <BookOpen size={15} />, run: onPreview },
   ];
   if (!trash && canEdit) {
-    if (retryable) actions.push({ key: "retry", label: "重试处理", icon: <RotateCcw size={15} />, disabled: busy, run: onRetry });
+    if (doc.search_mode === "economy" && doc.status === "ready") {
+      if (!running && doc.job?.failure?.code !== "needs_reconciliation") actions.push({
+        key: "upgrade", label: retryable || jobState === "failed" ? "重试升级" : "升级为智能模式",
+        icon: <RotateCcw size={15} />, disabled: busy, run: onUpgrade,
+      });
+    } else if (retryable) actions.push({ key: "retry", label: "重试处理", icon: <RotateCcw size={15} />, disabled: busy, run: onRetry });
     if (running) actions.push({ key: "cancel", label: "取消处理", icon: <XCircle size={15} />, disabled: busy, run: onCancel });
     actions.push({
       key: "replace",

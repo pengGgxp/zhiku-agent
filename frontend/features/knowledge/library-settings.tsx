@@ -14,6 +14,7 @@ export function LibrarySettings({
   refresh,
   restore,
   archive,
+  upgrade,
 }: {
   selected: KnowledgeBase;
   busy: boolean;
@@ -23,6 +24,7 @@ export function LibrarySettings({
   refresh: () => Promise<unknown>;
   restore: () => void;
   archive: () => void;
+  upgrade: () => void;
 }) {
   const [edit, setEdit] = useState<Field>();
   const [text, setText] = useState("");
@@ -62,6 +64,15 @@ export function LibrarySettings({
   }
   return (
     <section className="kb-config" aria-label="知识库设置">
+      <h2>检索模式</h2>
+      <div className="kb-field">
+        <span>新文档</span>
+        <div>{selected.search_mode === "smart" ? "智能模式" : "经济模式"}
+          <p>{selected.search_mode === "smart" ? "支持语义和关键词检索，向量化和模型重排按用量计费。" : "仅关键词检索，可按篇升级。解析、存储和问答仍按用量计费。"}</p>
+        </div>
+        {canEdit && !archived && selected.search_mode === "economy" &&
+          <button disabled={busy || unavailable} onClick={upgrade}>整库升级</button>}
+      </div>
       <h2>基本信息</h2>
       {(Object.keys(labels) as Field[]).map((k) => (
         <div key={k} className="kb-field">
@@ -144,7 +155,7 @@ export function LibrarySettings({
             查看 <ChevronDown size={14} />
           </span>
         </summary>
-        <p>平台统一管理解析、切分和索引。检索可结合关键词与语义匹配，实际使用的方式请查看本次检索记录。</p>
+        <p>经济文档只按关键词匹配。智能文档还可按语义匹配并参与模型重排。每次检索的方式可在检索记录中查看。</p>
       </details>
       <div className="kb-field">
         <span>文档状态</span>

@@ -21,7 +21,7 @@ from app.models import (
     Chunk, UserCreditAccount, CreditLedgerEntry, Document, DocumentStatus, DocumentUpload, EmbeddingStatus,
     IngestionJob, JobState, SiteAuditEvent, SiteStorageSettings, UsageEvent, UsagePolicy, User,
 )
-from test_auth import library, register, share, switch
+from test_auth import register, share, switch
 
 
 class FakeCos:
@@ -86,7 +86,7 @@ def direct(accounts, monkeypatch):
     (owner, outsider, _), db = accounts
     identity = register(owner)
     register(outsider, "outsider@example.com")
-    kb = library(owner)
+    kb = UUID(owner.post("/knowledge-bases", json={"name": "上传与索引", "search_mode": "smart"}).json()["id"])
     storage = FakeCos()
     monkeypatch.setattr(uploads, "current_storage", lambda *_: storage)
     monkeypatch.setattr("app.files.operations.storage", lambda _: storage)

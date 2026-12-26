@@ -35,7 +35,9 @@ def latest_document_job(db, document, *, prefer_ready=False):
         (IngestionJob.state == JobState.SUCCEEDED, 1 if ready else 2),
         else_=2 if ready else 1,
     )]
-    if ready:
+    if ready and document.search_mode == "economy":
+        ordering = [case((IngestionJob.upgrade_account_id.is_not(None), 0), else_=1)]
+    elif ready:
         ordering.append(case((IngestionJob.phase == "indexing", 0), else_=1))
     ordering.extend((IngestionJob.created_at.desc(), IngestionJob.updated_at.desc(), IngestionJob.id.desc()))
     return db.scalar(select(IngestionJob).where(
@@ -49,11 +51,14 @@ def stop_ingestion_job(db, document, job, reason):
     if job.state == JobState.RUNNING:
         running_chunks = [chunk for chunk in document.chunks
                           if chunk.embedding_status == EmbeddingStatus.RUNNING]
-        if running_chunks:
-            if not job.embedding_submitting:
-                release_embedding_hold(db, document.knowledge_base.account_id, job.id)
-            for chunk in running_chunks:
-                chunk.embedding_status, chunk.embedding_error = EmbeddingStatus.FAILED, reason
+        if job.upgrade_account_id and (job.embedding_target or {}).get("type") == "managed":
+            from ..search_usage import reconcile_interrupted_embedding
+            reconcile_interrupted_embedding(db, job.upgrade_account_id, job.metering_id or job.id,
+                                             job.id, uncertain=job.embedding_submitting)
+        elif (running_chunks or job.upgrade_account_id) and not job.embedding_submitting:
+            release_embedding_hold(db, document.knowledge_base.account_id, job.id)
+        for chunk in running_chunks:
+            chunk.embedding_status, chunk.embedding_error = EmbeddingStatus.FAILED, reason
         if job.phase == "parsing" and document_failures.uncertain_submission(document):
             job.failure = document_failures.failure("parsing", "needs_reconciliation",
                 "付费解析请求结果需要核对，暂不能重复提交", request_id=str(job.metering_id or job.id))
@@ -123,6 +128,8 @@ def retry_job(
     old_job, document = lock_ingestion_job(db, job_id, access)
     if document.status == DocumentStatus.DELETED:
         raise HTTPException(status_code=409, detail="请先恢复文档，再重试处理")
+    if old_job.upgrade_account_id or (document.search_mode == "economy" and document.status == DocumentStatus.READY):
+        raise HTTPException(409, "请在文档列表确认费用后重试升级")
     existing = db.scalar(select(IngestionJob).where(IngestionJob.retry_of == old_job.id))
     if existing is not None:
         return existing
