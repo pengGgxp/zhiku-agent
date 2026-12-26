@@ -2,14 +2,14 @@
 .document-modes button { min-height: 32px; padding: 0 16px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 13px; }
 .document-modes button:hover { color: var(--ink); }
 .document-modes button[aria-pressed=true] { background: var(--surface); color: var(--ink); font-weight: 600; }
-.document-modes button:focus-visible, .document-table:focus-visible { outline: 2px solid var(--focus-ring); }
+.document-modes button:focus-visible, .markdown-reading-table:focus-visible { outline: 2px solid var(--focus-ring); }
 .document-more { display: block; margin: 16px auto; }
 .document-markdown { box-sizing: border-box; max-width: var(--reading-width); margin: 0 auto; padding: clamp(18px, 4vw, 40px); background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; font-size: 15px; line-height: 1.85; overflow-wrap: anywhere; }
 .document-markdown :is(h1,h2,h3,h4,h5,h6) { margin: 1.6em 0 .6em; line-height: 1.4; font-weight: 650; }
 .document-markdown :is(h1,h2) { border-bottom: 1px solid var(--line); padding-bottom: .35em; }
 .document-markdown h1 { font-size: 1.75em; }
 .document-markdown h2 { font-size: 1.4em; }
-.document-markdown :is(p,ul,ol,pre,blockquote,.document-table) { margin: 0 0 1em; }
+.document-markdown :is(p,ul,ol,pre,blockquote,.markdown-reading-table) { margin: 0 0 1em; }
 .document-markdown :is(ul,ol) { padding-inline-start: 1.6em; }
 .document-markdown ul { list-style: disc; }
 .document-markdown ol { list-style: decimal; }
@@ -21,11 +21,11 @@
 .document-markdown a { color: var(--brand); text-decoration: underline; text-underline-offset: 3px; }
 .document-markdown hr { margin: 1.6em 0; border: 0; border-top: 1px solid var(--line); }
 .document-markdown code { padding: .15em .35em; background: var(--surface-muted); border-radius: 4px; font-size: .9em; }
-.document-markdown pre, .document-table { overflow-x: auto; border-radius: 6px; }
+.document-markdown pre, .markdown-reading-table { overflow-x: auto; border-radius: 6px; }
 .document-markdown pre { background: var(--surface-muted); padding: 16px; white-space: pre; line-height: 1.6; }
 .document-markdown pre code { padding: 0; }
-.document-table table { width: 100%; border-collapse: collapse; font-size: .94em; }
-.document-table :is(th,td) { min-width: 6em; border: 1px solid var(--line); padding: 8px 12px; }
-.document-table th { background: var(--surface-muted); }
+.markdown-reading-table table { width: 100%; border-collapse: collapse; font-size: .94em; }
+.markdown-reading-table :is(th,td) { min-width: 6em; border: 1px solid var(--line); padding: 8px 12px; }
+.markdown-reading-table th { background: var(--surface-muted); }
 .document-markdown > :first-child { margin-top: 0; }
 .document-markdown > :last-child { margin-bottom: 0; }

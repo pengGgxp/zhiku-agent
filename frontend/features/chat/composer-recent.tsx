@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import type { Conversation } from "./conversation-types";
 
 // 只记录标识；名称和可见性始终取自本次加载的知识库列表。
-function recentIds(user: string): string[] {
+export function recentIds(user: string): string[] {
   try {
     const ids = JSON.parse(localStorage.getItem(`youpu-recent-libraries:${user}`) ?? "[]");
     return Array.isArray(ids) ? ids.filter(id => typeof id === "string") : [];

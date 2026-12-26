@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { ChevronLeft, ChevronRight, Download, File, FileText, ImageIcon, Loader2, Maximize, Minus, Plus, RotateCcw } from "lucide-react";
 import { downloadFile } from "../../lib/http/api";
 import { Modal } from "../../components/ui/modal";
@@ -213,6 +214,7 @@ function OfficePage({ reader, page, zoom, onCount, onError }: PageProps) {
 
 type ViewerProps = {
   embedded?: boolean;
+  downloadTarget?: HTMLElement | null;
   file: FileReference;
   gallery?: FileReference[];
   imageActions?: (file: FileReference) => ReactNode;
@@ -254,7 +256,7 @@ function formatBytes(value: number) {
   return `${value} B`;
 }
 
-function FileViewer({ file, scope, onClose, embedded, restoreFocusSelector, renderParsedView, fileMeta, initialPage = 1, navigation, imageActions }: ViewerProps & { navigation?: ReactNode }) {
+function FileViewer({ file, scope, onClose, embedded, downloadTarget, restoreFocusSelector, renderParsedView, fileMeta, initialPage = 1, navigation, imageActions }: ViewerProps & { navigation?: ReactNode }) {
   const [view, setView] = useState("original");
   const parsed = view === "parsed";
   const [attempt, setAttempt] = useState(0), [error, setError] = useState(""), [url, setUrl] = useState(""), [text, setText] = useState<string | null>(null), [truncated, setTruncated] = useState(false);
@@ -286,8 +288,11 @@ function FileViewer({ file, scope, onClose, embedded, restoreFocusSelector, rend
   const name = (embedded && reader?.access.filename) || file.name.split("/").pop() || file.name;
   const meta = (reader ? [kindLabel[kind ?? ""] ?? "文件", formatBytes(reader.access.size_bytes)]
     : [fileMeta?.type, fileMeta?.size]).filter(Boolean).join(" · ");
-  const download = <button type="button" className="file-download" aria-label="下载原文件"
-    onClick={() => void downloadFile(fileDownload(file), name).catch(() => setDownloadError("下载失败，请重试"))}>
+  const onDownload = () => {
+    setDownloadError("");
+    void downloadFile(fileDownload(file), name).catch(() => setDownloadError("下载失败，请重试"));
+  };
+  const download = <button type="button" className="file-download" aria-label="下载原文件" onClick={onDownload}>
     <Download size={17} aria-hidden="true" /><span>下载原文件</span></button>;
   const tools = <div className="file-viewer-tools">
     {navigation}
@@ -331,7 +336,15 @@ function FileViewer({ file, scope, onClose, embedded, restoreFocusSelector, rend
                   </div>}
   </>;
   if (embedded) return <>
-    <div className="embedded-file-heading"><strong title={name}>{name}</strong>{actions}</div>
+    {downloadTarget === undefined
+      ? <div className="embedded-file-heading"><strong title={name}>{name}</strong>{actions}</div>
+      : <>
+          {downloadTarget && reader && !failure && kind !== "unsupported" && createPortal(
+            <Tool label="下载原文件" onClick={onDownload}><Download size={16} /></Tool>, downloadTarget
+          )}
+          {(navigation || (reader && !failure && (paged || kind === "image"))) &&
+            <div className="embedded-file-heading">{tools}</div>}
+        </>}
     {original}
     {downloadError && <p className="file-download-error" role="alert">{downloadError}</p>}
   </>;

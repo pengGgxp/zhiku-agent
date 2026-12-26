@@ -3,7 +3,8 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { CircleAlert, FileText, Loader2 } from "lucide-react";
 import { ApiError, isTemporary, request } from "../../lib/http/api";
-import { DocumentReader } from "../resources/document-reader";
+import { ReadingText } from "./reading-text";
+import type { Passage } from "./passage";
 
 interface ParsedDocument {
   status: string;
@@ -18,7 +19,7 @@ type ParsedState =
   | { kind: "result"; value: ParsedDocument }
   | { kind: "error"; message: string; retryable: boolean };
 
-export function ParsedDocumentView({ id, active }: { id: string; active: boolean }) {
+export function ParsedDocumentView({ id, active, match }: { id: string; active: boolean; match?:Passage }) {
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<ParsedState>({ kind: "loading" });
   const reading = useRef<HTMLDivElement>(null);
@@ -72,7 +73,7 @@ export function ParsedDocumentView({ id, active }: { id: string; active: boolean
   if (status !== "deleted" && text?.trim()) return <div ref={reading} className="file-viewer-reading"
     onScroll={event => { if (active) scrollTop.current = event.currentTarget.scrollTop; }}>
     {content_origin === "ai_assisted" && <p className="file-viewer-note">AI 辅助生成</p>}
-    <DocumentReader key={id} text={text} />
+    <ReadingText key={id} text={text} match={match} />
   </div>;
 
   const processing = status === "queued" || status === "processing";

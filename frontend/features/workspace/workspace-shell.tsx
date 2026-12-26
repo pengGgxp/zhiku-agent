@@ -193,7 +193,7 @@ export function WorkspaceShell({
             </aside>
           )}
         </div>
-        {screen === "chat" && compactInspector && inspectorOpen && (
+        {((screen === "chat" && compactInspector) || screen === "knowledge") && inspectorOpen && (
           <Dialog title="对话详情" fullScreen onClose={() => setInspectorOpen(false)}>
             <div className="workspace-inspector-mobile-target" ref={setInspectorTarget} />
           </Dialog>

@@ -2,7 +2,9 @@
 
 import { FormEvent, useEffect, useRef, useState } from "react";
 import {
-  BookOpen,
+  Files,
+  ChevronDown,
+  ArrowUpRight,
   ChevronRight,
   CircleAlert,
   Copy,
@@ -12,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { request } from "../../../lib/http/api";
+import type { SourceDocument } from "../../workspace/workspace-types";
 import "./retrieval.css";
 
 type TraceResult = {
@@ -22,6 +25,9 @@ type TraceResult = {
   lexical_rank: number | null;
   vector_rank: number | null;
   vector_distance: number | null;
+  fused_score?: number | null;
+  fused_rank?: number | null;
+  rerank_score?: number | null;
 };
 type QueryTrace = {
   id: string;
@@ -39,6 +45,7 @@ type RetrievedChunk = {
   id: string;
   document_id: string;
   ordinal: number;
+  version_number?: number | null;
   text: string;
   token_count: number;
   char_start: number;
@@ -55,12 +62,9 @@ type Retrieval = {
     filename: string;
   }[];
 };
-type SourcePreview = {
-  filename: string;
-  text: string;
-  detail: string;
-};
 export const RETRIEVAL_MODES: Record<string, string> = {
+  bm25: "关键词检索",
+  bm25_fallback: "关键词回退",
   hybrid: "混合检索",
   lexical: "关键词检索",
   lexical_fallback: "关键词回退",
@@ -72,13 +76,31 @@ function RankMetrics({ result }: { result: TraceResult }) {
   return (
     <dl className="rank-metrics">
       <div>
-        <dt>RRF 分数</dt>
-        <dd>{result.score.toFixed(5)}</dd>
+        <dt>{result.fused_score == null ? "检索分数" : "融合分数"}</dt>
+        <dd>{(result.fused_score ?? result.score).toFixed(5)}</dd>
       </div>
       <div>
         <dt>关键词排名</dt>
         <dd>{result.lexical_rank ?? "—"}</dd>
       </div>
+      {result.fused_rank != null && (
+        <div>
+          <dt>融合排名</dt>
+          <dd>{result.fused_rank}</dd>
+        </div>
+      )}
+      {result.rerank_score != null && (
+        <>
+          <div>
+            <dt>重排后排名</dt>
+            <dd>{result.rank}</dd>
+          </div>
+          <div>
+            <dt>重排分数</dt>
+            <dd>{result.rerank_score.toFixed(5)}</dd>
+          </div>
+        </>
+      )}
       <div>
         <dt>向量排名</dt>
         <dd>{result.vector_rank ?? "—"}</dd>
@@ -140,10 +162,10 @@ function TraceSummary({ trace }: { trace: QueryTrace }) {
           浏览器不允许访问剪贴板
         </p>
       )}
-      {trace.retrieval_mode === "lexical_fallback" && (
+      {["lexical_fallback", "bm25_fallback"].includes(trace.retrieval_mode) && (
         <p className="retrieval-warning">
           <CircleAlert size={15} />
-          向量服务暂不可用，本次仅返回关键词检索结果。
+          本次仅返回关键词检索结果。
         </p>
       )}
     </>
@@ -173,15 +195,11 @@ export function TraceInspector({
     request<QueryTrace>(`/traces/${traceId}`, { signal: controller.signal })
       .then((data) => {
         if (controller.signal.aborted) return;
-        if (data.knowledge_base_id !== knowledgeBaseId)
-          throw new Error("检索记录不属于当前知识库");
+        if (data.knowledge_base_id !== knowledgeBaseId) throw new Error("检索记录不属于当前知识库");
         setTrace(data);
       })
       .catch((reason: unknown) => {
-        if (!controller.signal.aborted)
-          setError(
-            reason instanceof Error ? reason.message : "检索记录加载失败",
-          );
+        if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "检索记录加载失败");
       });
     return () => controller.abort();
   }, [traceId, knowledgeBaseId, attempt]);
@@ -190,10 +208,7 @@ export function TraceInspector({
       {error ? (
         <div className="retrieval-error" role="alert">
           {error}
-          <button
-            className="secondary"
-            onClick={() => setAttempt((value) => value + 1)}
-          >
+          <button className="secondary" onClick={() => setAttempt((value) => value + 1)}>
             重试
           </button>
         </div>
@@ -213,10 +228,10 @@ export function TraceInspector({
               <span>召回 {trace.result_count} 条</span>
             </div>
           </div>
-          {trace.retrieval_mode === "lexical_fallback" && (
+          {["lexical_fallback", "bm25_fallback"].includes(trace.retrieval_mode) && (
             <p className="retrieval-warning">
               <CircleAlert size={15} />
-              向量服务暂不可用，本次仅返回关键词检索结果。
+              本次仅返回关键词检索结果。
             </p>
           )}
           <h3 className="trace-results-heading">
@@ -277,9 +292,7 @@ export function TraceInspector({
               <code className="chunk-id">{result.chunk_id}</code>
             </div>
           ))}
-          {!trace.results.length && (
-            <p className="retrieval-muted">本次检索没有召回片段</p>
-          )}
+          {!trace.results.length && <p className="retrieval-muted">本次检索没有召回片段</p>}
         </>
       )}
     </div>
@@ -288,11 +301,43 @@ export function TraceInspector({
 
 export function RetrievalPanel({
   knowledgeBaseId,
+  documents,
   onPreview,
 }: {
   knowledgeBaseId: string;
-  onPreview: (preview: SourcePreview) => void;
+  documents: SourceDocument[];
+  onPreview: (doc: SourceDocument, chunk: RetrievedChunk, trigger: string) => void;
 }) {
+  const [ids, setIds] = useState<string[]>([]);
+  const [filter, setFilter] = useState("");
+  const [panel, setPanel] = useState<number | null>(null);
+  const origin = useRef<HTMLButtonElement | null>(null);
+  const scope = useRef<HTMLDetailsElement>(null);
+  const ready = documents.filter((d) => d.status === "ready" && d.is_active && d.searchable !== false);
+  const stale = ids.some((id) => !ready.some((d) => d.id === id));
+  function close() {
+    setPanel(null);
+    origin.current?.focus({ preventScroll: true });
+  }
+  function open(i: number, el: HTMLButtonElement) {
+    origin.current = el;
+    setPanel(i);
+    requestAnimationFrame(() =>
+      document.querySelector<HTMLButtonElement>(".kb-detail button")?.focus({ preventScroll: true }),
+    );
+  }
+  function reset() {
+    setPanel(null);
+    setError("");
+    setRetrieval(null);
+  }
+  useEffect(() => {
+    function outside(e: Event) {
+      if (scope.current && !scope.current.contains(e.target as Node)) scope.current.open = false;
+    }
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, []);
   const [query, setQuery] = useState("");
   const [retrieval, setRetrieval] = useState<Retrieval | null>(null);
   const [loading, setLoading] = useState(false);
@@ -301,164 +346,232 @@ export function RetrievalPanel({
   useEffect(() => () => pending.current?.abort(), []);
   async function search(event: FormEvent) {
     event.preventDefault();
-    if (!query.trim() || loading) return;
+    if (loading) {
+      pending.current?.abort();
+      setLoading(false);
+      return;
+    }
+    if (!query.trim() || stale || !ready.length) return;
+    setPanel(null);
+    if (scope.current) scope.current.open = false;
     const controller = new AbortController();
     pending.current = controller;
     setLoading(true);
     setError("");
     setRetrieval(null);
     try {
-      const data = await request<Retrieval>(
-        `/knowledge-bases/${knowledgeBaseId}/retrieval`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ query: query.trim() }),
-          signal: controller.signal,
-        },
-      );
+      const data = await request<Retrieval>(`/knowledge-bases/${knowledgeBaseId}/retrieval`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: query.trim(), ...(ids.length ? { document_ids: ids } : {}) }),
+        signal: controller.signal,
+      });
       if (!controller.signal.aborted) setRetrieval(data);
     } catch (reason) {
-      if (!controller.signal.aborted)
-        setError(reason instanceof Error ? reason.message : "检索失败，请重试");
+      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "检索失败，请重试");
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
   }
+  const results =
+    retrieval?.results.filter((r) =>
+      ready.some(
+        (d) =>
+          d.id === r.chunk.document_id && (!r.chunk.version_number || r.chunk.version_number === d.version_number),
+      ),
+    ) ?? [];
+  const item = results.find((r) => r.chunk.ordinal >= 0 && retrieval?.results.indexOf(r) === panel);
+  const rankFor = (result: Retrieval["results"][number]) =>
+    retrieval?.trace.results.find((r) => r.chunk_id === result.chunk.id);
+  function original(r: Retrieval["results"][number], id: string) {
+    const doc = ready.find((d) => d.id === r.chunk.document_id);
+    if (doc) onPreview(doc, r.chunk, "#" + id);
+  }
+  const location = (r: Retrieval["results"][number]) =>
+    [
+      r.chunk.heading_path,
+      r.chunk.page_number && `第 ${r.chunk.page_number} 页`,
+      r.chunk.version_number && `v${r.chunk.version_number}`,
+      `片段 ${r.chunk.ordinal + 1}`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
   return (
     <section
-      className="retrieval-view"
-      id="retrieval-view"
+      className="kb-test"
       aria-label="检索测试"
+      onKeyDown={(e) => {
+        if (e.key !== "Escape") return;
+        if (scope.current?.open) {
+          scope.current.open = false;
+          scope.current.querySelector("summary")?.focus();
+        } else if (panel !== null) close();
+      }}
     >
-      <form className="retrieval-search" onSubmit={search}>
-        <label htmlFor="retrieval-query">检索问题</label>
-        <div className="retrieval-search-row">
-          <input
-            id="retrieval-query"
-            maxLength={4000}
-            value={query}
-            placeholder="输入需要检索的问题或关键词"
-            onChange={(event) => setQuery(event.target.value)}
-            disabled={loading}
-          />
-          {loading ? (
-            <button
-              key="cancel"
-              className="secondary"
-              type="button"
-              onClick={(event) => {
-                event.preventDefault();
-                pending.current?.abort();
-                setLoading(false);
+      <div className="kb-results">
+        <form onSubmit={search}>
+          <label>
+            <Search size={17} />
+            <input
+              aria-label="检索问题"
+              placeholder="输入问题或关键词"
+              maxLength={4000}
+              value={query}
+              disabled={loading}
+              onChange={(e) => {
+                reset();
+                setQuery(e.target.value);
               }}
-            >
-              <X size={15} />
-              取消
-            </button>
-          ) : (
+            />
+          </label>
+          <div className="kb-line">
+            <details ref={scope}>
+              <summary>
+                <Files size={15} />
+                {ids.length ? `已选 ${ids.length} 份文档` : "全部文档"}
+                <ChevronDown size={14} />
+              </summary>
+              <div className="kb-scope">
+                <input
+                  type="search"
+                  value={filter}
+                  aria-label="搜索可检索文档"
+                  placeholder="搜索文档"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") e.preventDefault();
+                  }}
+                  onChange={(e) => setFilter(e.target.value)}
+                />
+                <div className="kb-line">
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => {
+                      setIds([]);
+                      reset();
+                      setFilter("");
+                    }}
+                  >
+                    全部文档
+                  </button>
+                  <small>已选 {ids.length} / 8</small>
+                </div>
+                {ready
+                  .filter((d) => d.filename.toLowerCase().includes(filter.trim().toLowerCase()))
+                  .map((d) => (
+                    <label key={d.id}>
+                      <input
+                        type="checkbox"
+                        disabled={loading || (!ids.includes(d.id) && ids.length >= 8)}
+                        checked={ids.includes(d.id)}
+                        onChange={(e) => {
+                          setIds(e.target.checked ? [...ids, d.id] : ids.filter((id) => id !== d.id));
+                          reset();
+                        }}
+                      />
+                      {d.filename}
+                    </label>
+                  ))}
+              </div>
+            </details>
             <button
-              key="search"
-              className="primary"
               type="submit"
-              disabled={!query.trim()}
+              className="primary"
+              disabled={!loading && (!query.trim() || stale || !ready.length)}
             >
-              <Search size={15} />
-              检索
+              {loading ? "取消" : error ? "重试" : "检索"}
+              <ArrowUpRight size={15} />
             </button>
-          )}
-        </div>
-      </form>
-      {error && (
-        <p className="retrieval-error" role="alert">
-          <CircleAlert size={16} />
-          {error}
-        </p>
-      )}
-      {loading && (
-        <div className="retrieval-loading" role="status">
-          <Loader2 size={20} className="spin" />
-          正在检索知识库…
-        </div>
-      )}
-      {!loading && retrieval && (
-        <>
-          <div className="retrieval-heading">
-            <h2>
-              召回结果<span>{retrieval.trace.result_count}</span>
-            </h2>
-            <span className="retrieval-mode">
-              {MODES[retrieval.trace.retrieval_mode] ??
-                retrieval.trace.retrieval_mode}
-            </span>
           </div>
-          <details className="trace-details">
-            <summary>
-              检索记录
-              <ChevronRight size={15} />
-            </summary>
-            <TraceSummary trace={retrieval.trace} />
-          </details>
-          {!retrieval.results.length && (
-            <div className="empty-state">
-              <Search size={29} strokeWidth={1.4} />
-              <h2>没有召回片段</h2>
+        </form>
+        {stale ? (
+          <p role="alert">所选文档状态已变化，请重新选择范围。</p>
+        ) : (
+          documents.length > ready.length && (
+            <p className="kb-muted">{documents.length - ready.length} 份文档未就绪，暂不参与检索</p>
+          )
+        )}
+        {error && <p role="alert">{error}</p>}
+        {loading && <p role="status">正在检索…</p>}
+        {!retrieval && !loading && !error && (
+          <p className="kb-empty">{ready.length ? "输入问题，查看知识库中的相关片段" : "暂无可检索的文档"}</p>
+        )}
+        {retrieval && (
+          <>
+            <div className="kb-line kb-summary">
+              <b>{results.length} 个片段</b>
+              <small>来自 {new Set(results.map((r) => r.chunk.document_id)).size} 份文档</small>
+              <button onClick={(e) => open(-1, e.currentTarget)}>
+                检索记录
+                <ChevronRight size={14} />
+              </button>
             </div>
-          )}
-          <div className="retrieval-results">
-            {retrieval.results.map((result) => {
-              const rank = retrieval.trace.results.find(
-                (item) => item.chunk_id === result.chunk.id,
-              );
+            {retrieval.trace.retrieval_mode.endsWith("_fallback") && <p>本次仅使用关键词检索。</p>}
+            {!results.length && (
+              <p className="kb-empty">没有匹配的片段，试试其他关键词{ids.length ? "或扩大检索范围" : ""}。</p>
+            )}
+            {results.map((r) => {
+              const rank = rankFor(r),
+                i = retrieval.results.indexOf(r),
+                id = "kb-source-" + r.chunk.id;
               return (
-                <article className="retrieval-result" key={result.chunk.id}>
-                  <div className="retrieval-result-heading">
-                    <span className="retrieval-rank">{rank?.rank}</span>
-                    <FileText size={18} />
-                    <h3>{result.filename}</h3>
-                    <button
-                      className="icon-button"
-                      title="查看完整片段"
-                      aria-label={`查看片段 ${rank?.rank}`}
-                      onClick={() =>
-                        onPreview({
-                          filename: result.filename,
-                          text: result.chunk.text,
-                          detail: `${result.chunk.page_number ? `第 ${result.chunk.page_number} 页 · ` : ""}${result.chunk.heading_path ? `${result.chunk.heading_path} · ` : ""}字符 ${result.chunk.char_start}–${result.chunk.char_end} · Chunk ${result.chunk.id}`,
-                        })
-                      }
-                    >
-                      <BookOpen size={17} />
+                <article key={r.chunk.id} className={i === panel ? "current" : ""}>
+                  <button className="kb-hit" onClick={(e) => open(i, e.currentTarget)}>
+                    <small>{rank?.rank ?? i + 1}</small>
+                    <span>
+                      <b>
+                        <FileText size={15} />
+                        {r.filename}
+                      </b>
+                      <small>{location(r)}</small>
+                      <span>{r.chunk.text}</span>
+                    </span>
+                  </button>
+                  <div className="kb-line">
+                    <small>
+                      {[rank?.lexical_rank && "关键词命中", rank?.vector_rank && "语义命中"]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </small>
+                    <button id={id} onClick={() => original(r, id)}>
+                      查看原文
+                      <ArrowUpRight size={14} />
                     </button>
                   </div>
-                  <div className="retrieval-location">
-                    <span>片段 {result.chunk.ordinal + 1}</span>
-                    {result.chunk.page_number && <span>第 {result.chunk.page_number} 页</span>}
-                    <span>
-                      字符 {result.chunk.char_start}–{result.chunk.char_end}
-                    </span>
-                    {result.chunk.heading_path && (
-                      <span>{result.chunk.heading_path}</span>
-                    )}
-                  </div>
-                  <p className="retrieval-excerpt">{result.chunk.text}</p>
-                  {rank && (
-                    <details className="result-details">
-                      <summary>排名详情</summary>
-                      <RankMetrics result={rank} />
-                    </details>
-                  )}
                 </article>
               );
             })}
+          </>
+        )}
+      </div>
+      {retrieval && (panel === -1 || item) && (
+        <aside className="kb-detail">
+          <div className="kb-line">
+            <b>{item ? "片段详情" : "检索记录"}</b>
+            <button aria-label="关闭详情" onClick={close}>
+              <X size={16} />
+            </button>
           </div>
-        </>
-      )}
-      {!loading && !retrieval && !error && (
-        <div className="empty-state retrieval-initial">
-          <Search size={30} strokeWidth={1.4} />
-          <h2>尚无检索记录</h2>
-        </div>
+          {item ? (
+            <>
+              <h3>{item.filename}</h3>
+              <small>{location(item)}</small>
+              <p>{item.chunk.text}</p>
+              <button id="kb-read" onClick={() => original(item, "kb-read")}>
+                查看完整原文
+                <ArrowUpRight size={15} />
+              </button>
+              {rankFor(item) && (
+                <>
+                  <h3>排名分析</h3>
+                  <RankMetrics result={rankFor(item)!} />
+                </>
+              )}
+            </>
+          ) : (
+            <TraceSummary trace={retrieval.trace} />
+          )}
+        </aside>
       )}
     </section>
   );

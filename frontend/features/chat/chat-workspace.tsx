@@ -5,7 +5,7 @@ import { usePendingInputs } from "./use-pending-inputs";
 import { applyMessageEvent, recoveryStatus, upsert } from "./message-stream";
 import { ChatMessage } from "./chat-message";
 import type { Message } from "./message-types";
-import { mentionRanges, mentionToken, pruneMentions, type DraftMention } from "./message-mentions";
+import { appendReadingQuote, mentionRanges, mentionToken, pruneMentions, type DraftMention } from "./message-mentions";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
@@ -110,13 +110,22 @@ type Generation = {
   epoch: number;
 };
 
+export type ReaderChat = {
+  documents: import("./document-mention-menu").MentionDocument[];
+  onCreated: (id: string) => void;
+  quote?: { text: string; focus: boolean; documentId: string };
+  onCitation: (citation: import("./message-types").Citation, messageId: string, fallback: () => void) => void;
+};
+
 export function ChatWorkspace({
+  reader,
   libraries,
   conversationId,
   libraryId,
   libraryLoading,
   libraryError,
 }: {
+  reader?: ReaderChat;
   libraries: Library[];
   conversationId: string | null;
   libraryId: string | null;
@@ -199,7 +208,7 @@ export function ChatWorkspace({
   const restoredModelFor = useRef<string | null>(null);
   const cache = useRef(new Map<string, Conversation>());
   const draftPrefix = `rag-chat-draft:${session.user.id}:`;
-  const draftRouteKey = draftPrefix + (conversationId ?? (libraryId ? `new-library:${libraryId}` : "new"));
+  const draftRouteKey = draftPrefix + (conversationId ?? (reader ? `reader:${reader.documents.map(d=>d.id).join(",")}` : libraryId ? `new-library:${libraryId}` : "new"));
   const draftLibrary = libraryId ? libraries.find(item => item.id === libraryId && item.status !== "archived") : undefined;
   const libraryEntryBlocked = !!libraryId && (libraryLoading || libraryError || !draftLibrary);
   const inputScope = conversation ? `${draftPrefix}${conversation.id}:pending` : `${draftRouteKey}:pending`;
@@ -389,8 +398,16 @@ export function ChatWorkspace({
     try { draft = JSON.parse(sessionStorage.getItem(draftKey.current) ?? "null"); } catch { /* Ignore malformed local drafts. */ }
     // 有草稿就恢复原样，不把已删除的提及再次插入。
     librarySeed.current = libraryId && !draft ? draftRouteKey : null;
-    const text = typeof draft?.text === "string" ? draft.text : "";
-    const mentions = Array.isArray(draft?.mentions) ? draft.mentions : [];
+    let text = typeof draft?.text === "string" ? draft.text : "";
+    const mentions: DraftMention[] = Array.isArray(draft?.mentions) ? draft.mentions : [];
+    if (!conversationId && reader && !text) {
+      for (const doc of reader.documents) {
+        const mention = {...doc, kind:"document" as const};
+        const token = mentionToken(mention);
+        mentions.push({...mention,start:text.length,end:text.length+token.length});
+        text += token + " ";
+      }
+    }
     liveDraft.current = { text, mentions,
       attachments: Array.isArray(draft?.attachments) ? draft.attachments : [],
       scroll: draft?.scroll ?? 0, follow: draft?.follow ?? true };
@@ -425,6 +442,21 @@ export function ChatWorkspace({
       });
     return () => controller.abort();
   }, [conversationId, reloadAttempt, draftPrefix, draftRouteKey, libraryId]);
+  const appliedQuote = useRef<ReaderChat["quote"]>(undefined);
+  useLayoutEffect(() => {
+    const quote = reader?.quote;
+    if (!reader || !quote || appliedQuote.current === quote) return;
+    appliedQuote.current = quote;
+    const source = reader.documents.find(doc => doc.id === quote.documentId);
+    if (!source) return;
+    const { text, mentions } = appendReadingQuote(liveDraft.current,
+      { ...source, kind: "document" }, quote.text);
+    liveDraft.current = { ...liveDraft.current, text, mentions };
+    setQuestion(text);
+    setDocumentMentions(mentions);
+    setCaret(text.length);
+    if (quote.focus) insertionCaret.current = text.length;
+  }, [reader?.quote]);
   useLayoutEffect(() => {
     if (!draftLibrary || libraryEntryBlocked || librarySeed.current !== draftRouteKey) return;
     const mention = { kind: "knowledge_base" as const, id: draftLibrary.id, name: draftLibrary.name };
@@ -720,7 +752,8 @@ export function ChatWorkspace({
         try { sessionStorage.setItem(draftPrefix + current.id, JSON.stringify(liveDraft.current)); } catch { /* Optional persistence. */ }
         try { sessionStorage.removeItem(sourceDraftKey); } catch { /* Optional persistence. */ }
         draftKey.current = nextDraftKey;
-        router.replace(`/?conversation=${encodeURIComponent(current.id)}`, {
+        if (reader) reader.onCreated(current.id);
+        else router.replace(`/?conversation=${encodeURIComponent(current.id)}`, {
           scroll: false,
         });
         if (hasSelectedExtensions(current)) {
@@ -1010,7 +1043,7 @@ export function ChatWorkspace({
   return (
     <CloudComputerProvider
       scope={{ userId: session.user.id, conversationId: conversation?.id ?? null }}>
-      <WorkspaceNavigation>
+      {!reader && <><WorkspaceNavigation>
         <ConversationNavigation screen="chat" history={history} selected={conversationId ?? undefined}
           onNew={newChat} onLeave={saveDraft}
           onRename={item => { setTitle(item.title); setEditing(true); setModalError(""); setSidebar(false); }}
@@ -1035,7 +1068,8 @@ export function ChatWorkspace({
           </button>
         </Tooltip>
       } />
-      <div className={`chat-main${starting ? " chat-start" : ""}`}>
+      </>}
+      <div className={`chat-main${starting && !reader ? " chat-start" : ""}`}>
         {conversationError && <div className="workspace-request-error" role="alert">
           <CircleAlert size={16} /><span>{conversationError}</span>
           <button className="secondary" onClick={() => setReloadAttempt(value => value + 1)}><RefreshCw size={15} />重试</button>
@@ -1060,7 +1094,8 @@ export function ChatWorkspace({
             <div className="chat-transcript">
               {conversation.messages.map(message => (
                 <Fragment key={message.id}>
-                <ChatMessage message={message} conversationId={conversation.id} actions={actions}
+                <ChatMessage message={message} conversationId={conversation.id} actions={reader ? {...actions,
+                  openCitation: (citation, id) => reader.onCitation(citation,id,()=>actions.openCitation(citation,id))} : actions}
                   highlighted={highlightedMessage === message.id}
                   onCopied={() => setNotice({ text: "已复制" })}
                   onFeedback={feedback => setConversation(current => current?.id === conversation.id
@@ -1082,7 +1117,7 @@ export function ChatWorkspace({
           follow.current = true; setLatest(false);
         }}><ArrowDown size={14} />回到最新</button></div>}
         <div className="composer-area">
-          {starting && <h2 className="composer-greeting">今天想完成什么？</h2>}
+          {starting && !reader && <h2 className="composer-greeting">今天想完成什么？</h2>}
           {running && <div className="turn-status">
             <Loader2 size={15} className="spin" aria-hidden="true" />
             <span role="status">
@@ -1275,7 +1310,7 @@ export function ChatWorkspace({
               )}
             </div>
           </form>
-          {starting && !question && !attachments.items.length && !libraryEntryBlocked && !extensionBusy &&
+          {starting && !reader && !question && !attachments.items.length && !libraryEntryBlocked && !extensionBusy &&
             <ComposerRecent user={session.user.id} libraries={libraryLoading || libraryError ? [] : libraries}
               conversations={history.conversations} onChoose={insertReference} />}
           {!starting && <div className="composer-meta">

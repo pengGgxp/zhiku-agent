@@ -15,6 +15,23 @@ export function mentionToken(item: MentionReference) {
     : item.kind === "resource" ? `@资源/${item.path}`
     : `@${item.filename}（${item.knowledge_base_name ?? "知识库"}）`;
 }
+
+export function appendReadingQuote(
+  draft: { text: string; mentions: DraftMention[] },
+  source: Extract<MentionReference, { kind: "document" }>,
+  selection: string,
+) {
+  let text = draft.text;
+  const mentions = [...draft.mentions];
+  if (!mentions.some(item => item.kind === "document" && item.id === source.id)) {
+    if (text && !text.endsWith("\n")) text += "\n";
+    const token = mentionToken(source);
+    mentions.push({ ...source, start: text.length, end: text.length + token.length });
+    text += token;
+  }
+  if (!text.endsWith("\n")) text += "\n";
+  return { text: `${text}> ${selection.replace(/\r\n?|\n/g, "\n> ")}\n`, mentions };
+}
 function mentionTokens(item: MentionReference) {
   return item.kind !== "document" ? [mentionToken(item)]
     : [...new Set([mentionToken(item), `@${item.filename}`])];

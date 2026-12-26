@@ -1,6 +1,7 @@
 import type { FormEvent } from "react";
 import { Archive, Loader2 } from "lucide-react";
 import { Modal } from "../../components/ui/modal";
+import {colors} from "./library-preferences";
 
 export function ArchiveLibraryDialog({ name, busy, close, archive }: {
   name?: string; busy: boolean; close: () => void; archive: () => void;
@@ -23,9 +24,11 @@ export function ArchiveLibraryDialog({ name, busy, close, archive }: {
   );
 }
 
-export function LibraryFormDialog({ mode, busy, name, description, tagsInput, modalError,
+export function LibraryFormDialog({ mode, busy, name, description, tagsInput, modalError,color,setColor,
   setName, setDescription, setTagsInput, close, submit }: {
   mode: "create" | "edit";
+  color:number;
+  setColor:(value:number)=>void;
   busy: boolean;
   name: string;
   description: string;
@@ -41,6 +44,7 @@ export function LibraryFormDialog({ mode, busy, name, description, tagsInput, mo
   return (
     <Modal title={editing ? "编辑知识库" : "新建知识库"} onClose={close} busy={busy}>
       <form className="modal-form" onSubmit={submit}>
+        <div className="kb-colors" role="group" aria-label="图标颜色">{colors.map((c,i)=><button key={c} type="button" style={{background:c}} aria-label={["绿色","蓝色","棕色","紫色","玫红"][i]} aria-pressed={color===i} onClick={()=>setColor(i)}/>)}</div>
         <label>
           名称
           <input
