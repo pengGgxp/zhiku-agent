@@ -53,6 +53,7 @@ def test_create_receipt_survives_response_loss_runtime_rebuild_and_conflicts(sav
     first = execute(e)
     assert first["summary"] == "已创建「项目资料」"
     row = e.db.get(KnowledgeBase, UUID(first["knowledge_base"]["id"]))
+    assert row.search_mode == first["knowledge_base"]["search_mode"] == "economy"
     assert row.account_id == e.access.user_id and row.name == "项目资料"
     assert first["knowledge_base"]["url"] == f"/?library={row.id}&view=documents"
     e.runtime = ExtensionRuntime(e.runtime.factory, e.access, message_id=e.message.id, request_id=e.message.request_id)

@@ -383,6 +383,7 @@ def test_agent_discovery_filters_catalog_and_searches_only_selected_library(clie
     selected_library.name = "needle reference"
     unrelated_library.name = "unrelated reference"
     selected_document = add_document(db, selected_library, "needle evidence")
+    selected_document.search_mode = "economy"
     add_document(db, unrelated_library, "needle unrelated evidence")
     db.commit()
 
@@ -396,10 +397,14 @@ def test_agent_discovery_filters_catalog_and_searches_only_selected_library(clie
                 catalog = json.loads(messages[-1]["content"])
                 assert [item["id"] for item in catalog["knowledge_bases"]] == [str(selected_library.id)]
                 assert [item["id"] for item in catalog["documents"]] == [str(selected_document.id)]
+                assert catalog["documents"][0]["search_mode"] == "economy"
                 return ToolResponse(content=None, tool_calls=[ToolCall(
                     id="search", name="search_knowledge_base",
                     arguments={"query": "needle", "knowledge_base_ids": [str(selected_library.id)]})])
-            evidence = json.loads(messages[-1]["content"])["evidence"]
+            receipt = json.loads(messages[-1]["content"])
+            assert receipt["retrieval_modes"] == {str(selected_library.id): "bm25"}
+            assert "关键词" in receipt["search_hint"]
+            evidence = receipt["evidence"]
             assert {item["knowledge_base_id"] for item in evidence} == {str(selected_library.id)}
             return ToolResponse(content="找到资料。", tool_calls=[])
 

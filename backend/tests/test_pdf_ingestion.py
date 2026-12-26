@@ -562,3 +562,22 @@ def test_batch_interruption_does_not_submit_next_part_or_create_chunks(pdf_job, 
     assert db.get(IngestionJob, job_id).state == JobState.CANCELLED
     assert db.get(Document, doc_id).parsed_text is None
     assert not embedded
+
+
+def test_economy_ocr_is_billed_once_without_indexing(pdf_job, monkeypatch):
+    owner, outsider, db, kb, doc_id, job_id, embedded = pdf_job
+    doc = db.get(Document, doc_id)
+    doc.search_mode = "economy"
+    db.commit()
+    calls = fake_provider(monkeypatch)
+    tasks.process_document.run(str(job_id))
+    tasks.process_document.run(str(job_id))
+    db.expire_all()
+    assert not embedded and calls == [("submit", 2), ("collect", "known-remote-job")]
+    assert doc.status == DocumentStatus.READY
+    assert {chunk.embedding_status for chunk in doc.chunks} == {EmbeddingStatus.SKIPPED}
+    assert [(row.capability, row.units) for row in db.scalars(select(UsageEvent))] == [("ocr_pages", 2)]
+    result = owner.post(f"/knowledge-bases/{kb}/retrieval", json={"query": "needle"}).json()
+    assert {row["chunk"]["page_number"] for row in result["results"]} == {1, 2}
+    assert outsider.get(f"/documents/{doc_id}/chunks").status_code == 404
+    assert owner.post(f"/documents/{doc_id}/reindex").status_code == 409

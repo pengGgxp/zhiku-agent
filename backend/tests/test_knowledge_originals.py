@@ -202,3 +202,52 @@ def test_migration_replays_and_preserves_current_vectors_and_legacy_citations(or
         assert resolve_citation(db, access, {"version_id": str(current.id), "text": current.parsed_text},
             current_chunk)["state"] == "current"
         assert inventory(db, user.id)["used_bytes"] == before["used_bytes"] + deleted.size_bytes
+
+
+def test_economy_restore_and_replace_during_upgrade(accounts, monkeypatch):
+    from app.infra.config import Settings
+    from app.knowledge.ingestion import upgrades
+    from app.knowledge.ingestion.embedding import OpenAICompatibleEmbeddingProvider
+    from app.models import UsagePolicy
+
+    (owner, outsider, _), db = accounts
+    account_id = UUID(register(owner)["user"]["id"])
+    register(outsider, "outsider@example.com")
+    kb = library(owner)
+    db.add(UsagePolicy(account_id=account_id, capability="embedding_tokens", unit="tokens",
+                       unit_size=1000, credits_per_unit=1))
+    db.commit()
+    store, parsing, indexing = MemoryMount(), [], []
+    monkeypatch.setattr("app.files.operations.storage", lambda _: store)
+    monkeypatch.setattr(tasks.process_document, "delay", parsing.append)
+    monkeypatch.setattr(tasks.embed_document, "delay", lambda *ids: indexing.append(ids))
+    settings = Settings(embedding_base_url="https://mock.invalid", embedding_api_key="test", embedding_model="test")
+    monkeypatch.setattr(upgrades, "OpenAICompatibleEmbeddingProvider", lambda: OpenAICompatibleEmbeddingProvider(settings))
+    root = f"/knowledge-bases/{kb}"
+    original = b"orchid reference"
+    response = owner.post(root + "/documents", files={"file": ("paper.txt", original, "text/plain")})
+    doc_id = UUID(response.json()["id"])
+    with Session(db.get_bind()) as worker:
+        pipeline._process_document(tasks.process_document, worker, UUID(parsing[0]), original)
+    db.expire_all()
+    chunk = db.get(Document, doc_id).chunks[0].id
+    assert owner.delete(f"/documents/{doc_id}").status_code == 200
+    assert not owner.post(root + "/retrieval", json={"query": "orchid"}).json()["results"]
+    restored = owner.post(f"/documents/{doc_id}/restore").json()
+    assert restored["searchable"] and restored["search_mode"] == "economy" and not indexing
+    assert db.get(Document, doc_id).chunks[0].id == chunk and len(parsing) == 1
+    scope = {"scope": "documents", "document_ids": [str(doc_id)]}
+    preview = owner.post(root + "/upgrade", json=scope).json()
+    scope["confirmation"] = preview["confirmation"]
+    assert outsider.post(root + "/upgrade", json=scope).status_code == 404
+    assert owner.post(root + "/upgrade", json=scope).status_code == 200
+    replacement = b"lotus reference"
+    assert owner.post(root + "/documents", files={"file": ("paper.txt", replacement, "text/plain")},
+        data={"replace_document_id": str(doc_id), "expected_content_hash": sha(original)}).status_code == 201
+    with Session(db.get_bind()) as worker:
+        pipeline._embed_document(worker, doc_id, UUID(indexing[0][1]))
+        pipeline._process_document(tasks.process_document, worker, UUID(parsing[1]), replacement)
+    db.expire_all()
+    assert db.get(IngestionJob, UUID(indexing[0][1])).state == JobState.CANCELLED
+    assert db.get(Document, doc_id).parsed_text == replacement.decode() and len(indexing) == 1
+    assert owner.post(root + "/upgrade", json=scope).status_code == 409

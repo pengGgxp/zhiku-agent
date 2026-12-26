@@ -700,6 +700,7 @@ class JobState(str, Enum):
 
 
 class EmbeddingStatus(str, Enum):
+    SKIPPED = "skipped"
     PENDING = "pending"
     RUNNING = "running"
     READY = "ready"
@@ -708,6 +709,7 @@ class EmbeddingStatus(str, Enum):
 
 class KnowledgeBase(Base):
     __tablename__ = "knowledge_bases"
+    search_mode: Mapped[str] = mapped_column(String(12), default="economy", server_default="economy")
 
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     account_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
@@ -729,6 +731,7 @@ class KnowledgeBase(Base):
 
 class Document(Base):
     __tablename__ = "documents"
+    search_mode: Mapped[str] = mapped_column(String(12), default="smart", server_default="smart")
 
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     knowledge_base_id: Mapped[UUID] = mapped_column(ForeignKey("knowledge_bases.id"), index=True)
@@ -829,6 +832,7 @@ class Chunk(Base):
 
 class IngestionJob(Base):
     __tablename__ = "ingestion_jobs"
+    upgrade_account_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True))
 
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     document_id: Mapped[UUID] = mapped_column(ForeignKey("documents.id"), index=True)

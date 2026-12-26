@@ -595,3 +595,73 @@ def test_rerank_only_switches_after_a_definite_non_execution(isolated_retrieval_
     else:
         assert snapshot.status == ("outcome_unknown" if attempt_status == "outcome_unknown" else "rejected")
         assert events == []
+
+
+def test_economy_upgrade_and_scoped_billing(isolated_retrieval_client, monkeypatch):
+    from app.models import CreditLedgerEntry, Document, EmbeddingStatus
+
+    client, db, account_id = isolated_retrieval_client
+    with_provider(monkeypatch)
+    library = add_library(db, account_id)
+    root = f"/knowledge-bases/{library.id}"
+    docs = [add_document(db, library, text) for text in ("needle smart", "needle economy")]
+    for doc in docs:
+        doc.original_revision = uuid4()
+        doc.search_mode = "economy"
+        doc.parsed_text = doc.chunks[0].text
+        doc.chunks[0].embedding_status = EmbeddingStatus.SKIPPED
+    db.commit()
+    first, second = [doc.id for doc in docs]
+    chunk_id = docs[0].chunks[0].id
+    for capability in ("embedding", "rerank"):
+        model, _ = configure(db, monkeypatch, capability, f"economy-{capability}")
+        select_default(db, capability, model.id)
+    calls, queue = [], []
+    monkeypatch.setattr("app.tasks.embed_document.delay", lambda *args: queue.append(args))
+
+    def upstream(url, json, **kwargs):
+        calls.append(json)
+        if "documents" in json:
+            assert json["documents"] == ["needle smart"]
+            return httpx.Response(200, json={"results": [{"index": 0, "relevance_score": 1}]})
+        if len(calls) == 1:
+            return httpx.Response(400)
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1, 0, 0]}],
+                                         "usage": {"prompt_tokens": 3}})
+
+    monkeypatch.setattr(httpx, "post", upstream)
+    def ledger():
+        return set(db.scalars(select(CreditLedgerEntry.id).where(CreditLedgerEntry.account_id == account_id)))
+
+    initial = ledger()
+    assert len(client.post(root + "/retrieval", json={"query": "needle"}).json()["results"]) == 2
+    scope = {"scope": "documents", "document_ids": [str(first), str(first)]}
+    def confirm():
+        quote = client.post(root + "/upgrade", json=scope).json()
+        assert quote["count"] == 1 and not quote["changes_default"]
+        return {**scope, "confirmation": quote["confirmation"]}
+
+    body = confirm()
+    assert ledger() == initial and not queue and not calls
+    assert client.post(root + "/upgrade", json=body).status_code == 200
+    assert client.post(root + "/upgrade", json=body).json()["count"] == 0
+    assert len(queue) == 1
+    with pytest.raises(EmbeddingProviderError):
+        pipeline._embed_document(db, first, UUID(queue[0][1]))
+    assert db.get(Document, first).status == DocumentStatus.READY
+    assert len(client.post(root + "/retrieval", json={"query": "needle"}).json()["results"]) == 2
+    assert client.post(root + "/upgrade", json=confirm()).status_code == 200
+    pipeline._embed_document(db, first, UUID(queue[1][1]))
+    upgraded = db.get(Document, first)
+    assert upgraded.search_mode == "smart" and upgraded.chunks[0].id == chunk_id
+    assert db.get(KnowledgeBase, upgraded.knowledge_base_id).search_mode == "economy"
+    assert [call["input"] for call in calls] == [["needle smart"], ["needle smart"]]
+    before = ledger()
+    response = client.post(root + "/retrieval", json={"query": "needle", "document_ids": [str(second)]}).json()
+    assert len(response["results"]) == 1 and response["trace"]["retrieval_mode"] == "bm25"
+    assert ledger() == before and len(calls) == 2
+    mixed = client.post(root + "/retrieval", json={"query": "needle"}).json()
+    assert len(calls) == 4 and len(mixed["results"]) == 2
+    assert {e.capability for e in usage_events(db, account_id, UUID(mixed["trace"]["id"]))} == {"embedding", "rerank"}
+    semantic = client.post(root + "/retrieval", json={"query": "unrelated"}).json()
+    assert [item["chunk"]["id"] for item in semantic["results"]] == [str(chunk_id)]

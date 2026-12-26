@@ -153,6 +153,7 @@ def retrieve_knowledge_base(
     )
     if document_ids is not None:
         lexical_scope += (Document.id.in_(document_ids),)
+    chinese_terms = {term for term in terms if re.search(r"[一-鿿]", term)}
     if terms:
         corpus_rows = db.execute(
             select(Chunk.text, Chunk.token_count)
@@ -165,7 +166,8 @@ def retrieve_knowledge_base(
             rows = db.execute(
                 select(Chunk, Document.filename)
                 .join(Document, Document.id == Chunk.document_id)
-                .where(*lexical_scope, document_vector.op("@@")(query_vector))
+                .where(*lexical_scope, or_(document_vector.op("@@")(query_vector),
+                    *(Chunk.text.icontains(term, autoescape=True) for term in chinese_terms)))
             ).all()
         else:
             # SQLite is used by the unit-test harness only. Production uses
@@ -194,7 +196,7 @@ def retrieve_knowledge_base(
             score = 0.0
             length = max(chunk.token_count, 1)
             for term in terms:
-                frequency = tokens.count(term)
+                frequency = chunk.text.casefold().count(term) if term in chinese_terms else tokens.count(term)
                 if not frequency:
                     continue
                 df = document_frequency[term]
@@ -215,8 +217,9 @@ def retrieve_knowledge_base(
     provider = OpenAICompatibleEmbeddingProvider()
     # 每个空间独立分配向量排名，不能直接比较不同模型的向量距离。
     candidate_limit = max(result_limit, 40)
+    smart_scope = (*lexical_scope, Document.search_mode == "smart")
     vector_lists, embedding_diagnostics = _scoped_vectors(
-        db, lexical_scope, knowledge_base, access, trace_id, query, candidate_limit, provider,
+        db, smart_scope, knowledge_base, access, trace_id, query, candidate_limit, provider,
     ) if terms else ([], [])
     retrieval_mode = "hybrid" if vector_lists else "bm25_fallback" if embedding_diagnostics else "bm25"
 
@@ -259,11 +262,15 @@ def retrieve_knowledge_base(
         live = set(db.scalars(select(Chunk.id).join(Document).where(*lexical_scope,
             Chunk.id.in_(list(fused_ranks)))))
         ordered_results = [item for item in ordered_results if item[0] in live]
+    candidates = []
     if ordered_results:
+        smart_ids = set(db.scalars(select(Chunk.id).join(Document).where(
+            *smart_scope, Chunk.id.in_(list(fused_ranks)))))
+        candidates = [item for item in ordered_results if item[0] in smart_ids][:40]
+    if candidates:
         from app.model_catalog.routing import execute_with_fallback
 
-        candidate_count = min(40, len(ordered_results))
-        candidates = ordered_results[:candidate_count]
+        candidate_count = len(candidates)
         account_id = knowledge_base.account_id
         try:
             quotes = _rerank_quotes(db, account_id)
@@ -283,7 +290,7 @@ def retrieve_knowledge_base(
             def invoke(quote):
                 _check_library(db, access, knowledge_base_id)
                 texts = dict(db.execute(select(Chunk.id, Chunk.text).join(Document).where(
-                    *lexical_scope, Chunk.id.in_(candidate_ids))).all())
+                    *smart_scope, Chunk.id.in_(candidate_ids))).all())
                 if len(texts) != candidate_count:
                     raise RerankProviderError("重排候选已不再可检索")
                 attempt = {"mapping_id": str(quote.mapping_id), "mapping_version": quote.mapping_version,
@@ -313,7 +320,10 @@ def retrieve_knowledge_base(
                 rerank_scores = {candidates[index][0]: score for index, score in outcome.scores.items()}
                 ranked = [candidates[index] for index in outcome.indexes]
                 ranked_ids = set(rerank_scores)
-                ordered_results = ranked + [item for item in ordered_results if item[0] not in ranked_ids]
+                # 只交换智能候选所在的位置，经济文档保留关键词融合名次。
+                reordered = iter(ranked + [item for item in candidates if item[0] not in ranked_ids])
+                slots = set(candidate_ids)
+                ordered_results = [next(reordered) if item[0] in slots else item for item in ordered_results]
     ordered_results = ordered_results[:result_limit]
     db.expire_all()
     _check_library(db, access, knowledge_base_id)
@@ -351,9 +361,9 @@ def retrieve_knowledge_base(
         knowledge_base_id=knowledge_base_id,
         query=query,
         retrieval_mode=retrieval_mode,
-        embedding_provider=provider.status.provider,
-        embedding_model=provider.status.model,
-        embedding_dimension=provider.status.dimension if provider.status.configured else None,
+        embedding_provider=provider.status.provider if embedding_diagnostics else None,
+        embedding_model=provider.status.model if embedding_diagnostics else None,
+        embedding_dimension=provider.status.dimension if embedding_diagnostics and provider.status.configured else None,
         result_count=len(trace_results),
         results=trace_results,
         search_models={"embedding": embedding_diagnostics, "rerank": rerank_diagnostics},

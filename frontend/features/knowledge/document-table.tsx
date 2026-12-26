@@ -25,7 +25,9 @@ export function DocumentTable({
   updateDocument,
   updateJob,
   openReplacement,
+  upgrade,
 }: {
+  upgrade: (doc: SourceDocument) => void;
   loading: boolean;
   checked: string[];
   setChecked: (ids: string[]) => void;
@@ -72,6 +74,10 @@ export function DocumentTable({
         ) : (
           visibleDocuments.map((doc) => {
             const issue = documentIssue(doc);
+            const upgrading = doc.search_mode === "economy" && doc.status === "ready";
+            const mode = doc.search_mode === "smart" ? "智能" : "经济";
+            const progress = !upgrading ? "" : doc.job?.state === "failed" ? " · 升级失败"
+              : doc.job?.state === "queued" ? " · 等待升级" : doc.job?.state === "running" ? " · 升级中" : "";
             return (
               <tr key={doc.id} data-document-row={doc.id}>
                 <td>
@@ -101,7 +107,7 @@ export function DocumentTable({
                       <span className="filename">
                         <strong>{doc.filename}</strong>
                         <small>
-                          {extension(doc.filename)} · {formatBytes(doc.size_bytes)}
+                          {mode}{progress} · {extension(doc.filename)} · {formatBytes(doc.size_bytes)}
                         </small>
                       </span>
                     </button>
@@ -132,6 +138,7 @@ export function DocumentTable({
                     onDelete={() => updateDocument(doc, trash ? "restore" : "delete")}
                     onRetry={() => updateJob(doc, "retry")}
                     onCancel={() => updateJob(doc, "cancel")}
+                    onUpgrade={() => upgrade(doc)}
                     onReplace={() => openReplacement(doc)}
                   />
                 </td>

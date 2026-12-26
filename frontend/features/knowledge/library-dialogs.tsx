@@ -1,4 +1,4 @@
-import type { FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { Archive, Loader2 } from "lucide-react";
 import { Modal } from "../../components/ui/modal";
 import {colors} from "./library-preferences";
@@ -40,6 +40,7 @@ export function LibraryFormDialog({ mode, busy, name, description, tagsInput, mo
   close: () => void;
   submit: (event: FormEvent) => void;
 }) {
+  const [smart, setSmart] = useState(false);
   const editing = mode === "edit";
   return (
     <Modal title={editing ? "编辑知识库" : "新建知识库"} onClose={close} busy={busy}>
@@ -75,6 +76,14 @@ export function LibraryFormDialog({ mode, busy, name, description, tagsInput, mo
             placeholder="例如：产品、技术、内部"
           />
         </label>
+        {!editing && <div className="kb-mode">
+          <div role="group" aria-label="新文档检索模式" className="kb-line">
+            <button type="button" aria-pressed={!smart} onClick={() => setSmart(false)}>经济模式</button>
+            <button type="button" aria-pressed={smart} onClick={() => setSmart(true)}>智能模式</button>
+          </div>
+          <input type="hidden" name="search_mode" value={smart ? "smart" : "economy"} />
+          <p className="confirm-copy">{smart ? "关键词和语义检索。向量化和模型重排按实际用量计费。" : "关键词检索，可按篇升级。解析、存储和问答仍按用量计费。"}</p>
+        </div>}
         {modalError && (
           <p className="form-error" role="alert">
             {modalError}

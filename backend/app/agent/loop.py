@@ -373,7 +373,8 @@ def stream_retrieval_agent(
                             ))
                         rows = db.scalars(select(KnowledgeBase).where(*filters)
                             .order_by(KnowledgeBase.name, KnowledgeBase.id).offset(library_offset).limit(limit + 1)).all()
-                        results = [{"id": str(row.id), "name": row.name} for row in rows[:limit]]
+                        results = [{"id": str(row.id), "name": row.name, "search_mode": row.search_mode}
+                                   for row in rows[:limit]]
                         document_filters = [
                                 checked.visible_libraries(),
                                 KnowledgeBase.status != KnowledgeBaseStatus.ARCHIVED,
@@ -388,7 +389,7 @@ def stream_retrieval_agent(
                             .where(*document_filters)
                             .order_by(Document.updated_at.desc(), Document.id).offset(document_offset).limit(limit + 1)).all()
                         result = {"knowledge_bases": results, "documents": [{
-                            "id": str(document.id), "filename": document.filename,
+                            "id": str(document.id), "filename": document.filename, "search_mode": document.search_mode,
                             "knowledge_base_id": str(document.knowledge_base_id),
                             "knowledge_base_name": library.name,
                         } for document, library in documents[:limit]],
@@ -533,6 +534,7 @@ def stream_retrieval_agent(
                 write(("tool_started", {**activity, "status": "running"}))
                 found: list[tuple[float, dict[str, Any]]] = []
                 retrieval_errors = []
+                retrieval_modes = {}
                 for knowledge_base_id in search_ids:
                     check_active()
                     try:
@@ -557,6 +559,7 @@ def stream_retrieval_agent(
                         retrieval_errors.append({"knowledge_base_id": str(knowledge_base_id), **retrieval})
                         continue
                     check_active()
+                    retrieval_modes[str(knowledge_base_id)] = getattr(retrieval.trace, "retrieval_mode", None)
                     traces.append({
                         "id": str(retrieval.trace.id),
                         "knowledge_base_id": str(knowledge_base_id),
@@ -594,6 +597,8 @@ def stream_retrieval_agent(
                     "query": search_query,
                     "knowledge_base_ids": [str(identifier) for identifier in search_ids],
                     "evidence": all_evidence,
+                    "retrieval_modes": retrieval_modes,
+                    "search_hint": "经济文档只匹配关键词，即使在混合检索中也是如此。可换用原文关键词或读取原件，不要自行升级。",
                     "result_count": len(all_evidence),
                     "notice": "保留原排序的 top_k 候选，按模型预算分页展示，未改写原文位置",
                     **({"errors": retrieval_errors} if retrieval_errors else {}),

@@ -72,6 +72,10 @@ Alembic `0089_unified_model_contract` 不合并目录模型 ID。Chat 按各映�
 
 站点管理员通过 `GET/PUT /site/admin/unified-models/search-defaults` 读取或保存 `{embedding_model_id,rerank_model_id,version}`，两个 ID 都是标准模型 UUID 或 `null`，PUT 必须提供两项。新选择必须声明对应能力、具备可用线路和售价；版本过期返回 409。迁移 `0090_search_model_defaults` 不推断默认模型，初始两项皆为 `null`；存在选择时拒绝降级，管理员可先显式解除选择。
 
-未选择 Embedding 时，新入库沿用环境配置；未选择 Rerank 时不重排。已选模型不可用时不自动切换到其他标准模型、价格或环境线路；重排无法完成时保留原 RRF 顺序。修改默认值不改写既有文档的向量空间，按已有索引做查询；重建可显式迁移至新的空间。
+迁移 `0097_knowledge_modes` 将既有库和文档标为 `smart`，不重建、删除向量或追溯计费。新建库默认 `economy`，也可显式指定 `smart`。`KnowledgeBase.search_mode` 只决定新文档默认值，检索按授权范围内的 `Document.search_mode` 执行。经济切片状态为 `SKIPPED`，文档解析后即 `READY`。备份后迁移；已有经济文档时回退须恢复备份，不能让旧 Worker 自动补建索引。
+
+`POST /knowledge-bases/{id}/upgrade` 先传 `{"scope":"documents","document_ids":["文档 UUID"]}` 或 `{"scope":"library"}` 取得费用预估。用户确认后带原参数及返回的 `confirmation` 再提交。范围、版本或报价变化时重新预估；余额不足返回 402。任务复用原件和切片，按已有空间与批次检查点恢复；仅成功后切换文档模式。`reindex` 仅用于智能文档，不能替代升级确认。
+
+智能文档未选择 Embedding 时，新入库沿用环境配置；未选择 Rerank 时不重排。已选模型不可用时不自动切换到其他标准模型、价格或环境线路；重排无法完成时保留原 RRF 顺序。修改默认值不改写既有文档的向量空间，按已有索引做查询；重建可显式迁移至新的空间。
 
 旧 `Chunk.embedding` 1024 维列保留为 legacy 专用路径，历史向量没有身份时不推断/回填管理模型身份、不与新模型向量混查。新模型使用 nullable `Chunk.catalog_embedding`，其身份记录于 `Document.embedding_space_key` 与 `Document.embedding_space`。`Document.pending_embedding_space`、`Chunk.pending_embedding` 和 `IngestionJob.embedding_target` 暂存显式重建目标；`embedding_rebuild` 标明显式 reindex。重建期间 READY 旧索引仍可检索；同一 revision 的新批次全部成功后，以事务切换 pending→active；失败、取消保留旧 active 空间并可重试。空间 revision/dimension 独立于 CatalogModel 价格 version，价格修改不会重建索引。`QueryTrace.search_models` 记录实际 embedding/rerank 身份与版本。
