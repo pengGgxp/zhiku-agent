@@ -6,7 +6,7 @@ import { applyMessageEvent, recoveryStatus, upsert } from "./message-stream";
 import { QuestionContent, AnswerContent } from "./message-content";
 import type { Message } from "./message-types";
 import { mentionRanges, mentionToken, pruneMentions, type DraftMention } from "./message-mentions";
-import { Fragment, FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   ArrowDown,
@@ -34,10 +34,10 @@ import type { Conversation } from "./conversation-types";
 import { useConversationHistory } from "./use-conversation-history";
 import { useConversationInspector } from "./conversation-inspector";
 import { ApiError, request, streamRequest } from "../../lib/http/api";
-import { ConversationHistory, InlineConversationTitle, type HistoryItem } from "./conversation-history";
+import { InlineConversationTitle } from "./conversation-history";
 import { useAuth } from "../auth/session";
 import { listPublicModels, type PublicModelList } from "../../lib/unified-models";
-import { RenameConversationDialog, DeleteConversationDialog } from "./conversation-dialogs";
+import { ConversationNavigation, updateConversation } from "./conversation-navigation";
 import { generationPhase } from "./generation-phase";
 import { WorkspaceNavigation, useWorkspaceInspector } from "../workspace/workspace-shell";
 import { WorkspaceHeader, WorkspaceSkeleton } from "../workspace/workspace-header";
@@ -191,9 +191,7 @@ export function ChatWorkspace({
   } | null>(null);
   const { clearDetail, resetInspector, openCitation, openTrace, panel } = useConversationInspector(conversationId, conversation);
   const [editing, setEditing] = useState(false);
-  const [renameTarget, setRenameTarget] = useState<HistoryItem | null>(null);
   const [title, setTitle] = useState("");
-  const [deleting, setDeleting] = useState<Conversation | null>(null);
   const [modalBusy, setModalBusy] = useState(false);
   const [modalError, setModalError] = useState("");
   const generation = useRef<Generation | null>(null);
@@ -339,8 +337,8 @@ export function ChatWorkspace({
       error: true,
     });
   }, []);
-  const { conversations, setConversations, historyCursor, historyLoading, historyError, refreshList } =
-    useConversationHistory(session.user.id, conversation, cache);
+  const history = useConversationHistory(session.user.id, conversation, cache);
+  const { setConversations, refreshList } = history;
   const stopGeneration = useCallback(async () => {
     const active = generation.current;
     if (!active) return;
@@ -415,7 +413,7 @@ export function ChatWorkspace({
     const restoreScroll = draft?.scroll ?? 0;
     pendingScroll.current = conversationId && !targetMessage ? { id: conversationId, top: restoreScroll } : null;
     setLoading(!!conversationId && !cached);
-    setEditing(false); setRenameTarget(null);
+    setEditing(false);
     if (conversationId) void request<Conversation>(`/conversations/${encodeURIComponent(conversationId)}`, { signal: controller.signal })
       .then(item => {
         if (!controller.signal.aborted && epoch.current === currentEpoch) {
@@ -900,21 +898,13 @@ export function ChatWorkspace({
       }
     }
   }
-  async function rename(event?: FormEvent) {
-    event?.preventDefault();
-    const target = renameTarget ?? conversation;
+  async function rename() {
+    const target = conversation;
     if (!target) return;
     setModalBusy(true);
     setModalError("");
     try {
-      const updated = await request<Conversation>(
-        `/conversations/${target.id}`,
-        {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ title: title.trim(), revision: target.revision }),
-        },
-      );
+      const updated = await updateConversation(target, { title: title.trim() });
       setConversation((item) =>
         item?.id === updated.id ? { ...item, ...updated } : item,
       );
@@ -923,34 +913,6 @@ export function ChatWorkspace({
       void refreshList();
     } catch (error) {
       setModalError(error instanceof Error ? error.message : "重命名失败");
-    } finally {
-      setModalBusy(false);
-    }
-  }
-  async function pin(item: HistoryItem) {
-    try {
-      const updated = await request<Conversation>(`/conversations/${item.id}`, {
-        method: "PATCH", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pinned: !item.pinned_at, revision: item.revision }),
-      });
-      cache.current.delete(item.id);
-      setConversation(current => current?.id === item.id ? { ...current, ...updated } : current);
-      void refreshList();
-    } catch (error) { report(error); }
-  }
-  async function remove() {
-    if (!deleting) return;
-    setModalBusy(true);
-    setModalError("");
-    try {
-      await request(`/conversations/${deleting.id}`, { method: "DELETE" });
-      cache.current.delete(deleting.id);
-      try { sessionStorage.removeItem(draftPrefix + deleting.id); } catch { /* Optional persistence. */ }
-      if (conversation?.id === deleting.id) newChat();
-      setDeleting(null);
-      void refreshList();
-    } catch (error) {
-      setModalError(error instanceof Error ? error.message : "删除失败");
     } finally {
       setModalBusy(false);
     }
@@ -1017,21 +979,19 @@ export function ChatWorkspace({
     <CloudComputerProvider
       scope={{ userId: session.user.id, conversationId: conversation?.id ?? null }}>
       <WorkspaceNavigation>
-        <Motion.button className="secondary new-chat" onClick={newChat} {...springPress}>
-          <Plus size={16} />
-          新建对话
-        </Motion.button>
-        <ConversationHistory items={conversations} selected={conversationId ?? undefined} libraries={libraries}
-          onSelect={(id, message) => { saveDraft(); setSidebar(false); router.push(`/?conversation=${encodeURIComponent(id)}${message ? `&message=${encodeURIComponent(message)}` : ""}`, { scroll: false }); }}
-          onRename={item => { setRenameTarget(item); setTitle(item.title); setEditing(true); setModalError(""); }}
-          onDelete={item => { setDeleting(conversations.find(value => value.id === item.id) ?? null); setModalError(""); }}
-          onPin={item => void pin(item)} cursor={historyCursor} onMore={() => void refreshList(historyCursor)}
-          busy={historyLoading} error={historyError} retry={() => void refreshList()} />
+        <ConversationNavigation screen="chat" history={history} selected={conversationId ?? undefined}
+          onNew={newChat} onLeave={saveDraft}
+          onRename={item => { setTitle(item.title); setEditing(true); setModalError(""); setSidebar(false); }}
+          onChange={(id, updated) => {
+            cache.current.delete(id);
+            if (updated) setConversation(current => current?.id === id ? { ...current, ...updated } : current);
+            else if (conversation?.id === id) newChat();
+          }} />
       </WorkspaceNavigation>
-      <WorkspaceHeader title={conversation?.title || "新对话"} titleContent={conversation && (!renameTarget || renameTarget.id === conversation.id) ? (
+      <WorkspaceHeader title={conversation?.title || "新对话"} titleContent={conversation ? (
         <InlineConversationTitle title={conversation.title} busy={modalBusy} error={modalError} value={title}
-          editing={editing} onStart={() => { setRenameTarget(conversation); setTitle(conversation.title); setEditing(true); setModalError(""); }}
-          onChange={setTitle} onSave={() => void rename()} onCancel={() => { setEditing(false); setRenameTarget(null); }} />
+          editing={editing} onStart={() => { setTitle(conversation.title); setEditing(true); setModalError(""); }}
+          onChange={setTitle} onSave={() => void rename()} onCancel={() => { setEditing(false); }} />
       ) : undefined} actions={
         <Tooltip content={inspector.open ? "隐藏对话侧栏" : "显示对话侧栏"}>
           <button type="button" className="icon-button" data-chat-inspector-trigger
@@ -1459,14 +1419,6 @@ export function ChatWorkspace({
         )}
       </AnimatePresence>
       {panel}
-      {editing && renameTarget?.id !== conversation?.id && (
-        <RenameConversationDialog title={title} setTitle={setTitle} rename={rename}
-          modalBusy={modalBusy} modalError={modalError} close={() => setEditing(false)} />
-      )}
-      {deleting && (
-        <DeleteConversationDialog title={deleting.title} remove={remove}
-          modalBusy={modalBusy} modalError={modalError} close={() => setDeleting(null)} />
-      )}
     </CloudComputerProvider>
   );
 }

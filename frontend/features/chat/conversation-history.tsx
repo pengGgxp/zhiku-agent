@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Highlight, HighlightItem } from "@animate-ui/react/primitives/effects/highlight";
 import { spring } from "@animate-ui/react/utils/motion";
 import { CalendarDays, Check, Library, Loader2, MoreHorizontal, Paperclip, Pencil, Pin, Search, Trash2, X } from "lucide-react";
+import { useUiStore } from "../workspace/ui-store";
 import { request } from "../../lib/http/api";
 import { Modal } from "../../components/ui/modal";
 import { Tooltip } from "../../components/ui/tooltip";
@@ -40,20 +41,18 @@ function formatHistoryTime(item: HistoryItem) {
   return dateFormat.format(date);
 }
 
-export function ConversationHistory({ items, selected, onSelect, onRename, onDelete, onPin, libraries, cursor, onMore, busy, error, retry }: {
-  items: HistoryItem[]; selected?: string; onSelect: (id: string, message?: string) => void;
+export function ConversationHistory({ children, items, selected, onSelect, onRename, onDelete, onPin, cursor, onMore, busy, error, retry }: {
+  items: HistoryItem[]; selected?: string; onSelect: (id: string) => void;
   onRename: (item: HistoryItem) => void; onDelete: (item: HistoryItem) => void;
-  onPin: (item: HistoryItem) => void; libraries: { id: string; name: string }[];
+  onPin: (item: HistoryItem) => void; children: React.ReactNode;
   cursor: string | null; onMore: () => void; busy: boolean; error: string; retry: () => void;
 }) {
-  const [searchOpen, setSearchOpen] = useState(false);
+  const hidden = useUiStore(state => state.historyHidden);
   const [menu, setMenu] = useState<{ item: HistoryItem; anchor: HTMLButtonElement } | null>(null);
   const [highlightedAction, setHighlightedAction] = useState<string | null>("rename");
   return <>
-    <Motion.button className="history-search-trigger" onClick={() => setSearchOpen(true)} {...springPress}>
-      <Search size={15} /><span>搜索对话</span>
-    </Motion.button>
-    <nav className="conversation-list managed-history" aria-label="历史对话">
+    {children}
+    <nav hidden={hidden} id="recent-chats" className="conversation-list managed-history" aria-label="历史对话">
       {["置顶", "今天", "昨天", "更早"].map(label => {
         const rows = items.filter(item => group(item) === label);
         return rows.length ? <section key={label} aria-label={label}><h2 className="history-heading">{label}</h2>
@@ -177,15 +176,19 @@ export function ConversationHistory({ items, selected, onSelect, onRename, onDel
         </Highlight>
       </Modal>
     )}
-    {searchOpen && <ConversationSearch libraries={libraries} onClose={() => setSearchOpen(false)} onSelect={(id, message) => {
-      setSearchOpen(false); onSelect(id, message);
-    }} />}
   </>;
 }
 
-function ConversationSearch({ libraries, onSelect, onClose }: {
-  libraries: { id: string; name: string }[]; onSelect: (id: string, message?: string) => void; onClose: () => void;
+export function ConversationSearch({ libraries, onSelect, onClose }: {
+  libraries?: { id: string; name: string }[]; onSelect: (id: string, message?: string) => void; onClose: () => void;
 }) {
+  const [options, setOptions] = useState<{ id: string; name: string }[]>([]);
+  useEffect(() => {
+    if (libraries) return;
+    const controller = new AbortController();
+    request<typeof options>("/knowledge-bases", { signal: controller.signal }).then(setOptions).catch(() => setOptions([]));
+    return () => controller.abort();
+  }, [libraries]);
   const [query, setQuery] = useState("");
   const [period, setPeriod] = useState("");
   const [library, setLibrary] = useState("");
@@ -221,8 +224,8 @@ function ConversationSearch({ libraries, onSelect, onClose }: {
   }, [query, period, library, attachments, cursor, attempt]);
   useEffect(() => { results.current?.querySelectorAll<HTMLElement>("[data-search-result]")[active]?.scrollIntoView({ block: "nearest" }); }, [active]);
   const periodOptions = [{ value: "", label: "全部时间" }, { value: "7", label: "最近 7 天" }, { value: "30", label: "最近 30 天" }, { value: "90", label: "最近 90 天" }];
-  const libraryOptions = [{ value: "", label: "全部知识库" }, ...libraries.map(item => ({ value: item.id, label: item.name }))];
-  return <Modal title="搜索对话" onClose={onClose} wide restoreFocusSelector=".history-search-trigger"><div className="conversation-search-panel" onKeyDown={event => {
+  const libraryOptions = [{ value: "", label: "全部知识库" }, ...(libraries ?? options).map(item => ({ value: item.id, label: item.name }))];
+  return <Modal title="搜索对话" onClose={onClose} wide initialFocusSelector='input[type="search"]'><div className="conversation-search-panel" onKeyDown={event => {
     // 筛选浮层经 Portal 渲染，键盘事件仍会沿 React 树冒泡到这里；只处理面板自身的按键。
     if (event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return;
     if (event.nativeEvent.isComposing || !page.items.length) return;
@@ -234,7 +237,7 @@ function ConversationSearch({ libraries, onSelect, onClose }: {
       event.preventDefault(); const item = page.items[active]; onSelect(item.id, item.message_id ?? undefined);
     }
   }}>
-    <label className="conversation-search-input"><Search size={18} aria-hidden="true" /><input autoFocus type="search" maxLength={200}
+    <label className="conversation-search-input"><Search size={18} aria-hidden="true" /><input type="search" maxLength={200}
       placeholder="查找标题或聊天内容" aria-label="查找标题或聊天内容" value={query} onChange={event => setQuery(event.target.value)}
       aria-controls="conversation-search-results" aria-activedescendant={page.items[active] ? `search-${page.items[active].id}` : undefined} />
       {busy && <Loader2 size={16} className="spin" aria-label="正在搜索" />}</label>

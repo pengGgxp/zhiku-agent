@@ -1,12 +1,12 @@
 "use client";
 
 import {
-  ArrowLeft,
+  ArrowLeft, ChevronDown,
   BookOpen,
   Plus,
 } from "lucide-react";
 import { SearchInput } from "../../components/ui/search-input";
-import { useMemo } from "react";
+import { useId, useMemo, useRef } from "react";
 import type {
   KnowledgeBase,
   WorkspaceScreen,
@@ -39,15 +39,26 @@ export function KnowledgeNavigation({
   // 其它库按最近 5 个展示，其余通过「全部知识库」进入目录页。
   const visibleLibraries = useMemo(() => {
     const current = filteredLibraries.find((library) => library.id === selected?.id);
-    const others = filteredLibraries.filter((library) => library.id !== selected?.id).slice(0, 5);
+    const others = filteredLibraries.filter((library) => library.id !== selected?.id).slice(0, librarySearch.trim() ? undefined : 5);
     return current ? [current, ...others] : others;
-  }, [filteredLibraries, selected?.id]);
-  return (
-    <div className="panel-stack">
-      {/* 上段：层级返回。返回上级表达的是层级而非同级选项，因此与下方的
-          集合列表用 hairline 分开，不再和分区导航混排。 */}
+  }, [filteredLibraries, selected?.id, librarySearch]);
+  const id = useId();
+  const panel = useRef<HTMLDivElement>(null);
+  return <>
+    <h1><button className="library-trigger" popoverTarget={id} onClick={event => {
+      const rect = event.currentTarget.getBoundingClientRect();
+      if (panel.current) {
+        panel.current.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 320))}px`;
+        panel.current.style.top = `${rect.bottom + 6}px`;
+      }
+    }}><span>{selected?.name || "知识库"}</span><ChevronDown size={14} /></button></h1>
+    <div ref={panel} popover="auto" id={id} className="panel-stack library-popover"
+      onToggle={event => {
+        if (event.currentTarget.matches(":popover-open")) event.currentTarget.querySelector("input")?.focus();
+        else onLibrarySearchChange("");
+      }}>
       {screen === "knowledge" && selected && (
-        <button className="panel-item panel-back" onClick={onCatalog}>
+        <button className="panel-item panel-back" onClick={() => { panel.current?.hidePopover(); onCatalog(); }}>
           <ArrowLeft size={16} />
           <span>全部知识库</span>
         </button>
@@ -62,7 +73,7 @@ export function KnowledgeNavigation({
               title="新建知识库"
               aria-label="新建知识库"
               disabled={!canEdit}
-              onClick={onCreateLibrary}
+              onClick={() => { panel.current?.hidePopover(); onCreateLibrary(); }}
             >
               <Plus size={14} />
             </button>
@@ -81,7 +92,7 @@ export function KnowledgeNavigation({
                 key={library.id}
                 className={`panel-item ${library.id === selected?.id ? "selected" : ""}`}
                 aria-current={library.id === selected?.id ? "page" : undefined}
-                onClick={() => onOpenLibrary(library.id)}
+                onClick={() => { panel.current?.hidePopover(); onOpenLibrary(library.id); }}
               >
                 <BookOpen size={16} />
                 <span>{library.name}</span>
@@ -97,13 +108,5 @@ export function KnowledgeNavigation({
         </section>
       )}
     </div>
-  );
+  </>;
 }
-
-/**
- * 知识库目录页的上下文面板：分类入口 + 标签多选筛选。
- *
- * 分类字段尚未进入后端，本轮用固定入口占位；标签从已加载的知识库聚合去重并计数，
- * 点击只更新筛选条件，不触发导航。条目使用原生 button，键盘 Enter/Space 与触控
- * 目标由按钮本身提供，选中态通过 aria-current / aria-pressed 暴露。
- */
