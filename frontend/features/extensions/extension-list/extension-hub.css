@@ -6,11 +6,15 @@
 .hub-side > header { min-height: 66px; padding: 0 16px 0 20px; justify-content: space-between; border-bottom: 1px solid var(--line); }
 .hub-intro { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 85%; gap: 10px; text-align: center; color: var(--text-secondary); overflow-wrap: anywhere; }
 .hub-intro strong { color: var(--ink); font-size: 18px; max-width: 100%; }
-.hub-actions a.icon-button { display: inline-flex; align-items: center; justify-content: center; }
+.hub-menu button:is(:hover, :focus-visible) { background: var(--surface-muted); }
+.hub-status { display: flex; gap: 16px; margin-top: 12px; }
+.hub-status button { font-size: 13px; color: var(--muted); background: none; padding: 0; border: 0; min-height: 36px; }
+.hub-status [aria-pressed="true"] { color: var(--ink); font-weight: 600; }
+.hub-empty p { margin: 10px 0 18px; }
 .hub-side .chat-main > .composer-area { padding: 12px; }
 .hub-side .composer-footer { flex-wrap: wrap; gap: 2px; }
 .hub-side .chat-messages { padding-inline: 16px; }
-.hub-nav a, .hub-back { color: var(--muted); text-decoration: none; padding: 12px 0; font-weight: 500; }
+.hub-nav a { color: var(--muted); text-decoration: none; padding: 12px 0; font-weight: 500; }
 .hub-nav a[aria-current] { color: var(--ink); box-shadow: 0 2px var(--ink); font-weight: 600; }
 .hub-tools { justify-content: space-between; flex-wrap: wrap; }
 .hub-tools > div:first-child { width: min(340px, 100%); }
@@ -38,7 +42,7 @@
   .hub-pin { opacity: 0; }
   .hub-item:hover .hub-pin, .hub-item:focus-within .hub-pin { opacity: 1; }
   .hub-use:hover, .hub-tools button[aria-pressed]:hover { background: var(--surface-muted); }
-  .hub-detail:hover strong, .hub-back:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .hub-detail:hover strong { text-decoration: underline; text-underline-offset: 3px; }
 }
 @container (max-width: 1050px) { .hub-fixed { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @container (max-width: 820px) { .hub-grid { grid-template-columns: minmax(0, 1fr); } }

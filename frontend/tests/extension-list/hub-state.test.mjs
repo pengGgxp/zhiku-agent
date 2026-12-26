@@ -1,6 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { connectionReady, pluginEntry } from "../../features/extensions/extension-list/hub-state.ts";
+import { connectionReady, hubHref, hubLocation, pluginEntry } from "../../features/extensions/extension-list/hub-state.ts";
+
+test("旧分类链接映射到工作台筛选，返回列表保留搜索但不保留插件详情", () => {
+  assert.deepEqual(hubLocation(""), { kind: "全部", query: "" });
+  const { kind, query } = hubLocation("?tab=plugins&q=A%26B&plugin=example");
+  assert.equal(kind, "插件");
+  assert.equal(hubHref(kind, query), "/extensions?tab=plugins&q=A%26B");
+  assert.equal(hubHref("MCP", "", "pending"), "/extensions?tab=mcp&status=pending");
+  assert.equal(hubHref("全部", "", "pending"), "/extensions");
+  assert.equal(hubLocation("tab=skills").kind, "Skill");
+});
 
 const server = { id: "docs", enabled: true, tools: [{ name: "search" }], allowed_tools: ["search"] };
 const plugin = {

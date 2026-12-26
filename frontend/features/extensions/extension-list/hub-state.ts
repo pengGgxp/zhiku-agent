@@ -7,7 +7,27 @@ export type HubItem = AgentEntry & {
   description: string;
   href: string;
   action?: string;
+  status?: string;
+  keywords?: string;
 };
+
+const kinds = { skills: "Skill", mcp: "MCP", plugins: "插件" } as const;
+
+export function hubLocation(search: string) {
+  const params = new URLSearchParams(search);
+  const tab = params.get("tab");
+  const kind = tab === "skills" || tab === "mcp" || tab === "plugins" ? kinds[tab] : "全部";
+  return { kind, query: params.get("q") ?? "" };
+}
+
+export function hubHref(kind: string, query: string, status = "") {
+  const params = new URLSearchParams();
+  const tab = Object.entries(kinds).find(([, name]) => kind === name)?.[0];
+  if (tab) params.set("tab", tab);
+  if (query) params.set("q", query);
+  if (tab === "mcp" && status) params.set("status", status);
+  return params.size ? `/extensions?${params}` : "/extensions";
+}
 
 export function connectionReady(server: MCPConnection) {
   return server.enabled && server.tools.some(tool => server.allowed_tools.includes(tool.name));
