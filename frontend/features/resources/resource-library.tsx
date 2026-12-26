@@ -4,14 +4,21 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowUp, Check, ChevronRight, Clipboard, Copy, Download, Edit3, Folder, FolderOpen, FolderInput, LayoutGrid, Link2, List, MoreVertical, Pencil, Plus, RefreshCw, Scissors, Trash2, Upload, X } from "lucide-react";
 import { ApiError, downloadFile, request } from "../../lib/http/api";
 import { useAuth } from "../auth/session";
-import { useResourceUploads } from "./upload-progress";
+import { useResourceTransfers } from "./resource-transfers";
 import { Modal } from "../../components/ui/modal";
 import { useAdminChanges } from "../admin/admin-changes";
 import { bytes, type StorageAllowances } from "./storage-types";
 import { SearchInput } from "../../components/ui/search-input";
 import { Tooltip } from "../../components/ui/tooltip";
 import { ResourceNotice } from "./resource-notice";
-import { ResourcePreview, ResourceThumbnail } from "./resource-preview";
+import { ResourceThumbnail } from "./resource-preview";
+import { FolderTree, MessageSquarePlus, HardDrive, FileText, FileSpreadsheet, FileImage, FileArchive, FolderPlus, FilePlus2, ListFilter, ArrowDownWideNarrow } from "lucide-react";
+import { moveSelectionFocus } from "../../components/ui/selection-list";
+import { ResourceTree } from "./resource-tree";
+import { useMarquee } from "./resource-marquee";
+import { ResourceReader } from "./resource-reader";
+import { StoragePanel } from "./storage-panel";
+import { SpaceFiles } from "./space-files";
 import { useResourceFilePreview } from "./resource-file-link";
 import { FilterMenu } from "../../components/ui/filter-menu";
 import { Motion, springChoice } from "../../components/ui/motion";
@@ -24,11 +31,12 @@ import { ResourceDestinationDialog } from "./resource-destination-dialog";
 import { sortDirectoryListing } from "./resource-default-sort";
 import { downloadResourceArchive } from "./resource-archive";
 import "./resource-library.css";
+import "./resource-workspace.css";
 
 export type ResourceFile = { id: string; path: string; content_type: string; size_bytes: number; source: string; updated_at: string; revision?: string; availability?: "pending" | "missing" | "available" };
 /**
  * 目录直列返回的文件条目没有台账 ID：预览和下载直接按路径走，
- * 只有显式编辑或改名才先按路径登记，绝不伪造 UUID。
+ * 显式引用、编辑或改名才按路径登记，绝不伪造 UUID。
  */
 export type DirectResourceFile = Omit<ResourceFile, "id"> & { id?: string };
 type FileItem = DirectResourceFile & { kind: "file"; name: string };
@@ -50,17 +58,34 @@ function itemType(item: Item) {
   return ({ md: "Markdown", txt: "文本文档", pdf: "PDF 文档", doc: "Word 文档", docx: "Word 文档", xlsx: "Excel 表格", csv: "CSV 表格", py: "Python 脚本", js: "JavaScript", ts: "TypeScript", zip: "压缩包" } as Record<string, string>)[extension || ""] || (extension ? `${extension.toUpperCase()} 文件` : "文件");
 }
 
+function ListIcon({ name }: { name: string }) {
+  if (/\.(xlsx?|csv)$/i.test(name)) return <FileSpreadsheet size={20} className="resource-sheet"/>;
+  if (/\.(jpe?g|png|svg|gif|webp)$/i.test(name)) return <FileImage size={20} className="resource-image"/>;
+  if (/\.(zip|rar|7z|gz)$/i.test(name)) return <FileArchive size={20}/>;
+  return <FileText size={20} className={/\.pdf$/i.test(name) ? "resource-pdf" : ""}/>;
+}
+
 export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => Promise<void> }) {
   const { session } = useAuth();
   const [items, setItems] = useState<Item[]>([]), [path, setPath] = useState(""), [query, setQuery] = useState(""), [source, setSource] = useState(""), [sort, setSort] = useState<"name" | "type" | "updated_at">("type");
   const [crumbs, setCrumbs] = useState<{ name: string; path: string }[]>([]), [loading, setLoading] = useState(true), [error, setError] = useState("");
-  const [view, setView] = useState<"grid" | "list">("grid"), [selected, setSelected] = useState<Set<string>>(new Set()), [menu, setMenu] = useState<{ x: number; y: number; item: Item } | null>(null);
+  const [view, setView] = useState<"grid" | "list">("list"), [selected, setSelected] = useState<Set<string>>(new Set()), [menu, setMenu] = useState<{ x: number; y: number; item: Item } | null>(null);
+  const [tree, setTree] = useState(false);
+  const [treeRevision, setTreeRevision] = useState(0);
+  const [space, setSpace] = useState(false);
+  const [organize, setOrganize] = useState(false);
+  const [purchasing, setPurchasing] = useState(false);
+  const [references, setReferences] = useState<ResourceFile[]>([]);
+  const marquee = useMarquee(selected, setSelected);
   const [dialog, setDialog] = useState<"delete" | "edit" | null>(null), [busy, setBusyState] = useState(false);
   const busyRef = useRef(false);
   function setBusy(value: boolean) { busyRef.current = value; setBusyState(value); }
-  // 预览统一按路径打开：台账文件在 ResourcePreview 内用 ID，直列文件用路径，两者共用同一查看器。
+  // 台账文件用 ID，直列文件用路径，两者共用同一查看器。
   const [editor, setEditor] = useState<{ item: ResourceFile; content: string; initialContent: string; revision: string } | null>(null), [clipboard, setClipboard] = useState<{ mode: "copy" | "cut"; paths: string[]; expected: Record<string, string> } | null>(null), [preview, setPreview] = useState<{ path: string; name: string; item?: ResourceFile } | null>(null);
-  const [inlineEdit, setInlineEdit] = useState<{ path: string; value: string; creating?: "directory" | "file" } | null>(null);
+  const [inlineEdit, setInlineEdit] = useState<{
+    path: string; value: string; creating?: "directory" | "file"; error?: string;
+    before?: { trigger: HTMLElement | null; selection: Set<string>; query: string; source: string };
+  } | null>(null);
   // stale-while-revalidate：按浏览目标缓存最近一次内容，切换回来时先显示缓存再静默核对。
   // total 为 null 表示服务端未给总数（OSS 直列），缓存与界面都不得编造。
   // mode 是服务端上次实际返回的分页方式，必须随缓存一起保存：命中缓存后继续加载
@@ -77,7 +102,13 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
   const inlineInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (!inlineEdit || loading) return;
-    const frame = requestAnimationFrame(() => { inlineInput.current?.focus(); inlineInput.current?.select(); });
+    const frame = requestAnimationFrame(() => {
+      const field = inlineInput.current;
+      if (!field) return;
+      field.focus();
+      const end = inlineEdit.creating === "file" && field.value.endsWith(".txt") ? field.value.length - 4 : field.value.length;
+      field.setSelectionRange(0, end);
+    });
     return () => cancelAnimationFrame(frame);
   }, [inlineEdit?.path, loading]);
   const [hasMore, setHasMore] = useState(false), [total, setTotal] = useState<number | null>(0), [loadingMore, setLoadingMore] = useState(false);
@@ -134,11 +165,13 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
       return;
     }
     touchPress.current = null;
+    if (!select && !selectionMode && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+        (event.target as HTMLElement).closest(".resource-item-name")) { void open(item); return; }
     selectItem(item, selectionMode ? { ctrlKey: true, metaKey: false, shiftKey: event.shiftKey } : event);
   }
   useEffect(() => () => cancelLongPress(), []);
   const canWrite = true, scope = session?.user.id ?? "";
-  const uploads = useResourceUploads(scope, () => load(undefined, false, false));
+  const uploads = useResourceTransfers(scope, () => load(undefined, false, false));
   const linkedFile = useResourceFilePreview(scope);
   const openLinkedFile = linkedFile.open;
   useEffect(() => {
@@ -167,6 +200,10 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
 
   async function load(signal?: AbortSignal, append = false, showSkeleton = false) {
     if (activeBrowse.current !== browseKey || (append && (loadedGeneration !== loadGeneration.current || busyRef.current || !hasMore || paginationError))) return;
+    if (!signal && !append) {
+      browseCache.current.clear();
+      setTreeRevision(value => value + 1);
+    }
     activeSelectAll.current?.abort();
     activeLoad.current?.abort();
     const controller = new AbortController();
@@ -289,6 +326,8 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
     cursorTrack.current = null;
     pageModeRef.current = null;
     if (targetChanged) {
+      setInlineEdit(null);
+      setNewMenu(null);
       setSelected(new Set());
       setSelectionMode(false);
       anchorRef.current = null;
@@ -324,15 +363,19 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
     );
     return () => { clearTimeout(timer); controller.abort(); };
   }, [session?.user.id, path, query, source, sort, select]);
-  useEffect(() => { try { setView(localStorage.getItem(`resource-view:${session?.user.id}`) === "list" ? "list" : "grid"); } catch {} }, [session?.user.id]);
+  useEffect(() => { try { setView(localStorage.getItem(`resource-view:${session?.user.id}`) === "grid" ? "grid" : "list"); } catch {} }, [session?.user.id]);
   useEffect(() => {
     if (select || !session) return;
     const controller = new AbortController();
     void request<StorageAllowances>("/storage/allowances", { signal: controller.signal })
       .then(value => !controller.signal.aborted && setQuota(value)).catch(() => {});
     return () => controller.abort();
-  }, [session?.user.id, select, uploads.uploadRevision]);
+  }, [session?.user.id, select, uploads.uploadRevision, space, dialog]);
   useEffect(() => { if (editingAddress) { addressInput.current?.focus(); if (selectAddress.current) addressInput.current?.select(); } }, [editingAddress]);
+  useLayoutEffect(() => {
+    const bar = addressDisplay.current;
+    if (bar && path) bar.scrollLeft = bar.scrollWidth;
+  }, [path, crumbs, editingAddress]);
 
   function editAddress() {
     selectAddress.current = true;
@@ -405,9 +448,27 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
       finally { setBusy(false); }
       return;
     }
-    setPreview({ path: item.path, name: item.name });
+    setPreview({ path: item.path, name: item.name, item: item.id ? item as ResourceFile : undefined });
   }
-  /** 只有需要台账 ID 的显式操作（编辑、改名、选择器）才按路径登记。 */
+  const picked = items.filter((item): item is FileItem => item.kind === "file" && selected.has(item.path));
+  async function ask() {
+    setMenu(null);
+    if (picked.length > 8) {
+      setNotice({ text: "一次最多引用 8 个文件，请减少选择后再提问。" });
+      return;
+    }
+    setBusy(true); setError(""); setNotice(null);
+    const linked: ResourceFile[] = [];
+    try {
+      for (const item of picked) {
+        linked.push(await ensureLinked(item));
+        if (activeBrowse.current !== browseKey) return;
+      }
+      setReferences(linked);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "引用失败，请重试"); }
+    finally { setBusy(false); }
+  }
+  /** 只登记文件信息，不要求正文可读。 */
   async function ensureLinked(item: Item): Promise<ResourceFile> {
     if (item.kind !== "file") throw new Error("文件夹不支持该操作");
     if (item.id) return item as ResourceFile;
@@ -505,21 +566,32 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
     setConflict({ items: conflicts, retry: (choice, resolutions) => retry(choice, Object.fromEntries(conflicts.filter(item => item.revision).map(item => [item.path, item.revision!])), resolutions) });
     return true;
   }
-  function createNew(kind: "directory" | "file") {
+  function createNew(kind: "directory" | "file", trigger: HTMLElement | null = resultsRef.current) {
     if (busy || !canWrite) return;
-    setNewMenu(null); updateQuery("");
+    setNewMenu(null);
+    if (inlineEdit) {
+      inlineInput.current?.focus();
+      return;
+    }
+    if (query) updateQuery("");
+    if (source) setSource("");
     const base = kind === "directory" ? "新建文件夹" : "新建文本文档.txt";
     let name = base, count = 2;
     while (items.some(item => item.name === name)) { name = kind === "file" ? `新建文本文档 (${count++}).txt` : `${base} (${count++})`; }
     // 待命名项只是当前界面的编辑草稿，不伪装成后端数据行，也不占用多选/删除集合。
     const pendingPath = path ? `${path}/${name}` : name;
     setSelected(new Set());
-    setInlineEdit({ path: pendingPath, value: name, creating: kind });
+    setInlineEdit({ path: pendingPath, value: name, creating: kind, before: { trigger, selection: selected, query, source } });
   }
   async function saveInlineEdit() {
-    if (!inlineEdit || busy) return;
+    if (!inlineEdit || busyRef.current) return;
     const value = inlineEdit.value.trim();
-    if (!value) { setError("名称不能为空，请输入文件或文件夹名称"); return; }
+    const showError = (message: string) => {
+      if (inlineEdit.creating) setInlineEdit({ ...inlineEdit, error: message });
+      else setError(message);
+      inlineInput.current?.focus();
+    };
+    if (!value) { showError("请输入名称"); return; }
     const renameTarget = inlineEdit.creating ? null : items.find(value => value.path === inlineEdit.path);
     if (!inlineEdit.creating && !renameTarget) { setInlineEdit(null); return; }
     const basePath = inlineEdit.creating ? inlineEdit.path : renameTarget!.path;
@@ -539,12 +611,31 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
         const linked = await ensureLinked(renameTarget!);
         await request(`/resources/files/${linked.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: linked.path, new_path: newPath, revision: linked.revision, request_id: crypto.randomUUID() }) });
       }
-      setInlineEdit(null); await load(undefined, false, false); setSelected(new Set([newPath])); anchorRef.current = newPath;
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "名称无效或已存在，请修改名称后重试"); }
+      if (activeBrowse.current !== browseKey) return;
+      setInlineEdit(null);
+      await load(undefined, false, false);
+      if (activeBrowse.current !== browseKey) return;
+      setSelected(new Set([newPath])); anchorRef.current = newPath;
+      if (inlineEdit.creating) requestAnimationFrame(() => {
+        resultsRef.current?.querySelector<HTMLElement>(`[data-resource-path="${CSS.escape(newPath)}"]`)?.focus();
+      });
+    } catch (cause) {
+      if (activeBrowse.current === browseKey) showError(cause instanceof Error ? cause.message : "名称无效或已存在，请修改名称后重试");
+    }
     finally { setBusy(false); }
   }
   function cancelInlineEdit() {
+    if (busyRef.current) return;
+    const before = inlineEdit?.before;
     setInlineEdit(null);
+    if (before) {
+      if (!query && !source) {
+        if (before.query) updateQuery(before.query);
+        if (before.source) setSource(before.source);
+        if (!selected.size) setSelected(before.selection);
+      }
+      before.trigger?.focus({ preventScroll: true });
+    }
   }
   function startRename(item: Item) {
     if (!canWrite || busy) return;
@@ -555,10 +646,10 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
     const known = Object.fromEntries(items.filter(item => selected.has(item.path) && item.revision).map(item => [item.path, item.revision!]));
     setClipboard({ mode, paths: [...selected], expected: known }); setMenu(null);
   }
-  async function beginDelete() {
+  async function beginDelete(paths = [...selected]) {
     if (!canWrite || busy) return;
     setMenu(null); setBusy(true); setError("");
-    try { const value = await request<DeletePreview>("/resources/operations/delete-preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ paths: [...selected] }) }); setDeletePreview(value); setDialog("delete"); }
+    try { const value = await request<DeletePreview>("/resources/operations/delete-preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ paths }) }); setDeletePreview(value); setDialog("delete"); }
     catch (cause) { setError(cause instanceof Error ? cause.message : "无法确认删除范围，请刷新后重新选择"); }
     finally { setBusy(false); }
   }
@@ -636,9 +727,10 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
   function closeEditor() { if (editor && editor.content !== editor.initialContent) { setDiscard("close"); return; } setDialog(null); setEditor(null); }
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (dialog || select || menu || destinationPicker?.group === browseKey || conflict || preview || busyRef.current || event.defaultPrevented) return;
+      if (document.querySelector('[role="dialog"]') || dialog || select || menu || destinationPicker?.group === browseKey || conflict || preview || busyRef.current || event.defaultPrevented) return;
       if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable="true"]')) return;
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") { event.preventDefault(); void selectAll(); }
+      if (event.key === "Escape") { setSelected(new Set()); setSelectionMode(false); anchorRef.current = null; }
+      else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") { event.preventDefault(); void selectAll(); }
       else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "c") { event.preventDefault(); copySelection("copy"); }
       else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "x" && canWrite) { event.preventDefault(); copySelection("cut"); }
       else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "v") { event.preventDefault(); void paste(); }
@@ -673,36 +765,46 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
 
   const grid = !select && view === "grid";
   const selectionReady = selected.size > 0 && !busy && loadedGeneration === loadGeneration.current && loadedGroup.current === browseKey;
-  const search = <SearchInput className="resource-search" label="搜索资源" placeholder="搜索资源" value={query} onChange={event => updateQuery(event.target.value)} onClear={() => updateQuery("")} />;
-  const sourceFilter = <FilterMenu label="来源" value={source} onChange={setSource} width={180}
+  const canAsk = selectionReady && picked.length > 0;
+  const askLabel = selected.size > 1 ? `问 Agent（${picked.length} 个文件）` : "问 Agent";
+  const search = <SearchInput className="resource-search" label="搜索资源" placeholder="搜索全部资源" value={query} onChange={event => updateQuery(event.target.value)} onClear={() => updateQuery("")} />;
+  const atRoot = !path && !editingAddress;
+  const sourceFilter = <FilterMenu label="来源" icon={!select && <ListFilter size={17}/>} value={source} onChange={setSource} width={180}
     options={[{ value: "", label: "全部来源" }, ...Object.entries(sources).map(([value, label]) => ({ value, label }))]} />;
   // 新建时的待命名行是界面草稿而不是后端数据：不进入 items、不参与多选/删除/骨架。
   const draft = inlineEdit?.creating ? inlineEdit : null;
-  const creatingDraft = draft ? <div className={`resource-item resource-draft ${grid ? "resource-card" : "resource-row"} resource-item-selected`} aria-label="新建项目">
+  const creatingDraft = draft ? <div className={`resource-item resource-draft ${grid ? "resource-card" : "resource-row"} ${draft.creating === "directory" ? "resource-directory" : ""}`} aria-label="新建项目"
+    onKeyDown={event => {
+      if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+        event.preventDefault(); event.stopPropagation(); cancelInlineEdit();
+      }
+    }}>
     <div className="resource-item-open">
-      <span className="workspace-file-icon" aria-hidden="true">{draft.creating === "directory" ? <Folder size={grid ? 44 : 20} strokeWidth={1.4} /> : <Edit3 size={grid ? 44 : 20} strokeWidth={1.4} />}</span>
+      <span className="workspace-file-icon" aria-hidden="true">{draft.creating === "directory" ? <Folder size={grid ? 44 : 20} strokeWidth={1.4} /> : <FileText size={grid ? 44 : 20} strokeWidth={1.4} />}</span>
       <div className="resource-item-copy">
         <span className="resource-item-name">
-          <input ref={inlineInput} className="resource-inline-input" aria-label="输入新项目名称" autoFocus value={draft.value} onChange={event => setInlineEdit({ ...draft, value: event.target.value })} onClick={event => event.stopPropagation()} onKeyDown={event => {
-            event.stopPropagation();
+          <input ref={inlineInput} className="resource-inline-input" aria-label="输入新项目名称" autoFocus readOnly={busy}
+            aria-invalid={!!draft.error} aria-describedby={draft.error ? "resource-create-error" : undefined}
+            value={draft.value} onChange={event => setInlineEdit({ ...draft, value: event.target.value, error: undefined })} onClick={event => event.stopPropagation()} onKeyDown={event => {
+            if (event.key !== "Escape") event.stopPropagation();
             if (event.nativeEvent.isComposing) return;
             if (event.key === "Enter") { event.preventDefault(); void saveInlineEdit(); }
-            if (event.key === "Escape") { event.preventDefault(); cancelInlineEdit(); }
           }} />
         </span>
-        <span className="resource-item-meta">{draft.creating === "directory" ? "文件夹" : "文本文档"} · 按 Enter 创建</span>
+        {draft.error && <span id="resource-create-error" role="alert">{draft.error}</span>}
       </div>
     </div>
-    {!grid && !select && <><span className="resource-list-type">—</span><span className="resource-list-path">—</span><span className="resource-list-size">—</span><span className="resource-list-date">—</span></>}
     <div className="resource-item-bottom">
       <div className="resource-item-actions">
-        <button type="button" className="icon-button" aria-label="创建" onClick={event => { event.stopPropagation(); void saveInlineEdit(); }}><Check size={16} /></button>
-        <button type="button" className="icon-button" aria-label="取消新建" onClick={event => { event.stopPropagation(); cancelInlineEdit(); }}><X size={16} /></button>
+        <Tooltip content="创建"><button type="button" className="icon-button" aria-label="创建" disabled={busy} onClick={() => void saveInlineEdit()}><Check size={17} /></button></Tooltip>
+        <Tooltip content="取消新建"><button type="button" className="icon-button" aria-label="取消新建" disabled={busy} onClick={cancelInlineEdit}><X size={17} /></button></Tooltip>
       </div>
     </div>
   </div> : null;
   return <div className={`resource-library ${select ? "resource-picker-v2" : "workspace-explorer"}`} onClick={() => setMenu(null)}>
-    {!select && <div className="workspace-address-bar">
+    <div className={select ? undefined : "resource-controls"}>
+    {!select && <div className={`workspace-address-bar ${atRoot ? "resource-root" : ""}`}>
+      <Tooltip content={tree ? "收起目录树" : "展开目录树"}><button className="icon-button" aria-label="目录树" aria-expanded={tree} onClick={() => setTree(!tree)}><FolderTree size={18}/></button></Tooltip>
       <Tooltip content="返回上级（Alt + ↑）"><button type="button" className="icon-button" aria-label="返回上级" disabled={!path || busy} onClick={() => navigateTo(path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "")}><ArrowUp size={18} /></button></Tooltip>
       <div className={`workspace-address ${editingAddress ? "workspace-address-editing" : ""}`}>
         {editingAddress ? <input ref={addressInput} aria-label="地址栏" value={addressDraft} spellCheck={false} autoComplete="off" onChange={event => setAddressDraft(event.target.value)} onBlur={() => setEditingAddress(false)} onKeyDown={event => {
@@ -717,15 +819,12 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
         }}>{(crumbs.length ? crumbs : [{ name: "资源库", path: "" }]).map((crumb, index, entries) => <span key={crumb.path}><button type="button" aria-current={crumb.path === path ? "location" : undefined} onClick={event => { if (event.detail > 1 || crumb.path === path) return; navigateTo(crumb.path); }}>{crumb.name}</button>{index < entries.length - 1 && <ChevronRight size={14} />}</span>)}</div>}
       </div>
       <Tooltip content="复制文件夹地址"><button type="button" className="icon-button" aria-label="复制文件夹地址" onClick={() => void copyFolderAddress()}><Link2 size={17} /></button></Tooltip>
-      {search}
+      {atRoot && search}
     </div>}
+    {!select && !atRoot && search}
     <div className="resource-browser-toolbar" role="group" aria-label={select ? "筛选文件" : "文件操作"}>
       {select ? <>{search}{sourceFilter}</> : <>
-        <div className="workspace-file-commands">
-          <button type="button" className="workspace-command" disabled={!canWrite || busy} aria-expanded={!!newMenu} onClick={event => setNewMenu(event.currentTarget)}><Plus size={17} />新建</button>
-          <input ref={input} type="file" multiple hidden onChange={event => { void uploads.upload(Array.from(event.target.files ?? []), path); event.target.value = ""; }} />
-          <button type="button" className="primary" disabled={!canWrite || busy || uploads.busy} onClick={() => input.current?.click()}><Upload size={16} />上传</button>
-          <span className="workspace-command-divider" aria-hidden="true" />
+        <div className="resource-clipboard">
           <Tooltip content="复制（Ctrl + C）"><button type="button" className="icon-button" disabled={!selected.size || busy} aria-label="复制" onClick={() => copySelection("copy")}><Copy size={17} /></button></Tooltip>
           <Tooltip content="剪切（Ctrl + X）"><button type="button" className="icon-button" disabled={!canWrite || !selected.size || busy} aria-label="剪切" onClick={() => copySelection("cut")}><Scissors size={17} /></button></Tooltip>
           <Tooltip content="粘贴（Ctrl + V）"><button type="button" className="icon-button" disabled={!canWrite || !clipboard?.paths.length || busy} aria-label="粘贴" onClick={() => void paste()}><Clipboard size={17} /></button></Tooltip>
@@ -733,12 +832,21 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
         </div>
       </>}
       <div className="resource-toolbar-tail">
-        {!select && <>{sourceFilter}<FilterMenu label="排序" value={sort} onChange={value => setSort(value as typeof sort)} width={160}
+        {!select && <>{sourceFilter}<FilterMenu label="排序" icon={<ArrowDownWideNarrow size={17}/>} value={sort} onChange={value => setSort(value as typeof sort)} width={160}
           options={[{ value: "type", label: "按类型和名称" }, { value: "name", label: "按名称" }, { value: "updated_at", label: "按修改时间" }]} />
           <div className="resource-view-switch" role="group" aria-label="浏览方式">{(["grid", "list"] as const).map(mode => <Tooltip content={mode === "grid" ? "卡片" : "列表"} key={mode}><button type="button" aria-label={mode === "grid" ? "卡片" : "列表"} aria-pressed={view === mode} onClick={() => { setView(mode); try { localStorage.setItem(`resource-view:${session.user.id}`, mode); } catch {} }}>{mode === "grid" ? <LayoutGrid size={17} /> : <List size={18} />}</button></Tooltip>)}</div>
         </>}
         <Tooltip content="刷新"><button type="button" className="icon-button" aria-label="刷新资源" aria-disabled={loading || revalidating || busy} onClick={() => { if (loading || revalidating || busy) return; void load(undefined, false, false); }}><RefreshCw size={17} className={loading || revalidating ? "spin" : undefined} /></button></Tooltip>
       </div>
+      {!select && <>
+        <div className="workspace-file-commands">
+          <Tooltip content="新建文本文档"><button type="button" className="icon-button" aria-label="新建文本文档" disabled={!canWrite || busy} onClick={event => createNew("file", event.currentTarget)}><FilePlus2 size={18}/></button></Tooltip>
+          <Tooltip content="新建文件夹"><button type="button" className="icon-button" aria-label="新建文件夹" disabled={!canWrite || busy} onClick={event => createNew("directory", event.currentTarget)}><FolderPlus size={18}/></button></Tooltip>
+        </div>
+        <input ref={input} type="file" multiple hidden onChange={event => { void uploads.upload(Array.from(event.target.files ?? []), path); event.target.value = ""; }} />
+        <Tooltip content="上传文件"><button type="button" className="resource-upload" aria-label="上传" disabled={!canWrite || busy} onClick={() => input.current?.click()}><Upload size={16} /><span>上传</span></button></Tooltip>
+      </>}
+    </div>
     </div>
     {!select && <ResourceNotice />}
     {uploads.panel}
@@ -746,6 +854,7 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
     {!select && notice && <div className="resource-operation-notice"><span role="status">{notice.text}</span>{notice.destination !== undefined && <button type="button" className="workspace-command" onClick={() => navigateTo(notice.destination!)}>前往目标目录</button>}<button type="button" className="icon-button" aria-label="关闭提示" onClick={() => setNotice(null)}><X size={16} /></button></div>}
     {!select && (selectionMode || selected.size > 0) && <div className="resource-selection-bar" role="group" aria-label="所选项目操作">
       <span role="status">已选中 {selected.size} 项</span>
+      {picked.length > 0 && <button className="workspace-command" disabled={!canAsk} onClick={() => void ask()}><MessageSquarePlus size={16}/>{askLabel}</button>}
       {!selectionMode && <button type="button" className="workspace-command" disabled={busy} onClick={() => setSelectionMode(true)}>继续多选</button>}
       <button type="button" className="workspace-command" disabled={!selectionReady || !canWrite} onClick={() => chooseDestination("cut")}><FolderInput size={16} />移动到…</button>
       <button type="button" className="workspace-command" disabled={!selectionReady || !canWrite} onClick={() => chooseDestination("copy")}><Copy size={16} />复制到…</button>
@@ -753,10 +862,28 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
       <button type="button" className="workspace-command" disabled={busy} onClick={() => { setSelected(new Set()); setSelectionMode(false); anchorRef.current = null; }}>取消选择</button>
     </div>}
     {(error || paginationError) && <div className="resource-browser-alert" role="alert"><span>{error || paginationError}</span><button type="button" className="secondary" disabled={busy || loading || revalidating} onClick={() => void load(undefined, false, itemsRef.current.length === 0)}>{paginationError ? "刷新" : "重试"}</button></div>}
-    <section ref={resultsRef} className={`resource-browser-results ${grid ? "resource-masonry" : "resource-rows"}`} aria-label="资源内容" role="listbox" aria-multiselectable="true" aria-busy={loading || revalidating || loadingMore} tabIndex={0}>
+    <div className="resource-panes">
+    {tree && <nav className="resource-tree" aria-label="文件夹目录"><ResourceTree key={scope} path="" current={path} navigate={navigateTo} refresh={treeRevision}/></nav>}
+    <section ref={resultsRef} className={`resource-browser-results ${grid ? "resource-masonry" : "resource-rows"}`} aria-label="资源内容" role="listbox" aria-multiselectable="true" aria-busy={loading || revalidating || loadingMore} tabIndex={0}
+      {...(!select && !busy && !inlineEdit ? marquee.handlers : {})}
+      onContextMenu={event => {
+        if (select || busy || (event.target as HTMLElement).closest("article,input")) return;
+        event.preventDefault(); setSelected(new Set()); setMenu(null);
+        const anchor = event.currentTarget.querySelector<HTMLElement>(".resource-blank-anchor")!;
+        anchor.style.left = `${event.clientX}px`; anchor.style.top = `${event.clientY}px`;
+        setNewMenu(anchor);
+      }}
+      onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
+      onDrop={event => {
+        if (!event.dataTransfer.files.length) return;
+        event.preventDefault();
+        if (!select && !busy) uploads.upload(Array.from(event.dataTransfer.files), path);
+      }}>
+      <span className="resource-blank-anchor" />
+      {marquee.box && <div className="resource-marquee" style={marquee.box}/>}
       {!grid && !select && <div className="workspace-list-heading" aria-hidden="true"><span>名称</span><span>类型</span><span>完整路径</span><span>大小</span><span>修改时间</span><span /></div>}
       {loading ? (grid ? <ResourceGridSkeleton /> : <ResourceListSkeleton />) : !items.length && !inlineEdit?.creating && !hasMore && !paginationError ? <div className="resource-browser-empty"><FolderOpen size={36} strokeWidth={1.3} /><h2>{query || source ? "没有找到内容" : "此文件夹为空"}</h2><p>{query || source ? "试试其他关键词或清除筛选" : canWrite ? "新建文件夹或上传文件开始整理" : "此文件夹还没有内容"}</p></div> : <>{creatingDraft}{items.map(item => {
-        const active = selected.has(item.path), editing = inlineEdit?.path === item.path;
+        const active = selected.has(item.path), editing = !inlineEdit?.creating && inlineEdit?.path === item.path;
         const updated = item.updated_at ? new Date(item.updated_at).toLocaleDateString("zh-CN", { month: "short", day: "numeric" }) : "—";
         const rowClass = `resource-item ${grid ? "resource-card" : "resource-row"} ${active ? "resource-item-selected" : ""} ${item.kind === "directory" ? "resource-directory" : ""}`;
         const rowHandlers = {
@@ -770,10 +897,10 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
         };
         const content = <>
           {grid && active && <span className="resource-selection-check" aria-label="已选中"><Check size={14} /></span>}
-          <div className="resource-item-open"><span className="workspace-file-icon" aria-hidden="true">{item.kind === "directory" ? <Folder size={grid ? 44 : 20} strokeWidth={1.4} /> : <ResourceThumbnail item={item} scope={scope} compact={!grid} />}</span>
-            <div className="resource-item-copy"><span className="resource-item-name" title={item.path}>{editing ? <input ref={inlineInput} className="resource-inline-input" aria-label={inlineEdit.creating ? "输入新项目名称" : `重命名 ${item.name}`} autoFocus value={inlineEdit.value} onChange={event => setInlineEdit({ ...inlineEdit, value: event.target.value })} onClick={event => event.stopPropagation()} onKeyDown={event => { event.stopPropagation(); if (event.nativeEvent.isComposing) return; if (event.key === "Enter") { event.preventDefault(); void saveInlineEdit(); } if (event.key === "Escape") { event.preventDefault(); void cancelInlineEdit(); } }} /> : item.name}</span>
+          <div className="resource-item-open"><span className="workspace-file-icon" aria-hidden="true">{item.kind === "directory" ? <Folder size={grid ? 44 : 20} strokeWidth={1.4} /> : grid ? <ResourceThumbnail item={item} scope={scope} /> : <ListIcon name={item.name}/>}</span>
+            <div className="resource-item-copy"><span className="resource-item-name" title={item.path}>{editing ? <input ref={inlineInput} className="resource-inline-input" aria-label={`重命名 ${item.name}`} autoFocus value={inlineEdit.value} onChange={event => setInlineEdit({ ...inlineEdit, value: event.target.value })} onClick={event => event.stopPropagation()} onKeyDown={event => { event.stopPropagation(); if (event.nativeEvent.isComposing) return; if (event.key === "Enter") { event.preventDefault(); void saveInlineEdit(); } if (event.key === "Escape") { event.preventDefault(); void cancelInlineEdit(); } }} /> : item.name}</span>
               <span className="resource-item-meta">{itemType(item)}{item.kind === "file" && ` · ${bytes(item.size_bytes)}`}</span>
-              {(select || query || !grid) && <span className="resource-item-path" title={item.path}>{item.path}</span>}
+              {(select || query) && <span className="resource-item-path" title={item.path}>{item.path}</span>}
             </div>
           </div>
           {!grid && !select && <><span className="resource-list-type">{itemType(item)}</span><span className="resource-list-path" title={item.path}>{item.path}</span><span className="resource-list-size">{item.kind === "directory" ? "—" : bytes(item.size_bytes)}</span><time className="resource-list-date" dateTime={item.updated_at}>{updated}</time></>}
@@ -782,7 +909,7 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
         return select
           ? <Motion.div key={item.path} role="option" aria-selected={active} tabIndex={0} aria-label={item.name}
               className={rowClass} {...rowHandlers} {...springChoice}>{content}</Motion.div>
-          : <article key={item.path} role="option" aria-selected={active} tabIndex={0} aria-label={item.name} draggable={canWrite && !editing}
+          : <article key={item.path} data-resource-path={item.path} role="option" aria-selected={active} tabIndex={0} aria-label={item.name} draggable={canWrite && !editing && active}
               className={rowClass} {...rowHandlers}
               onContextMenu={event => { event.preventDefault(); if (!active) setSelected(new Set([item.path])); anchorRef.current = item.path; setMenu({ x: event.clientX, y: event.clientY, item }); }}
               onPointerDown={event => itemPointerDown(item, event)} onPointerMove={itemPointerMove} onPointerUp={cancelLongPress} onPointerCancel={cancelLongPress}
@@ -791,11 +918,34 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
               onDrop={event => { if (item.kind === "directory") { event.preventDefault(); try { const paths: string[] = JSON.parse(event.dataTransfer.getData("application/x-rag-paths") || "[]"); if (paths.length) void transfer(paths, item.path, "cut", Object.fromEntries(items.filter(value => paths.includes(value.path) && value.revision).map(value => [value.path, value.revision!]))); } catch { setError("请选择资源后拖动"); } } }}>{content}</article>;
         })}</>}
     </section>
-    {!select && <div className="workspace-file-status"><span role="status" aria-live="polite" aria-atomic="true">{statusText(loading, total, items.length, hasMore)}</span>{!canWrite && <span>只读</span>}{quota && <span className="workspace-file-capacity">已用 {bytes(quota.used_bytes)} / {bytes(quota.limit_bytes)}</span>}</div>}
+    </div>
+    {!select && <div className="workspace-file-status"><span role="status" aria-live="polite" aria-atomic="true">{statusText(loading, total, items.length, hasMore)}</span>
+      <button className="workspace-command workspace-file-capacity" onClick={() => setSpace(true)}><HardDrive size={16}/>{quota ? `已用 ${bytes(quota.used_bytes)} / ${bytes(quota.limit_bytes)}` : "空间管理"}</button></div>}
+    {space && <Modal wide title="空间管理" busy={purchasing || busy} onClose={() => { setSpace(false); setError(""); }}>
+      <div className="resource-space-tabs">
+        <button className="workspace-command" aria-pressed={!organize} disabled={purchasing || busy} onClick={() => setOrganize(false)}>额度与套餐</button>
+        <button className="workspace-command" aria-pressed={organize} disabled={purchasing || busy} onClick={() => setOrganize(true)}>整理文件</button>
+      </div>
+      {organize ? <SpaceFiles key={loadedGeneration} busy={busy} remove={beginDelete}/> : <StoragePanel onBusyChange={setPurchasing}/>}
+      {error && !dialog && <p role="alert">{error}</p>}
+    </Modal>}
     {hasMore && !paginationError && <div className="workspace-load-more"><button className="secondary" disabled={loading || loadingMore || revalidating || busy} onClick={() => void load(undefined, true)}>{loadingMore ? "正在加载…" : `继续加载（已显示 ${items.length} 项）`}</button></div>}
-    {newMenu && <Modal title="新建" anchor={newMenu} restoreFocusSelector=".resource-inline-input" onClose={() => setNewMenu(null)}><div className="workspace-new-options"><button className="workspace-command" onClick={() => createNew("directory")}><Folder size={17} />文件夹</button><button className="workspace-command" onClick={() => createNew("file")}><Edit3 size={17} />文本文档</button></div></Modal>}
+    {newMenu && <Modal title="文件操作" anchor={newMenu} anchorMotion="menu" anchorWidth={192}
+      anchorAlign="start" initialFocusSelector='[role="menuitem"]'
+      restoreFocusSelector=".resource-inline-input" onClose={() => setNewMenu(null)}>
+      <div className="resource-create-menu" role="menu" aria-label="文件操作"
+        onKeyDown={event => moveSelectionFocus(event, '[role="menuitem"]')}>
+        <button role="menuitem" onClick={() => createNew("directory")}><FolderPlus size={17} />新建文件夹</button>
+        <button role="menuitem" onClick={() => createNew("file")}><FileText size={17} />新建文本文档<small aria-hidden="true">.txt</small></button>
+        <hr/>
+        <button role="menuitem" onClick={() => { setNewMenu(null); input.current?.click(); }}><Upload size={17}/>上传文件</button>
+        {clipboard && <button role="menuitem" onClick={() => { setNewMenu(null); void paste(); }}><Clipboard size={17}/>粘贴</button>}
+        <button role="menuitem" onClick={() => { setNewMenu(null); void load(); }}><RefreshCw size={17}/>刷新</button>
+      </div>
+    </Modal>}
     {menu && <div ref={menuRef} data-workspace-menu className="workspace-context-menu" style={{ left: menu.x, top: menu.y }} role="menu" onClick={event => event.stopPropagation()}>
       <button role="menuitem" onClick={() => { setMenu(null); void open(menu.item); }}><FolderOpen size={15} />打开</button>
+      {picked.length > 0 && <button role="menuitem" disabled={!canAsk} onClick={() => void ask()}><MessageSquarePlus size={15}/>{askLabel}</button>}
       {query && <button role="menuitem" onClick={() => navigateTo(menu.item.path.split("/").slice(0, -1).join("/"))}><FolderOpen size={15} />打开所在文件夹</button>}
       {menu.item.kind === "file" && selected.size === 1 && <button role="menuitem" disabled={!canWrite} onClick={() => { setMenu(null); void edit(menu.item); }}><Edit3 size={15} />编辑</button>}
       <button role="menuitem" disabled={!selectionReady} onClick={() => void downloadSelection()}><Download size={15} />{selected.size > 1 || menu.item.kind === "directory" ? "打包下载" : "下载"}</button>
@@ -821,7 +971,7 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
       <div className="modal-footer"><button className="secondary" onClick={closeEditor}>{canWrite ? "取消" : "关闭"}</button>{canWrite && <button className="primary" disabled={busy} onClick={async () => { setBusy(true); setEditorError(""); try { await request("/files", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: editor.item.path, content: editor.content, revision: editor.revision, request_id: crypto.randomUUID(), content_type: editor.item.content_type }) }); setDialog(null); setEditor(null); await load(undefined, false, false); } catch (cause) { setEditorError(cause instanceof Error ? cause.message : "保存失败，内容已保留，请重试"); } finally { setBusy(false); } }}>保存</button>}</div></div></Modal>}
     {linkedFile.error && <p role="alert" className="resource-error">{linkedFile.error}</p>}
     {linkedFile.preview}
-    {preview && <ResourcePreview key={`${scope}:${preview.path}`} item={preview.item} path={preview.path} name={preview.name} scope={scope} onClose={() => setPreview(null)}
-      restoreFocusSelector={`.resource-item[aria-label="${CSS.escape(preview.path)}"]`} />}
+    {(preview || references.length > 0) && <ResourceReader key={scope} preview={preview} references={references} scope={scope}
+      onSaved={() => load(undefined, false, false)} onClose={() => { setPreview(null); setReferences([]); }}/>}
   </div>;
 }

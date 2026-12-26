@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mentionRanges, mentionToken, pruneMentions, storedMentions } from '../features/chat/message-mentions.ts';
+import { appendReadingQuote, mentionRanges, mentionToken, pruneMentions, storedMentions } from '../features/chat/message-mentions.ts';
+
+test('资源提及无需可解析内容，划词不重复添加同一资源，也不复用同 ID 的知识库文档', () => {
+  const resource = {kind: 'resource', id: 'a', path: '项目/样本.bin'};
+  const document = {kind: 'document', id: 'a', filename: '样本.bin'};
+  const token = mentionToken(document);
+  const initial = {text: token, mentions: [{...document, start: 0, end: token.length}]};
+  const first = appendReadingQuote(initial, resource, '选段一');
+  const next = appendReadingQuote(first, resource, '选段二\n续行');
+  assert.equal(next.text, `${token}\n@资源/项目/样本.bin\n> 选段一\n> 选段二\n> 续行\n`);
+  assert.deepEqual(next.mentions.map(item => item.kind), ['document', 'resource']);
+  const ref = next.mentions[1];
+  assert.equal(next.text.slice(ref.start, ref.end), mentionToken(resource));
+});
 
 const doc = { kind: 'document', filename: '说明', knowledge_base_name: '项目' };
 

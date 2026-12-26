@@ -111,6 +111,7 @@ type Generation = {
 };
 
 export type ReaderChat = {
+  resources?: import("./document-mention-menu").MentionResource[];
   documents: import("./document-mention-menu").MentionDocument[];
   onCreated: (id: string) => void;
   quote?: { text: string; focus: boolean; documentId: string };
@@ -208,7 +209,7 @@ export function ChatWorkspace({
   const restoredModelFor = useRef<string | null>(null);
   const cache = useRef(new Map<string, Conversation>());
   const draftPrefix = `rag-chat-draft:${session.user.id}:`;
-  const draftRouteKey = draftPrefix + (conversationId ?? (reader ? `reader:${reader.documents.map(d=>d.id).join(",")}` : libraryId ? `new-library:${libraryId}` : "new"));
+  const draftRouteKey = draftPrefix + (conversationId ?? (reader?.resources ? `resources:${reader.resources.map(r => r.id).join(",")}` : reader ? `reader:${reader.documents.map(d=>d.id).join(",")}` : libraryId ? `new-library:${libraryId}` : "new"));
   const draftLibrary = libraryId ? libraries.find(item => item.id === libraryId && item.status !== "archived") : undefined;
   const libraryEntryBlocked = !!libraryId && (libraryLoading || libraryError || !draftLibrary);
   const inputScope = conversation ? `${draftPrefix}${conversation.id}:pending` : `${draftRouteKey}:pending`;
@@ -401,8 +402,10 @@ export function ChatWorkspace({
     let text = typeof draft?.text === "string" ? draft.text : "";
     const mentions: DraftMention[] = Array.isArray(draft?.mentions) ? draft.mentions : [];
     if (!conversationId && reader && !text) {
-      for (const doc of reader.documents) {
-        const mention = {...doc, kind:"document" as const};
+      for (const mention of [
+        ...reader.documents.map(doc => ({...doc, kind:"document" as const})),
+        ...(reader.resources ?? []).map(file => ({...file, kind:"resource" as const})),
+      ]) {
         const token = mentionToken(mention);
         mentions.push({...mention,start:text.length,end:text.length+token.length});
         text += token + " ";
@@ -447,10 +450,11 @@ export function ChatWorkspace({
     const quote = reader?.quote;
     if (!reader || !quote || appliedQuote.current === quote) return;
     appliedQuote.current = quote;
-    const source = reader.documents.find(doc => doc.id === quote.documentId);
-    if (!source) return;
+    const doc = reader.documents.find(doc => doc.id === quote.documentId);
+    const file = reader.resources?.find(item => item.id === quote.documentId);
+    if (!doc && !file) return;
     const { text, mentions } = appendReadingQuote(liveDraft.current,
-      { ...source, kind: "document" }, quote.text);
+      doc ? { ...doc, kind: "document" } : { ...file!, kind: "resource" }, quote.text);
     liveDraft.current = { ...liveDraft.current, text, mentions };
     setQuestion(text);
     setDocumentMentions(mentions);
