@@ -131,6 +131,9 @@
 .library-card footer small {
   margin-right: auto;
 }
+.library-card footer a {
+  text-decoration: none;
+}
 .library-card footer :is(button, a),
 .library-card .kb-pin {
   position: relative;
@@ -408,15 +411,19 @@
   padding: 6px;
   flex-wrap: wrap;
 }
-.kb-reader .embedded-file-heading strong {
+.kb-download:empty {
   display: none;
+}
+.kb-download .icon-button {
+  width: 30px;
+  height: 30px;
 }
 .kb-page .file-viewer-reading > :is(.resource-plain-text, .document-markdown, .document-modes, .kb-find) {
   max-width: 760px;
   margin-inline: auto;
 }
 .kb-page .file-viewer-reading {
-  padding-top: 0;
+  padding-top: 12px;
 }
 .kb-find {
   position: sticky;

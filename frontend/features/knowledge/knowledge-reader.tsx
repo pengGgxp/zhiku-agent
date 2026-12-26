@@ -29,6 +29,7 @@ export function KnowledgeReader({
   const [previous, setPrevious] = useState<{doc:SourceDocument; match?:Passage; parsed:boolean}>();
   const [match, setMatch] = useState(entry.match);
   const [parsed, setParsed] = useState(!!match);
+  const [downloadTarget, setDownloadTarget] = useState<HTMLDivElement | null>(null);
   const [mounted, setMounted] = useState(!!entry.ask);
   const [open, setOpen] = useState(!!entry.ask);
   const [expanded, setExpanded] = useState(false);
@@ -126,6 +127,7 @@ export function KnowledgeReader({
           <button aria-pressed={parsed} onClick={() => setParsed(true)}>
             解析文本
           </button>
+          <div className="kb-download" ref={setDownloadTarget} hidden={parsed} />
           {enabled && !open && (
             <button onClick={() => ask()}>
               <MessageSquare size={15} />
@@ -137,6 +139,7 @@ export function KnowledgeReader({
           <div hidden={parsed} className="kb-page">
             <FilePreview
               embedded
+              downloadTarget={downloadTarget}
               scope={scope}
               onClose={close}
               file={{ type: "document", id: doc.id, name: doc.filename }}
