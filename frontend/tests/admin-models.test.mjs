@@ -117,7 +117,10 @@ test("就绪筛选项含需关注，且与列表页写回的查询参数一致",
   assert.ok(catalog.includes('values.set("readiness", ready)'));
   assert.ok(catalog.includes("&readiness="));
   // 状态筛选项来自唯一事实来源，不在页面里硬编码。
-  assert.ok(catalog.includes("READINESS_FILTERS.map"));
+  assert.ok(catalog.includes("...READINESS_FILTERS"));
+  assert.equal(catalog.includes("<select"), false);
+  assert.equal(catalog.match(/<FilterMenu /g)?.length, 2);
+  assert.equal(catalog.includes("标准模型是用户能看到和选择的唯一对象"), false);
 });
 
 test("模型详情五区装配在 app、业务归 features，且不重复标题与导航", () => {

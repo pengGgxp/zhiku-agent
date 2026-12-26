@@ -78,12 +78,16 @@ export function AdminOverviewContent() {
       <AdminLoad error={error} loading={loading} retry={reload}>
         {data && (
           <>
+            <div className="review-pair overview-queue">
+              <Todos data={data} />
+              <RecentChanges data={data} />
+            </div>
             <TodayMetrics data={data} />
-            <AccountStatus data={data} />
-            <ModelReadiness data={data} />
-            <Todos data={data} />
+            <div className="review-pair">
+              <AccountStatus data={data} />
+              <ModelReadiness data={data} />
+            </div>
             <Services data={data} />
-            <RecentChanges data={data} />
           </>
         )}
       </AdminLoad>
@@ -225,7 +229,6 @@ function Todos({ data }: { data: OverviewData }) {
   return (
     <section className="admin-operations-section">
       <h2>待处理事项</h2>
-      <p className="admin-operations-section-note">需要管理员跟进的待办；数量为 0 的不在此列出。</p>
       {visible.length === 0 ? (
         <p className="admin-empty">当前没有需要处理的事项。</p>
       ) : (
@@ -297,38 +300,17 @@ function RecentChanges({ data }: { data: OverviewData }) {
   const rows = data.recent_changes;
   return (
     <section className="admin-operations-section">
-      <h2>最近变更</h2>
-      <p className="admin-operations-section-note">最近十条已成功的配置变更，不含操作人与来源信息。</p>
+      <h2>最近变更 <Link className="admin-back" href="/admin/audit">查看审计</Link></h2>
       {rows.length === 0 ? (
         <p className="admin-empty">暂无配置变更记录。</p>
       ) : (
-        <div className="admin-table-wrap">
-          <table className="admin-table" aria-label="最近配置变更">
-            <thead>
-              <tr>
-                <th scope="col">变更</th>
-                <th scope="col">操作</th>
-                <th scope="col">对象</th>
-                <th scope="col">时间</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <tr key={row.id}>
-                  <td><span className="admin-operations-mono">{row.id}</span></td>
-                  <td>{row.action}</td>
-                  <td>
-                    <small>
-                      {row.target_type ?? "—"}
-                      {row.target_id ? ` · ${row.target_id}` : ""}
-                    </small>
-                  </td>
-                  <td><time dateTime={row.created_at}>{new Date(row.created_at).toLocaleString("zh-CN", { hour12: false })}</time></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <ol className="event-stream" aria-label="最近配置变更">
+          {rows.map(row => <li key={row.id}>
+            <time dateTime={row.created_at}>{new Date(row.created_at).toLocaleString("zh-CN", { hour12:false })}</time>
+            <strong>{row.action}</strong>
+            <small>{row.target_type} {row.target_id}</small>
+          </li>)}
+        </ol>
       )}
     </section>
   );

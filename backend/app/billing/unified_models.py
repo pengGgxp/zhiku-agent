@@ -268,8 +268,10 @@ def check_capabilities(capabilities, *price_tables):
 def list_models(q: str = Query("", max_length=120), capability: Capability | None = None,
                 limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
                 readiness: ReadinessFilter | None = None,
+                order: Literal["asc", "desc"] = "asc", include_attention: bool = False,
                 db=Depends(get_db), actor=Depends(site_admin)):
-    stmt = select(CatalogModel).where(CatalogModel.retired_at.is_(None)).order_by(CatalogModel.name, CatalogModel.id)
+    name_order = CatalogModel.name.desc() if order == "desc" else CatalogModel.name.asc()
+    stmt = select(CatalogModel).where(CatalogModel.retired_at.is_(None)).order_by(name_order, CatalogModel.id)
     if q.strip():
         search = q.strip().lower()
         stmt = stmt.where(or_(func.lower(CatalogModel.name).contains(search, autoescape=True),
@@ -282,7 +284,8 @@ def list_models(q: str = Query("", max_length=120), capability: Capability | Non
         else:
             entries = func.json_each(CatalogModel.capabilities).table_valued("value", joins_implicitly=True)
             stmt = stmt.where(select(entries.c.value).where(entries.c.value == capability).exists())
-    if readiness is None:
+    summary = {}
+    if readiness is None and not include_attention:
         total = db.scalar(select(func.count()).select_from(stmt.order_by(None).subquery()))
         page = db.scalars(stmt.limit(limit).offset(offset)).all()
         states = load_model_readiness(db, page)
@@ -290,11 +293,14 @@ def list_models(q: str = Query("", max_length=120), capability: Capability | Non
         # 凭据解密与能力配置只能在应用层判断，先批量判定再分页保证 total 真实。
         models = db.scalars(stmt).all()
         states = load_model_readiness(db, models)
-        statuses = {"partial", "blocked"} if readiness == "attention" else {readiness}
-        matching = [row for row in models if states[row.id]["status"] in statuses]
+        attention = {"partial", "blocked"}
+        if include_attention:
+            summary["attention_total"] = sum(state["status"] in attention for state in states.values())
+        statuses = attention if readiness == "attention" else {readiness}
+        matching = models if readiness is None else [row for row in models if states[row.id]["status"] in statuses]
         total, page = len(matching), matching[offset:offset + limit]
     return {"items": [{**read_model(row), "readiness": states[row.id]} for row in page],
-             "total": total, "limit": limit, "offset": offset}
+             "total": total, "limit": limit, "offset": offset, **summary}
 
 
 @router.post("", status_code=201)

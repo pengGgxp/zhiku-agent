@@ -131,7 +131,7 @@ export function AdminAnnouncementsContent() {
             </div>
 
             <form
-              className="admin-policy-editor"
+              className="admin-policy-editor review-pair"
               onSubmit={(event) => {
                 event.preventDefault();
                 void save();
@@ -176,10 +176,7 @@ export function AdminAnnouncementsContent() {
               </fieldset>
 
               <fieldset className="admin-policy-fieldset" disabled={busy}>
-                <legend className="admin-policy-legend">预览</legend>
-                <p className="admin-policy-hint">
-                  以下内容与用户在工作台看到的公告条一致，正文按普通文本渲染，不执行 HTML。
-                </p>
+                <legend className="admin-policy-legend">工作台预览</legend>
                 <AnnouncementPreview draft={form} />
               </fieldset>
 
@@ -193,9 +190,9 @@ export function AdminAnnouncementsContent() {
                   ) : (
                     <Save size={16} />
                   )}
-                  {form.published ? "保存并发布" : "保存公告"}
+                  {form.published ? "保存并发布" : config.announcement_published ? "保存并撤回发布" : "保存公告"}
                 </button>
-                {config.announcement_published && !form.published && (
+                {config.announcement_published && form.published && (
                   <button
                     type="button"
                     className="danger-button"
@@ -204,7 +201,7 @@ export function AdminAnnouncementsContent() {
                       setForm({ ...form, published: false });
                     }}
                   >
-                    <Megaphone size={16} />撤回发布
+                    <Megaphone size={16} />准备撤回发布
                   </button>
                 )}
               </div>

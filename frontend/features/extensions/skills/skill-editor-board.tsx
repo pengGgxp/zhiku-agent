@@ -158,6 +158,7 @@ export function SkillEditorBoard({ id }: { id?: string }) {
       }}>放弃修改并重新加载</button></div>}
       {(!id || version > 0) && <form className="provider-form model-detail-form skill-editor" onSubmit={event => { event.preventDefault(); void save(); }}>
         <fieldset className="provider-form-fields" disabled={busy}>
+          <div className="review-pair skill-desk">
           <div className="provider-form-grid">
             <label>名称<input required maxLength={64} value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} /></label>
             <span className="admin-status">{saved.published ? "已上架" : "未上架"}</span>
@@ -168,11 +169,10 @@ export function SkillEditorBoard({ id }: { id?: string }) {
           <Tabs.Root value={tab} onValueChange={setTab} className="skill-content">
             <Tabs.List className="skill-content-tabs" aria-label="指令内容"><Tabs.Trigger value="edit">编辑指令</Tabs.Trigger><Tabs.Trigger value="preview">预览</Tabs.Trigger><Tabs.Trigger value="files">补充资料{form.files.length ? ` (${form.files.length})` : ""}</Tabs.Trigger></Tabs.List>
           <Tabs.Content value="edit" forceMount className="skill-text-panel">
-            <label>元数据（YAML 前言）<textarea rows={6} spellCheck={false} aria-label="元数据（YAML 前言）"
+            <details><summary>元数据（YAML 前言）</summary><label><textarea rows={6} spellCheck={false} aria-label="元数据（YAML 前言）"
               placeholder={'name: my-skill\ndescription: Skill 用途'} value={markdownParts.metadata}
               onChange={event => setForm({ ...form, markdown: updateSkillMarkdown(form.markdown, "metadata", event.target.value) })} />
-              <span className="skill-field-hint">可编辑 name、description 等 YAML 字段。</span>
-            </label>
+            </label></details>
             <label>指令正文<textarea required rows={18} aria-label="指令正文" value={markdownParts.body} onInvalid={event => {
               if (tab !== "edit") { const textarea = event.currentTarget; event.preventDefault(); setTab("edit"); requestAnimationFrame(() => textarea.focus()); }
             }} onChange={event => setForm({ ...form, markdown: updateSkillMarkdown(form.markdown, "body", event.target.value) })} /></label>
@@ -193,6 +193,7 @@ export function SkillEditorBoard({ id }: { id?: string }) {
             }}>{form.markdown || "暂无内容"}</ReactMarkdown></div></Tabs.Content>
             <Tabs.Content value="files"><SkillResources files={form.files} path={resourcePath} onSelect={setResourcePath} review={packageReview} onRemove={path => setForm({ ...form, files: form.files.filter(file => file.path !== path) })} /></Tabs.Content>
           </Tabs.Root>
+          </div>
           <div className="skill-package-check">
             <button className="secondary" type="button" disabled={busy || !form.markdown.trim()} onClick={async () => {
               setBusy(true); setFeedback(emptyFeedback());

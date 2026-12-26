@@ -58,7 +58,12 @@ export function StorageQuotaBoard({ onState }: { onState?: (state: { dirty: bool
       <button className="secondary" disabled={busy} onClick={() => { setFeedback(emptyFeedback()); void resource.reload(); }}>放弃修改并重新加载</button></div>}
     <form className="provider-form model-detail-form" onSubmit={e => { e.preventDefault(); void save(); }}>
       <fieldset className="provider-form-fields" disabled={busy}>
-        <section className="model-form-section"><h2>上传与免费额度</h2><div className="provider-form-grid">
+        <section className="model-form-section"><h2>上传与免费额度</h2>
+          <dl className="admin-metrics">
+            <div><dt>单文件上限</dt><dd>{form.upload_limit_bytes / MiB} MiB</dd></div>
+            <div><dt>免费空间</dt><dd>{form.free_storage_bytes / GiB} GiB</dd></div>
+            <div><dt>每月免费下载</dt><dd>{form.free_download_bytes / GiB} GiB</dd></div>
+          </dl><div className="provider-form-grid">
           <label>单文件上传上限（MiB）<input required type="number" min="1" max="1048576" step="1"
             value={form.upload_limit_bytes / MiB} onChange={e => setForm({ ...form, upload_limit_bytes: Number(e.target.value) * MiB })} /></label>
           {([["free_storage_bytes", "免费存储空间（MiB）"], ["free_download_bytes", "每月免费下载（MiB）"]] as const).map(([key, label]) =>
@@ -66,7 +71,7 @@ export function StorageQuotaBoard({ onState }: { onState?: (state: { dirty: bool
         </div></section>
         <section className="model-form-section"><h2>套餐</h2>
           {form.packages.map((p, index) => <details className="quota-package" key={p.id} open={index === 0}>
-            <summary><strong>{p.name || "新套餐"}</strong><span>{p.price_credits === null ? "未定价" : `${p.price_credits} 积分`} · {p.enabled ? "启用" : "停用"}</span></summary>
+            <summary><strong>{p.name || "新套餐"}</strong><span>{p.storage_bytes / GiB} GiB 存储 · {p.download_bytes / GiB} GiB 下载 · {p.days} 天</span><span>{p.price_credits === null ? "未定价" : `${p.price_credits} 积分`} · {p.enabled ? "启用" : "停用"}</span></summary>
             <header><h3>编辑套餐</h3><button type="button" className="icon-button" aria-label={`移除${p.name}`} title="移除套餐" onClick={() => setForm({ ...form, packages: form.packages.filter((_, i) => i !== index) })}><Trash2 size={16} /></button></header>
             <div className="provider-form-grid"><label>名称<input required maxLength={80} value={p.name} onChange={e => patchPackage(index, { name: e.target.value })} /></label>
               <label>积分售价<input required={p.enabled} type="number" min="0" max="2147483647" step="0.0001" placeholder="未配置" value={p.price_credits ?? ""} onChange={e => patchPackage(index, { price_credits: e.target.value === "" ? null : Number(e.target.value) })} /></label>

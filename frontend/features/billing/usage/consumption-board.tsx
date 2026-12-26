@@ -163,7 +163,15 @@ function ConsumptionTable({ items }: { items: ConsumptionList["items"] }) {
               <tr key={row.id}>
                 <td><time dateTime={row.created_at}>{new Date(row.created_at).toLocaleString("zh-CN", { hour12: false })}</time></td>
                 <td><Link href={`/admin/users/${encodeURIComponent(row.account_id)}`}>{row.account_id.slice(0, 8)}…</Link></td>
-                <td>{consumptionKindLabel(row.kind)}</td>
+                <td><details><summary>{consumptionKindLabel(row.kind)}</summary>
+                  <dl className="ledger-receipt">
+                    <dt>流水号</dt><dd>{row.id}</dd>
+                    {row.request_id && <><dt>请求号</dt><dd>{row.request_id}</dd></>}
+                    <dt>账户</dt><dd>{row.account_id}</dd>
+                    <dt>本次扣款</dt><dd>{row.amount} 积分</dd>
+                    <dt>扣款后余额</dt><dd>{row.balance_after} 积分</dd>
+                  </dl>
+                </details></td>
                 <td className="admin-operations-amount">{row.amount}</td>
                 <td>{row.balance_after}</td>
                 <td>

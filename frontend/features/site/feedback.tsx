@@ -4,16 +4,18 @@
 //
 // 职责：
 // - 搜索、类型与状态筛选写入 URL，刷新与后退可恢复，筛选在分页前执行；
-// - 列表按用户实际提交的内容摘要呈现，点击进入详情弹窗；
+// - 列表与反馈原文并排核查，窄屏按选中项进入详情；
 // - 详情内处理状态保存携带版本号，409 时保留草稿并给出重新加载入口；
 // - 详情内展示站点管理员联系方式（来自站点设置），供管理员处理时参考。
 //
-// 未保存拦截：详情弹窗内的草稿在关闭时提示，不静默丢弃。
+// 切换反馈与筛选时统一由后台未保存守卫保护草稿。
 
 import { useEffect, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
+import Link from "next/link";
+import { useAdminChanges, useAdminNavigate } from "../admin/admin-changes";
+import { FilterMenu } from "../../components/ui/filter-menu";
 import { ApiError } from "../../lib/http/api";
-import { Dialog } from "../../components/ui/dialog";
 import { AdminHeading, AdminLoad, date, Pagination, useAdminResource } from "../admin/admin-ui";
 import { SearchInput } from "../../components/ui/search-input";
 import {
@@ -29,6 +31,7 @@ import {
   type FeedbackFilter,
 } from "./feedback-filters";
 import "../auth/users/admin-people.css";
+import "../admin/platform-content.css";
 
 const categoryLabel = (value: string) =>
   FEEDBACK_CATEGORIES.find((item) => item.value === value)?.label ?? value;
@@ -37,19 +40,20 @@ const statusLabel = (value: string) =>
 
 export function AdminFeedbackContent() {
   const params = useSearchParams();
-  const router = useRouter();
+  const navigate = useAdminNavigate();
   // 规范化筛选：剔除 "all"、空值与旧链接中的非法值，只保留后端接受的有效参数。
   const filter = readFeedbackFilter(params.toString());
   const resource = useAdminResource<import("../auth/users/api").AdminFeedbackPage>(
     `/site/admin/suggestions?${buildFeedbackQuery(filter)}`,
   );
-  const [selected, setSelected] = useState<string | null>(null);
+  const selected = resource.data?.items.find(item => item.id === params.get("item"))?.id;
+  const current = selected ?? resource.data?.items[0]?.id;
   const [search, setSearch] = useState(filter.q || "");
   // URL 变化（后退、前进、深链）后同步搜索框内容。
   useEffect(() => { setSearch(filter.q || ""); }, [filter.q]);
 
   function applyFilter(next: FeedbackFilter) {
-    router.push(`/admin/feedback?${buildFeedbackQuery(normalizeFeedbackFilter(next))}`);
+    navigate(`/admin/feedback?${buildFeedbackQuery(normalizeFeedbackFilter(next))}`);
   }
 
   return (
@@ -60,13 +64,7 @@ export function AdminFeedbackContent() {
         className="admin-filters"
         onSubmit={(event) => {
           event.preventDefault();
-          const form = new FormData(event.currentTarget);
-          // 表单值可能为 "all" 或空串，交给规范化剔除，不把无效参数写入 URL。
-          applyFilter({
-            q: String(form.get("q") || ""),
-            category: String(form.get("category") || ""),
-            status: String(form.get("status") || ""),
-          });
+          applyFilter({...filter, q:search, page:1});
         }}
       >
         <div className="admin-people-field" role="group" aria-label="搜索反馈">
@@ -81,26 +79,14 @@ export function AdminFeedbackContent() {
             onClear={() => { setSearch(""); applyFilter({ ...filter, q: undefined }); }}
           />
         </div>
-        <label>
-          类型
-          <select name="category" defaultValue={filter.category || "all"}>
-            <option value="all">全部类型</option>
-            {FEEDBACK_CATEGORIES.map((item) => (
-              <option key={item.value} value={item.value}>{item.label}</option>
-            ))}
-          </select>
-        </label>
-        <label>
-          状态
-          <select name="status" defaultValue={filter.status || "all"}>
-            <option value="all">全部状态</option>
-            {FEEDBACK_STATUSES.map((item) => (
-              <option key={item.value} value={item.value}>{item.label}</option>
-            ))}
-          </select>
-        </label>
+        <FilterMenu label="类型" value={filter.category || "all"} options={[{value:"all",label:"全部类型"},...FEEDBACK_CATEGORIES]}
+          onChange={category => applyFilter({...filter,category,q:search,page:1})} />
+        <FilterMenu label="状态" value={filter.status || "all"} options={[{value:"all",label:"全部状态"},...FEEDBACK_STATUSES]}
+          onChange={status => applyFilter({...filter,status,q:search,page:1})} />
         <button className="secondary" type="submit">查询</button>
       </form>
+      <div className="people-desk" data-open={!!selected}>
+      <div className="people-roster">
       <AdminLoad loading={resource.loading} error={resource.error} retry={resource.reload}>
         <div className="managed-list" aria-label="意见反馈列表">
           {resource.data?.items.map((item) => (
@@ -109,7 +95,8 @@ export function AdminFeedbackContent() {
               className="managed-row suggestion-row"
               key={item.id}
               data-feedback-id={item.id}
-              onClick={() => setSelected(item.id)}
+              aria-pressed={item.id === current}
+              onClick={() => navigate(`/admin/feedback?${buildFeedbackQuery(filter)}&item=${item.id}`)}
             >
               <div className="managed-main">
                 <strong>{categoryLabel(item.category)}</strong>
@@ -131,21 +118,23 @@ export function AdminFeedbackContent() {
             pageSize={resource.data.page_size}
             change={(page) => {
               // 分页只改变页码，保留当前有效筛选；不回传 "all" 或非法值。
-              router.push(
+              navigate(
                 `/admin/feedback?${buildFeedbackQuery({ ...filter, page })}`,
               );
             }}
           />
         )}
       </AdminLoad>
-      {selected && (
+      </div>
+      {current && (
         <FeedbackDetail
-          key={selected}
-          id={selected}
-          onClose={() => setSelected(null)}
+          key={`${params}:${current}`}
+          id={current}
+          onClose={() => navigate(`/admin/feedback?${buildFeedbackQuery(filter)}`)}
           onSaved={() => void resource.reload()}
         />
       )}
+      </div>
     </>
   );
 }
@@ -165,15 +154,11 @@ function FeedbackDetail({
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [conflict, setConflict] = useState(false);
-  const [discard, setDiscard] = useState(false);
   const [saved, setSaved] = useState<AdminFeedback | null>(null);
   const value = saved ?? resource.data;
   const dirty = !!status && status !== value?.status;
 
-  function askClose() {
-    if (dirty) setDiscard(true);
-    else onClose();
-  }
+  useAdminChanges(dirty,busy);
 
   async function submit() {
     if (!value || busy || conflict) return;
@@ -196,19 +181,16 @@ function FeedbackDetail({
   }
 
   return (
-    <Dialog
-      title="反馈详情"
-      busy={busy}
-      onClose={askClose}
-      restoreFocusSelector={`[data-feedback-id="${id}"]`}
-    >
-      <div className="managed-dialog-body">
+    <article className="people-inspector">
+      <button type="button" className="admin-back secondary" onClick={onClose}>返回反馈列表</button>
+      <h2>反馈详情</h2>
+      <div>
         <AdminLoad loading={resource.loading} error={resource.error} retry={resource.reload}>
           {value && (
             <>
               <div className="suggestion-meta">
                 <span>{categoryLabel(value.category)}</span>
-                <span>{value.user_name}</span>
+                <Link className="admin-back" href={`/admin/users/${value.user_id}`}>{value.user_name}</Link>
                 <time>{date(value.created_at)}</time>
               </div>
               <div className="suggestion-body">{value.content}</div>
@@ -219,18 +201,11 @@ function FeedbackDetail({
                   void submit();
                 }}
               >
-                <label>
-                  处理状态
-                  <select
-                    disabled={busy}
-                    value={status || value.status}
-                    onChange={(event) => setStatus(event.target.value)}
-                  >
-                    {FEEDBACK_STATUSES.map((item) => (
-                      <option key={item.value} value={item.value}>{item.label}</option>
-                    ))}
-                  </select>
-                </label>
+                <div className="desk-tabs" role="group" aria-label="处理状态">
+                  {FEEDBACK_STATUSES.map(item => <button type="button" disabled={busy}
+                    key={item.value} aria-pressed={(status || value.status) === item.value}
+                    onClick={() => setStatus(item.value)}>{item.label}</button>)}
+                </div>
                 {value.handled_at && (
                   <small>最近由 {value.handled_by || "管理员"} 处理于 {date(value.handled_at)}</small>
                 )}
@@ -250,18 +225,8 @@ function FeedbackDetail({
                     放弃修改并重新加载
                   </button>
                 )}
-                {discard && (
-                  <div className="admin-inline-confirm confirm-inline" role="alert">
-                    <span>放弃尚未保存的状态修改？</span>
-                    <button className="secondary" type="button" onClick={() => setDiscard(false)}>
-                      继续处理
-                    </button>
-                    <button className="danger" type="button" onClick={onClose}>
-                      放弃修改
-                    </button>
-                  </div>
-                )}
                 <div className="managed-actions">
+                  {dirty && <button className="secondary" type="button" disabled={busy} onClick={() => setStatus("")}>放弃修改</button>}
                   <button
                     className="primary"
                     type="submit"
@@ -281,6 +246,6 @@ function FeedbackDetail({
           )}
         </AdminLoad>
       </div>
-    </Dialog>
+    </article>
   );
 }

@@ -192,6 +192,7 @@ export function SiteAuthConsole() {
               <ShieldCheck size={16} />认证策略
             </Tabs.Trigger>
           </Tabs.List>
+          <div className="review-pair">
           <form className="auth-form site-auth-form" onSubmit={save}>
             <fieldset disabled={busy}>
               <Tabs.Content value="smtp">
@@ -299,6 +300,15 @@ export function SiteAuthConsole() {
               </button>
             </fieldset>
           </form>
+          <aside>
+            <h2>登录与验证</h2>
+            <dl className="admin-details">
+              <div><dt>微信登录</dt><dd>{config.wechat.enabled ? "已选择启用" : "关闭"}</dd></div>
+              <div><dt>邮箱验证</dt><dd>{config.policy.require_verified_email ? "必须验证" : "非必需"}</dd></div>
+              <div><dt>发件人</dt><dd>{config.smtp.enabled ? `${config.smtp.from_name} ${config.smtp.from_address}` : "邮件服务已关闭"}</dd></div>
+            </dl>
+          </aside>
+          </div>
           {tab === "smtp" && (
             <form
               className="auth-form site-auth-test"

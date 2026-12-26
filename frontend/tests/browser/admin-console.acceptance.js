@@ -1,0 +1,42 @@
+// 在有两个账号、至少一条可选问答线路的本地管理员环境运行，不提交任何配置。
+async page => {
+  const base = new URL("/admin/", page.url());
+  const open = path => page.goto(new URL(path, base).href);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const check = (ok, message) => { if (!ok) throw new Error(message); };
+  await page.setViewportSize({ width:1440, height:848 });
+  await open("users");
+  const accounts = page.locator(".people-index a");
+  await accounts.nth(1).click();
+  await button("模型与计费").click();
+  const multiplier = page.getByLabel("消费倍率（百分比）");
+  const next = (await multiplier.inputValue()) === "120" ? "125" : "120";
+  await multiplier.fill(next);
+  await accounts.first().click();
+  await button("继续编辑").click();
+  check(await multiplier.inputValue() === next, "切换用户丢失草稿");
+  await button("放弃修改").click();
+  await button("积分").click();
+  await button("调整积分").click();
+  await page.getByLabel("积分数量").fill("5");
+  await page.getByLabel("调整原因").fill("核对余额后取消");
+  await button("下一步").click();
+  await button("返回修改").click();
+  await page.keyboard.press("Escape");
+  await page.locator(".admin-credit-editor").getByText("放弃修改").click();
+  await page.setViewportSize({ width:375, height:848 });
+  await page.getByText("查看消费记录").click();
+  await page.waitForURL(/account_id=/);
+  check(await page.locator("input[placeholder='账户 UUID']").inputValue() === new URL(page.url()).searchParams.get("account_id"), "消费记录账号不一致");
+  await open("default-models");
+  await page.locator(".supplier-default-lines button:enabled").first().click();
+  await button("取消").click();
+  await open("announcements");
+  await page.getByLabel("公告正文").fill("<b>纯文本</b>");
+  check(await page.locator(".announcement-preview-body").textContent() === "<b>纯文本</b>", "预览不应解析 HTML");
+  await open("cloud-computer");
+  await page.getByLabel("每分钟积分").fill("1.25");
+  await page.getByLabel("试算用量（分钟）").fill("12");
+  check((await page.locator(".desk-trial output").innerText()).includes("15 积分"), "按分钟试算错误");
+  await open("users");
+}
