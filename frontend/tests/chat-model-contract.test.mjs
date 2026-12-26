@@ -5,6 +5,7 @@ import { runInNewContext } from "node:vm";
 import test from "node:test";
 
 const source = await readFile(new URL("../features/chat/chat-workspace.tsx", import.meta.url), "utf8");
+const messageSource = await readFile(new URL("../features/chat/chat-message.tsx", import.meta.url), "utf8");
 const stream = await readFile(new URL("../features/chat/message-stream.ts", import.meta.url), "utf8");
 const picker = await readFile(new URL("../features/models/request-model-picker.tsx", import.meta.url), "utf8");
 // 直接执行组件使用的纯函数，避免另建只供测试使用的平行实现。
@@ -46,10 +47,10 @@ test("上下文、发送、压缩共用 model_id，不消费旧供应商或上�
   assert.equal((source.match(/chatModelSelection\(modelId, thinkingVersion, thinkingId\)/g) ?? []).length, 3);
   assert.match(source, /new URLSearchParams\(Object\.entries\(chatModelSelection/);
   assert.match(source, /listPublicModels\(controller\.signal\)/);
-  assert.doesNotMatch(source, /\b(?:provider_id|provider_name|site_provider_id|default_provider_id)\b|message\.model\b|modelOptions\??\.providers/);
+  assert.doesNotMatch(source + messageSource, /\b(?:provider_id|provider_name|site_provider_id|default_provider_id)\b|message\.model\b|modelOptions\??\.providers/);
   assert.doesNotMatch(picker, /\bmodel:\s*string|\bitem\.model\b|\bmodel\.model\b/);
   assert.match(picker, /item\.name\.toLowerCase\(\)/);
-  assert.match(source, /message\.model_name &&/);
+  assert.match(messageSource, /message\.model_name &&/);
 });
 
 test("流式完成替换保留标准身份及已显示的思考文本，历史可恢复同一模型", () => {

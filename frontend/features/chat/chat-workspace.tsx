@@ -3,7 +3,7 @@
 import { mergeHeldText, prepareTurn, type HeldInput } from "./chat-draft";
 import { usePendingInputs } from "./use-pending-inputs";
 import { applyMessageEvent, recoveryStatus, upsert } from "./message-stream";
-import { QuestionContent, AnswerContent } from "./message-content";
+import { ChatMessage } from "./chat-message";
 import type { Message } from "./message-types";
 import { mentionRanges, mentionToken, pruneMentions, type DraftMention } from "./message-mentions";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -12,22 +12,16 @@ import {
   ArrowDown,
   Check,
   ChevronDown,
-  ChevronRight,
   CircleAlert,
-  Copy,
-  FileText,
   Loader2,
   Minimize2,
   PanelRightClose,
   PanelRightOpen,
   Plus,
-  Puzzle,
   RefreshCw,
-  Search,
   Square,
   X,
 } from "lucide-react";
-import { CopyButton, CopyButtonIcon } from "@animate-ui/react/primitives/buttons/copy";
 import { ShimmeringText } from "@animate-ui/react/primitives/texts/shimmering";
 import type { Conversation } from "./conversation-types";
 import { useConversationHistory } from "./use-conversation-history";
@@ -41,7 +35,6 @@ import { generationPhase } from "./generation-phase";
 import { WorkspaceNavigation, useWorkspaceInspector } from "../workspace/workspace-shell";
 import { WorkspaceHeader, WorkspaceSkeleton } from "../workspace/workspace-header";
 import { useUiStore } from "../workspace/ui-store";
-import { AnswerFeedback } from "./answer-feedback";
 import { AnimatePresence, Motion, springPress, springToast } from "../../components/ui/motion";
 import "./chat.css";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -50,7 +43,6 @@ import { ExtensionPicker } from "../extensions/extension-picker";
 import { ExtensionSlashMenu, type SlashMenuHandle } from "../extensions/extension-slash-menu";
 import type { ExtensionSelection } from "../extensions/extension-data";
 import { DocumentMentionMenu, type MentionMenuHandle } from "./document-mention-menu";
-import { MessageFileProvider, MessageFiles } from "./conversation-files";
 import { CloudComputerProvider } from "../cloud-computer/cloud-computer-context";
 import { Tooltip } from "../../components/ui/tooltip";
 import { ConversationContextControl, type ConversationContextState } from "./conversation-context-control";
@@ -1068,150 +1060,13 @@ export function ChatWorkspace({
             <div className="chat-transcript">
               {conversation.messages.map(message => (
                 <Fragment key={message.id}>
-                <Motion.article
-                  id={`chat-message-${message.id}`}
-                  className={`chat-message ${message.role}${highlightedMessage === message.id ? " message-search-target" : ""}`}
-                  aria-label={message.role === "user" ? "你的问题" : "有谱回答"}
-                  initial={{ opacity: 0, y: 10, filter: "blur(4px)" }}
-                  animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
-                  transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-                >
-                  <span className="message-label">
-                    {message.role === "user" ? (
-                      "你"
-                    ) : (
-                      <>
-                        <img src="/icon.svg" width={16} height={16} alt="" />
-                        有谱
-                      </>
-                    )}
-                    {message.refused && (
-                      <span className="answer-label refused">证据不足</span>
-                    )}
-                  </span>
-                  {message.role === "user" ? (
-                    <QuestionContent message={message} />
-                  ) : (
-                    <MessageFileProvider key={message.id} scope={session?.user.id ?? ""}>
-                      <AnswerContent message={message} conversationId={conversation.id} openCitation={openCitation} />
-                      {["failed", "cancelled", "interrupted"].includes(
-                        message.status,
-                      ) && (
-                        <div className="chat-message-error">
-                          <CircleAlert size={15} />
-                          <span>{message.error_detail || "已停止生成"}</span>
-                        </div>
-                      )}
-                      {!!message.citations.length && (
-                        <details className="sources source-disclosure">
-                          <summary className="activity-toggle">
-                            <ChevronRight size={14} className="activity-chevron" aria-hidden="true" />
-                            参考来源<span>{message.citations.length}</span>
-                          </summary>
-                          <div className="source-list">
-                            {message.citations.map((citation, number) => (
-                              <Motion.button
-                                className="source-chip"
-                                key={citation.chunk_id}
-                                title={`${citation.knowledge_base_name} · ${citation.filename}`}
-                                onClick={() => openCitation(citation, message.id)}
-                                initial={{ opacity: 0, x: -6 }}
-                                animate={{ opacity: 1, x: 0 }}
-                                transition={{
-                                  duration: 0.22,
-                                  delay: Math.min(number, 4) * 0.035,
-                                }}
-                                whileHover={{ x: 3 }}
-                              >
-                                <span>{number + 1}</span>
-                                <FileText size={14} />
-                                <strong>
-                                  {citation.knowledge_base_name} · {citation.filename}{citation.content_origin === "ai_assisted" ? " · AI 辅助生成" : ""}
-                                  {citation.page_number ? ` · 第 ${citation.page_number} 页` : ""}
-                                </strong>
-                                <ChevronRight size={14} />
-                              </Motion.button>
-                            ))}
-                          </div>
-                        </details>
-                      )}
-                      {message.status !== "streaming" && <MessageFiles events={message.tool_events ?? []} />}
-                      {message.status !== "streaming" && (
-                        <div className="answer-actions">
-                          {message.content && (
-                            <Tooltip content="复制回答">
-                              <CopyButton
-                                content={message.content}
-                                className="icon-button"
-                                title="复制回答"
-                                aria-label="复制回答"
-                                onCopiedChange={(copied) => { if (copied) setNotice({ text: "已复制" }); }}
-                              >
-                                <CopyButtonIcon
-                                  icon={<Copy size={15} />}
-                                  copiedIcon={<Check size={15} color="var(--success)" />}
-                                />
-                              </CopyButton>
-                            </Tooltip>
-                          )}
-                          {message.status === "completed" && (
-                            <AnswerFeedback
-                              messageId={message.id}
-                              value={message.feedback}
-                              onChange={(feedback) =>
-                                setConversation((current) =>
-                                  current?.id === conversation.id
-                                    ? {
-                                        ...current,
-                                        messages: current.messages.map(
-                                          (item) =>
-                                            item.id === message.id
-                                              ? { ...item, feedback }
-                                              : item,
-                                        ),
-                                      }
-                                    : current,
-                                )
-                              }
-                            />
-                          )}
-                          {(!!message.model_name || !!message.thinking || !!message.traces.length || !!message.tool_events?.length) && (
-                            <details className="answer-details">
-                              <summary>回答详情</summary>
-                              <dl className="conversation-detail-metadata">
-                                {message.model_name && <div><dt>模型</dt><dd>{message.model_name}</dd></div>}
-                                {message.thinking && <div><dt>思考模式</dt><dd>{message.thinking.label}</dd></div>}
-                              </dl>
-                              {!message.display_blocks?.length && message.tool_events?.map((item, toolIndex) => (
-                                <Motion.div
-                                  key={item.call_id}
-                                  className="tool-event"
-                                  initial={{ opacity: 0, x: -5 }}
-                                  animate={{ opacity: 1, x: 0 }}
-                                  transition={{ delay: Math.min(toolIndex, 4) * 0.04 }}
-                                >
-                                  {item.kind === "skill" ? <Puzzle size={13} /> : <Search size={13} />}
-                                  <strong>{item.label}</strong>
-                                  <span className="tool-status">{item.status === "completed" ? "已完成" : item.status === "error" ? "失败" : "未完成"}</span>
-                                </Motion.div>
-                              ))}
-                              {message.traces.map((item) => (
-                                <button
-                                  key={item.id}
-                                  className="text-button"
-                                  onClick={() => openTrace(item)}
-                                >
-                                  <Search size={13} />
-                                  {item.knowledge_base_name} · 检索记录
-                                </button>
-                              ))}
-                            </details>
-                          )}
-                        </div>
-                      )}
-                    </MessageFileProvider>
-                  )}
-                </Motion.article>
+                <ChatMessage message={message} conversationId={conversation.id} scope={session?.user.id ?? ""}
+                  highlighted={highlightedMessage === message.id} openCitation={openCitation} openTrace={openTrace}
+                  onCopied={() => setNotice({ text: "已复制" })}
+                  onFeedback={feedback => setConversation(current => current?.id === conversation.id
+                    ? { ...current, messages: current.messages.map(item => item.id === message.id ? { ...item, feedback } : item) }
+                    : current)}
+                />
                 {conversation.compactions?.filter(item => item.after_sequence === message.sequence).map(item => (
                   <div key={item.id} className="conversation-compaction" role="note">
                     <Minimize2 size={14} aria-hidden="true" /><span>上下文已压缩</span>

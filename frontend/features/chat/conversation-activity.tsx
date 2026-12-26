@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Check, ChevronRight, CircleAlert, CircleDashed, CornerDownLeft, ExternalLink, FileText, Loader2, Search, Sparkles, Square } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, CircleDashed, CornerDownLeft, ExternalLink, FileText, Loader2, Search, Square } from "lucide-react";
 import { ShimmeringText } from "@animate-ui/react/primitives/texts/shimmering";
 import { AnimatePresence, Motion } from "../../components/ui/motion";
 import { ApiError, request } from "../../lib/http/api";
@@ -12,6 +12,7 @@ import { PreviewResultAction, type Preview } from "../cloud-computer/cloud-previ
 import { processHeadline } from "./conversation-display";
 import type { WorkspaceFileReference } from "../resources/workspace-file-link";
 import { useMessageFiles } from "./conversation-files";
+import { MessageGallery } from "./message-gallery";
 import { McpConnectionProposal } from "./mcp-connection-proposal";
 import { PluginProposal } from "./plugin-proposal";
 
@@ -30,6 +31,7 @@ export type ConversationActivityItem = {
   kind: "retrieval" | "tool" | "compaction";
   status: "waiting" | "running" | "completed" | "feedback" | "blocked" | "failed" | "cancelled" | "uncertain";
   files?: WorkspaceFileReference[];
+  inputImages?: WorkspaceFileReference[];
   deliverables?: WorkspaceFileReference[];
   saved_document?: SavedDocument;
   image_task?: ImageTaskResult;
@@ -97,17 +99,15 @@ function StatusIcon({ status }: { status: ConversationActivityItem["status"] }) 
 }
 
 // Only presentation state lives here. Tool execution and safe summaries belong to the server.
-export function ConversationActivity({ items, finished, detailRoot, turnFinished, steps, thinking, children }: {
+export function ConversationActivity({ items, finished, detailRoot, steps, thinking, children }: {
   items: ConversationActivityItem[];
   finished: boolean;
   detailRoot?: string;
-  turnFinished?: boolean;
   steps?: ({ type: "activity"; id: string } | { type: "detail"; id: string; content: ReactNode })[];
   thinking?: boolean;
   children?: ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
-  useEffect(() => { if (turnFinished) setExpanded(false); }, [turnFinished]);
   const regionId = useId();
   const messageFiles = useMessageFiles();
   const publishImage = messageFiles?.updateImage;
@@ -147,11 +147,10 @@ export function ConversationActivity({ items, finished, detailRoot, turnFinished
     <button type="button" className="activity-toggle activity-pill" aria-expanded={expanded}
       aria-controls={regionId} aria-label={`${expanded ? "收起" : "展开"}处理过程`}
       onClick={() => setExpanded(!expanded)}>
-      {isActive ? <Loader2 size={14} className="spin activity-current-icon" aria-hidden="true" />
-        : <Sparkles size={14} className="activity-done-icon" aria-hidden="true" />}
+      {isActive && <Loader2 size={14} className="spin activity-current-icon" aria-hidden="true" />}
       <span role="status" className="activity-headline">
         {isActive
-          ? <ShimmeringText text={headline} color="var(--agent)" shimmeringColor="#a5b4fc" />
+          ? <ShimmeringText text={headline} color="var(--muted)" shimmeringColor="var(--ink)" />
           : headline}
       </span>
       <ChevronRight size={14} className={expanded ? "activity-chevron expanded" : "activity-chevron"} aria-hidden="true" />
@@ -162,7 +161,7 @@ export function ConversationActivity({ items, finished, detailRoot, turnFinished
     </div>)}
     {savedDocuments.map(saved => <SavedDocumentResult key={saved.save_id} initial={saved} onUpdate={updateSaved} showStatus />)}
     {imageTasks.map(image => <ImageTaskActivity key={image.task_id} initial={image} onUpdate={updateImage}
-      showStatus={false} showFiles={false} showCancel={false} />)}
+      showStatus={!image.terminal} showFiles={false} showCancel={false} />)}
     {detailRoot && items.map(item => item.mcp_connection_proposal && item.executionId && item.status === "completed"
       ? <McpConnectionProposal key={item.executionId} detailRoot={detailRoot} executionId={item.executionId} /> : null)}
     {[...new Set(items.flatMap(item => item.status === "completed" && item.plugin_install_preview_id ? [item.plugin_install_preview_id] : []))]
@@ -193,9 +192,15 @@ export function ConversationActivity({ items, finished, detailRoot, turnFinished
                   <span className="activity-step-title">
                     {item.kind === "retrieval" && <Search size={13} aria-hidden="true" />}
                     <strong>{item.label}</strong>
-                    <span className="activity-state-label">{statusLabel[item.status]}</span>
+                    {item.status !== "completed" && <span className="activity-state-label">{statusLabel[item.status]}</span>}
+                    {!!item.inputImages?.length && <span className="activity-state-label">{item.inputImages.map(file => file.path.split("/").at(-1)).join("、")}</span>}
                   </span>
-                  {item.summary && <span className="activity-step-summary">{item.summary}</span>}
+                  {item.summary && !(item.status === "completed" && (item.summary === "操作已完成"
+                    || (item.inputImages?.length && item.summary.startsWith("已读取图片「")))) &&
+                    <span className="activity-step-summary">{item.summary}</span>}
+                  {!!item.inputImages?.length && <MessageGallery files={item.inputImages.map(file => ({
+                    type: "resource", id: file.id, version: file.version, name: file.path.split("/").at(-1) || file.path,
+                  }))} />}
                   {detailRoot && item.executionId && <ToolReceipt path={`${detailRoot}/${item.executionId}`} />}
                 </div>
               </Motion.li> : null;
