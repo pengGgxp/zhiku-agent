@@ -181,14 +181,9 @@ p {
 }
 .workspace-context-footer:empty { display: none; }
 .brand-mark {
-  display: grid;
-  place-items: center;
-  width: 37px;
-  height: 37px;
-  overflow: hidden;
-  border-radius: 8px;
+  display: block;
+  flex: none;
 }
-.brand-mark img { display: block; width: 100%; height: 100%; }
 .sidebar-section-heading {
   display: flex;
   align-items: center;

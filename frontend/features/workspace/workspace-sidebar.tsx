@@ -11,6 +11,7 @@ import { UploadTaskEntry } from "../knowledge/uploads/document-uploads";
 import { SiteAnnouncementEntry } from "./site-announcement";
 import { SuggestionEntry } from "../site/suggestion";
 import { Dialog } from "../../components/ui/dialog";
+import { BrandMark } from "../../components/ui/brand-mark";
 import { Tooltip } from "../../components/ui/tooltip";
 
 export function WorkspaceSidebar({ screen, mobile, navigationTargetRef, onNavigate }: {
@@ -24,7 +25,7 @@ export function WorkspaceSidebar({ screen, mobile, navigationTargetRef, onNaviga
   return <>
     <aside className="workspace-sidebar" aria-label="工作空间导航">
       {!mobile && <div className="workspace-brand">
-        <Link href="/" aria-label="有谱，进入对话"><img src="/icon.svg" width={24} height={24} alt="" />有谱</Link>
+        <Link href="/" aria-label="有谱，进入对话"><BrandMark size={24} />有谱</Link>
         <Tooltip content="收起侧栏 (Ctrl/⌘ B)">
           <button className="icon-button" data-collapse-sidebar aria-label="收起侧栏" aria-expanded onClick={() => {
             setCollapsed(true);

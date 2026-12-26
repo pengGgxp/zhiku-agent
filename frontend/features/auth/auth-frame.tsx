@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Pause, Play } from "lucide-react";
 import { Tooltip } from "../../components/ui/tooltip";
+import { BrandMark } from "../../components/ui/brand-mark";
 import { mountFolio } from "./folio";
 
 function AuthFolio({ page }: { page: number }) {
@@ -36,7 +37,7 @@ export function AuthFrame({ children, page = 0 }: { children: ReactNode; page?: 
   return <main className="auth-screen">
     <div className="auth-theme"><ThemeMenu /></div>
     <aside className="auth-intro">
-      <Link className="auth-brand" href="/"><span className="brand-mark"><img src="/icon.svg" alt="" /></span><span>有谱</span></Link>
+      <Link className="auth-brand" href="/"><BrandMark /><span>有谱</span></Link>
       <h1>让每一次提问，<span>都有上文。</span></h1>
       <AuthFolio page={page} />
     </aside>

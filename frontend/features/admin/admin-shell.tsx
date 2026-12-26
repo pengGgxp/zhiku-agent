@@ -14,6 +14,7 @@
 
 import { ThemeMenu } from "../../components/ui/theme";
 import Link from "next/link";
+import { BrandMark } from "../../components/ui/brand-mark";
 import { usePathname } from "next/navigation";
 import {
   useCallback,
@@ -171,9 +172,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
     <aside className="admin-sidebar" aria-label="站点管理">
       <div className="admin-sidebar-top">
         <Link className="admin-brand" href="/admin">
-          <span className="brand-mark">
-            <img src="/icon.svg" alt="" />
-          </span>
+          <BrandMark />
           <strong>有谱</strong>
           <span>站点管理</span>
         </Link>

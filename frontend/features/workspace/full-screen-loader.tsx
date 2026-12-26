@@ -2,6 +2,7 @@
 
 import { RefreshCw } from "lucide-react";
 import { Motion } from "../../components/ui/motion";
+import { BrandMark } from "../../components/ui/brand-mark";
 import { transition as motionTransition } from "@animate-ui/react/utils/motion";
 import "./full-screen-loader.css";
 
@@ -45,7 +46,7 @@ export function FullScreenLoader({
         transition={motionTransition.fade}
       >
         <span className="full-screen-loader-brand">
-          <span className="brand-mark"><img src="/icon.svg" alt="" /></span>
+          <BrandMark />
           <span>有谱</span>
         </span>
 
