@@ -111,6 +111,7 @@ type Generation = {
 };
 
 export type ReaderChat = {
+  extension?: { key: string; prompt: string; selection?: ExtensionSelection; intro: React.ReactNode };
   resources?: import("./document-mention-menu").MentionResource[];
   documents: import("./document-mention-menu").MentionDocument[];
   onCreated: (id: string) => void;
@@ -137,7 +138,7 @@ export function ChatWorkspace({
   const { session } = useAuth();
   const inspector = useWorkspaceInspector();
   const [conversation, setConversation] = useState<Conversation | null>(null);
-  const [draftExtensionChoice, setDraftExtensions] = useState<DraftExtensionSelection | null>(null);
+  const [manualChoice, setDraftExtensions] = useState<DraftExtensionSelection | null>(null);
   const [question, setQuestion] = useState("");
   const [documentMentions, setDocumentMentions] = useState<DraftMention[]>([]);
   const [caret, setCaret] = useState(0);
@@ -209,7 +210,8 @@ export function ChatWorkspace({
   const restoredModelFor = useRef<string | null>(null);
   const cache = useRef(new Map<string, Conversation>());
   const draftPrefix = `rag-chat-draft:${session.user.id}:`;
-  const draftRouteKey = draftPrefix + (conversationId ?? (reader?.resources ? `resources:${reader.resources.map(r => r.id).join(",")}` : reader ? `reader:${reader.documents.map(d=>d.id).join(",")}` : libraryId ? `new-library:${libraryId}` : "new"));
+  const draftRouteKey = draftPrefix + (conversationId ?? (reader?.extension ? `extension:${reader.extension.key}`
+    : reader?.resources ? `resources:${reader.resources.map(r => r.id).join(",")}` : reader ? `reader:${reader.documents.map(d=>d.id).join(",")}` : libraryId ? `new-library:${libraryId}` : "new"));
   const draftLibrary = libraryId ? libraries.find(item => item.id === libraryId && item.status !== "archived") : undefined;
   const libraryEntryBlocked = !!libraryId && (libraryLoading || libraryError || !draftLibrary);
   const inputScope = conversation ? `${draftPrefix}${conversation.id}:pending` : `${draftRouteKey}:pending`;
@@ -277,6 +279,9 @@ export function ChatWorkspace({
   const toolPlan = planAttachments(attachments.ready, selectedModel, true);
   const toolsFit = !!selectedModel?.available && !toolPlan.error;
   const draftWebSearch = resolveWebSearch(webMode, webAvailable, toolsFit);
+  const entrySelection = !conversationId && reader?.extension?.selection;
+  const draftExtensionChoice = manualChoice?.scope === draftRouteKey ? manualChoice
+    : entrySelection ? { scope: draftRouteKey, selected: entrySelection } : null;
   const { draft: draftExtensions, selected: selectedExtensions } = resolveAgentExtensions(conversation, draftExtensionChoice, draftRouteKey, toolsFit);
   const extensionScope = selectedExtensions ? `${selectedExtensions.skill_ids.join(",")}:${selectedExtensions.mcp_server_ids.join(",")}` : "";
   const draftRequiresTools = draftWebSearch === true || hasSelectedExtensions(selectedExtensions) || documentMentions.length > 0;
@@ -399,7 +404,7 @@ export function ChatWorkspace({
     try { draft = JSON.parse(sessionStorage.getItem(draftKey.current) ?? "null"); } catch { /* Ignore malformed local drafts. */ }
     // 有草稿就恢复原样，不把已删除的提及再次插入。
     librarySeed.current = libraryId && !draft ? draftRouteKey : null;
-    let text = typeof draft?.text === "string" ? draft.text : "";
+    let text = typeof draft?.text === "string" ? draft.text : (!conversationId && reader?.extension?.prompt) || "";
     const mentions: DraftMention[] = Array.isArray(draft?.mentions) ? draft.mentions : [];
     if (!conversationId && reader && !text) {
       for (const mention of [
@@ -1094,7 +1099,7 @@ export function ChatWorkspace({
         >
           {loading ? (
             <WorkspaceSkeleton variant="messages" />
-          ) : !conversation?.messages.length ? null : (
+          ) : !conversation?.messages.length ? reader?.extension?.intro ?? null : (
             <div className="chat-transcript">
               {conversation.messages.map(message => (
                 <Fragment key={message.id}>
@@ -1182,7 +1187,7 @@ export function ChatWorkspace({
               {libraryLoading ? "正在确认知识库…" : libraryError ? "暂时无法确认知识库，请刷新后重试。" : "该知识库不可用于问答，可新建普通对话。"}
             </p>}
             {tooManyMentions && <p className="chat-attachment-warning" role="alert">每条消息最多可以提及 8 项资料。</p>}
-            {!modelLoading && (draftMedia.error || webUnavailableError) &&
+            {!modelLoading && (!reader?.extension || selectedModel?.available) && (draftMedia.error || webUnavailableError) &&
               <p className="chat-attachment-warning" role="alert">{draftMedia.error || webUnavailableError}</p>}
             {selectedModel?.available && !acceptsAttachments(selectedModel) && !draftMedia.error && !attachments.items.length &&
               <p className="chat-attachment-warning" role="status">当前思考设置仅支持工作区引用。如需直接读取附件，请切换档位或模型。</p>}

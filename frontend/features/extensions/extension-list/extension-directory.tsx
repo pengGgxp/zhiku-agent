@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { FileText, Package, Plug, Plus } from "lucide-react";
 import { LayoutGroup, motion } from "motion/react";
 import { useMotionTokens, useShouldReduceMotion } from "@animate-ui/react/utils/motion";
@@ -15,6 +15,7 @@ import { readPluginLocation } from "../plugins/plugin-state";
 import { extensionListHref, mcpHref, SKILL_MARKET_PATH, type ExtensionTab } from "./list-state";
 import { McpList } from "./mcp-list";
 import { useExtensionLocation } from "./use-extension-location";
+import { ExtensionHub } from "./extension-hub";
 
 export type SkillView = "mine" | "market";
 
@@ -25,11 +26,14 @@ function useSkillView(initialView?: SkillView): SkillView {
   return search.get("view") === "market" ? "market" : "mine";
 }
 
-/**
- * 扩展页壳体：Skills 内仍提供「我的 Skills」与「市场」两个视图。
- * 非法视图参数不落地址；市场使用独立真实路由，个人导入和编辑仍留在默认视图。
- */
 export function ExtensionDirectory({ initialView, marketRoute = false }: { initialView?: SkillView; marketRoute?: boolean }) {
+  const params = useSearchParams();
+  const view = useSkillView(initialView);
+  if (!marketRoute && (params.has("tab") || params.has("q"))) return <ExtensionManagement initialView={view} />;
+  return <ExtensionHub market={marketRoute || view === "market"} />;
+}
+
+function ExtensionManagement({ initialView }: { initialView: SkillView }) {
   const { location, search, setFilters, selectTab, selectPlugin } = useExtensionLocation();
   const [addingPlugin, setAddingPlugin] = useState(false);
   const addPluginTrigger = useRef("#add-plugin");
@@ -42,15 +46,12 @@ export function ExtensionDirectory({ initialView, marketRoute = false }: { initi
   const reducedMotion = useShouldReduceMotion();
   const tokens = useMotionTokens();
   const mounted = useRef(false);
-  const router = useRouter();
   useEffect(() => { mounted.current = true; }, []);
 
   const switchTab = (value: string) => {
     if (value !== "skills" && value !== "mcp" && value !== "plugins") return;
     setAddingPlugin(false);
-    // 市场是独立路由，外层标签跨路径切换交给 Next 路由，避免改写非扩展列表地址。
-    if (marketRoute) router.push(extensionListHref({ tab: value, q: "", status: "" }));
-    else selectTab(value);
+    selectTab(value);
   };
 
   return <>
@@ -66,6 +67,7 @@ export function ExtensionDirectory({ initialView, marketRoute = false }: { initi
       </Link>} />
     <div className="workspace-body extension-page">
       <Tabs.Root className="extension-list-content" value={tab} activationMode="manual" onValueChange={switchTab}>
+        <Link className="hub-back" href="/extensions">返回我的扩展</Link>
         <LayoutGroup>
           <Tabs.List className="extension-tabs" aria-label="扩展类型">
             {([["skills", FileText, "Skills"], ["mcp", Plug, "MCP"], ["plugins", Package, "插件"]] as const).map(([value, Icon, label]) =>
@@ -101,7 +103,7 @@ export function ExtensionDirectory({ initialView, marketRoute = false }: { initi
 
 function SkillViewSwitch({ market }: { market: boolean }) {
   return <nav className="skill-view-switch" aria-label="Skill 视图">
-    <Link href="/extensions" aria-current={market ? undefined : "page"}>我的 Skills</Link>
+    <Link href="/extensions?tab=skills" aria-current={market ? undefined : "page"}>我的 Skills</Link>
     <Link href={SKILL_MARKET_PATH} aria-current={market ? "page" : undefined}>Skill 市场</Link>
   </nav>;
 }

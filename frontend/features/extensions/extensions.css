@@ -20,8 +20,7 @@
 .extension-result-count { margin: 0 0 10px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .extension-list { display: grid; grid-template-columns: minmax(0, 1fr); margin: 0; padding: 0; list-style: none; border-block-start: 1px solid var(--line); }
 .extension-row { position: relative; display: grid; grid-template-columns: 40px minmax(0, 1fr) auto auto; align-items: center; gap: 16px; padding: 14px 8px; border-bottom: 1px solid var(--line); color: var(--ink); text-decoration: none; }
-.extension-row:focus-within { background: var(--surface-muted); }
-@media (hover: hover) { .extension-row:hover { background: var(--surface-muted); } }
+@media (hover: hover) { .extension-row-title:hover { text-decoration: underline; text-underline-offset: 3px; } }
 .extension-row-title { display: block; width: fit-content; max-width: 100%; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; font-weight: 600; text-align: left; overflow-wrap: anywhere; }
 .extension-row-title::after { content: ""; position: absolute; inset: 0; }
 .extension-row-action { position: relative; z-index: 1; }
