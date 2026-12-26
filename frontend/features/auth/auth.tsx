@@ -158,9 +158,11 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
     "login" | "register" | "setup" | "forgot" | "reset"
   >("login");
   const [resetToken, setResetToken] = useState("");
+  const [resetResult, setResetResult] = useState<{ message: string; target: string } | null>(null);
   const [setupToken, setSetupToken] = useState("");
   const previewScope = useRef<Session | null>(null);
   const accept = useCallback((value: Session | null) => {
+    if (value) setResetResult(null);
     const previous = previewScope.current;
     if (!value) void clearPreviewCache();
     else if (previous && previous.user.id !== value.user.id)
@@ -233,21 +235,32 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
   }, [accept, router]);
   useEffect(() => {
     if (!loading && options && !session && mode !== "reset" && mode !== "setup" && !pathname.startsWith("/auth/")) {
-      const returnTo = `${pathname}${searchParams.size ? `?${searchParams.toString()}` : ""}`;
+      const returnTo = resetResult?.target ?? `${pathname}${searchParams.size ? `?${searchParams.toString()}` : ""}`;
       router.replace(`/auth/login?returnTo=${encodeURIComponent(returnTo)}`);
     }
-  }, [loading, options, session, mode, pathname, searchParams, router]);
+  }, [loading, options, session, mode, pathname, searchParams, router, resetResult]);
   if (loading)
     return <AuthBootstrapScreen />;
   if (!options)
     return <AuthBootstrapScreen error={error || "服务暂时不可用"} onRetry={() => void reload()} />;
   if (mode !== "reset" && mode !== "setup" && (!session || (pathname.startsWith("/auth/") && pathname !== "/auth/login")))
-    return <Authentication options={options} session={session} onSession={accept} />;
+    return <Authentication options={options} session={session} onSession={accept} resetNotice={resetResult?.message} />;
   if (!session || mode === "reset" || mode === "setup")
     return (
       <LoginForm
         {...{ options, mode, setMode, resetToken, setupToken, error, setError }}
         onSession={accept}
+        onReset={(message) => {
+          let target = "/";
+          try {
+            target = sessionStorage.getItem("auth-reset-return") || "/";
+            sessionStorage.removeItem("auth-reset-return");
+          } catch { /* 禁用存储时回到默认登录页。 */ }
+          setResetToken("");
+          accept(null);
+          setResetResult({ message, target });
+          setMode("login");
+        }}
       />
     );
   return (
@@ -268,6 +281,7 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
   );
 }
 function LoginForm({
+  onReset,
   options,
   mode,
   setMode,
@@ -277,6 +291,7 @@ function LoginForm({
   setError,
   onSession,
 }: {
+  onReset: (message: string) => void;
   options: AuthOptions;
   mode: "login" | "register" | "setup" | "forgot" | "reset";
   setMode: (
@@ -327,8 +342,7 @@ function LoginForm({
           "/auth/reset-password",
           json({ token: resetToken, password }),
         );
-        setMode("login");
-        setNotice(data.message);
+        onReset(data.message);
         setPassword("");
       } else {
         onSession(
