@@ -1,8 +1,10 @@
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import String, case, cast, func, select
 from sqlalchemy.orm import Session
 
 from app.identity.auth import Access, get_access
@@ -540,23 +542,45 @@ def recharge(
     )
 
 
+def billing_week():
+    zone = timezone(timedelta(hours=8))
+    today = datetime.now(zone).date()
+    return {d: datetime.combine(d, datetime.min.time(), zone).astimezone(timezone.utc)
+            for d in (today - timedelta(days=i) for i in reversed(range(7)))}
+
+
+def billing_day(day: date, column):
+    start = billing_week().get(day)
+    if not start:
+        raise HTTPException(422, "请重新选择近七天的日期")
+    return (column >= start) & (column < start + timedelta(days=1))
+
+
+def visible_entries(user_id: UUID):
+    return select(CreditLedgerEntry).where(
+        CreditLedgerEntry.account_id == user_id,
+        CreditLedgerEntry.kind.not_in(("usage_hold", "usage_hold_release", "usage_hold_reconciliation")),
+    )
+
+
 def build_router(get_db):
     router = APIRouter(prefix="/usage", tags=["usage"])
 
     @router.get("")
-    def read_usage(db: Session = Depends(get_db), access: Access = Depends(get_access)):
+    def read_usage(day: date | None = None, db: Session = Depends(get_db), access: Access = Depends(get_access)):
         from app.billing.model_usage import pending_credits
         account = ensure_account(db, access.user_id)
         db.commit()
-        entries = db.scalars(select(CreditLedgerEntry).where(
-            CreditLedgerEntry.account_id == access.user_id,
-            CreditLedgerEntry.kind.not_in(("usage_hold", "usage_hold_release", "usage_hold_reconciliation")),
-        ).order_by(CreditLedgerEntry.created_at.desc(), CreditLedgerEntry.id.desc()).limit(20)).all()
-        usage_rows = db.execute(
-            select(UsageEvent.capability, func.sum(UsageEvent.units), func.sum(UsageEvent.credits))
+        entries = db.scalars(visible_entries(access.user_id).order_by(
+            CreditLedgerEntry.created_at.desc(), CreditLedgerEntry.id.desc()).limit(20)).all()
+        usage_query = (
+            select(UsageEvent.capability, func.sum(UsageEvent.units), func.sum(UsageEvent.credits), func.count())
             .where(UsageEvent.account_id == access.user_id)
             .group_by(UsageEvent.capability)
-        ).all()
+        )
+        if day:
+            usage_query = usage_query.where(billing_day(day, UsageEvent.created_at))
+        usage_rows = db.execute(usage_query).all()
         return {
             "balance": account.balance,
             "lifetime_granted": account.lifetime_granted,
@@ -565,8 +589,8 @@ def build_router(get_db):
             "usage": {
                 "events": sum(1 for item in entries if item.kind == "usage_settlement"),
                 "units": {
-                    capability: {"units": int(units or 0), "credits": credits or Decimal(0)}
-                    for capability, units, credits in usage_rows
+                    capability: {"units": int(units or 0), "credits": credits or Decimal(0), "events": events}
+                    for capability, units, credits, events in usage_rows
                 },
             },
             "entries": [
@@ -580,6 +604,45 @@ def build_router(get_db):
                 }
                 for item in entries
             ],
+        }
+
+    @router.get("/ledger")
+    def ledger(day: date | None = None, direction: Literal["all", "credit", "debit"] = "all",
+               page: int = Query(1, ge=1, le=1000000), capability: str | None = Query(None, max_length=80),
+               db: Session = Depends(get_db), access: Access = Depends(get_access)):
+        # 图表和明细统一按北京时间切日，汇总不受分页影响。
+        week = billing_week()
+        entry = CreditLedgerEntry
+        query = visible_entries(access.user_id)
+        starts = list(week.values())
+        local_day = case(*[(entry.created_at >= start, index) for index, start in reversed(list(enumerate(starts)))])
+        totals = dict(db.execute(query.with_only_columns(local_day.label("day"), (-func.sum(entry.amount)).label("spent")).where(
+            entry.created_at >= starts[0], entry.created_at < starts[-1] + timedelta(days=1), entry.amount < 0,
+        ).group_by(local_day)).all())
+        if day:
+            query = query.where(billing_day(day, entry.created_at))
+        if capability:
+            # 模型的一次扣减可能合并了输入、输出等多条用量。
+            related = select(cast(UsageEvent.request_id, String)).where(
+                UsageEvent.account_id == access.user_id, UsageEvent.capability == capability)
+            category = entry.metadata_json["capability"].as_string()
+            query = query.where(entry.kind == "usage_settlement", (category == capability) | (
+                (category == "model_tokens") & entry.metadata_json["request_id"].as_string().in_(related)))
+        if direction != "all":
+            query = query.where(entry.amount < 0 if direction == "debit" else entry.amount > 0)
+        total, spent = db.execute(query.with_only_columns(
+            func.count(entry.id), (-func.sum(entry.amount).filter(entry.amount < 0)).label("spent")
+        )).one()
+        rows = db.scalars(query.order_by(entry.created_at.desc(), entry.id.desc()).offset((page - 1) * 20).limit(20))
+        return {
+            "days": [{"date": d, "spent": totals.get(i, 0)} for i, d in enumerate(week)],
+            "total": total, "spent": spent or 0,
+            "items": [{
+                "id": row.id, "amount": row.amount, "balance_after": row.balance_after,
+                "kind": row.kind, "created_at": row.created_at,
+                "metadata": {key: row.metadata_json[key] for key in ("capability", "units", "order_id")
+                             if key in row.metadata_json} if row.kind in ("usage_settlement", "paid_recharge") else {},
+            } for row in rows],
         }
 
     @router.post("/credits")

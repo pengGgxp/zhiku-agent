@@ -8,7 +8,6 @@ import {
   ChevronRight,
   RefreshCw,
   ShieldCheck,
-  UserRound,
 } from "lucide-react";
 import { request } from "../../lib/http/api";
 import {
@@ -20,6 +19,7 @@ import { BillingPanel } from "../billing/billing-panel";
 import { StoragePanel } from "../resources/storage-panel";
 import { sectionFromPath } from "./settings-routes";
 import { useSettingsForm } from "./standalone-settings";
+import { SettingsIdentity } from "./settings-sidebar";
 type AuditLog = {
   id: string;
   action: string;
@@ -48,6 +48,7 @@ export default function SettingsPage() {
   const { session, options, refreshSession } = useAuth();
   return (
     <AccountPage
+      key={session.user.id}
       session={session}
       options={options}
       onSession={refreshSession}
@@ -62,7 +63,7 @@ function AccountPage({
 }: {
   session: Session;
   options: AuthOptions;
-  onSession: (session: Session) => void;
+  onSession: () => Promise<Session>;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -79,11 +80,14 @@ function AccountPage({
   const [auditResourceType, setAuditResourceType] = useState("");
   const [auditLoading, setAuditLoading] = useState(false);
   const [password, setPassword] = useState("");
+  const [draft, setDraft] = useState<string | null>(null);
+  const name = draft ?? session.user.name;
+  const changed = name !== session.user.name;
   const [currentPassword, setCurrentPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  useLayoutEffect(() => { setDirty(Boolean(password || currentPassword)); }, [password, currentPassword, setDirty]);
+  useLayoutEffect(() => { setDirty(Boolean(changed || password || currentPassword)); }, [changed, password, currentPassword, setDirty]);
   useEffect(() => { setFrameBusy(busy); }, [busy, setFrameBusy]);
   useEffect(() => () => { setDirty(false); setFrameBusy(false); }, [setDirty, setFrameBusy]);
   useEffect(() => {
@@ -158,13 +162,29 @@ function AccountPage({
               </p>
             )}
             {tab === "account" ? (
-              <div className="account-identity">
-                <UserRound size={22} />
+              <form className="settings-profile" onSubmit={event => {
+                event.preventDefault();
+                if (!changed || busy || !name.trim()) return;
+                void action(async () => {
+                  await request("/auth/me", json({ name: name.trim() }, "PATCH"));
+                  await onSession();
+                  setDraft(null);
+                  setNotice("显示名称已保存");
+                });
+              }}>
+                <SettingsIdentity />
+                <label>显示名称
+                  <input value={name} disabled={busy} maxLength={100} required aria-invalid={!name.trim()}
+                    onChange={event => { setDraft(event.target.value); setError(""); setNotice(""); }} />
+                </label>
+                {!name.trim() && <p className="form-error" role="alert">请输入显示名称</p>}
                 <div>
-                  <strong>{session.user.name}</strong>
-                  <p>{session.user.email}</p>
+                  <button className="primary" disabled={busy || !changed || !name.trim()}>{busy ? "保存中" : "保存修改"}</button>
+                  <button type="button" className="text-button" disabled={busy} onClick={() => {
+                    setDraft(null); setError(""); setNotice("");
+                  }}>取消</button>
                 </div>
-              </div>
+              </form>
             ) : tab === "security" ? (
               <>
                 <section className="settings-section">
@@ -176,7 +196,7 @@ function AccountPage({
                 {(options.wechat || session.user.wechat_linked) && <div className="account-oauth"><div><strong>微信</strong><p>{session.user.wechat_linked ? "已绑定" : "未绑定"}</p></div><button className="secondary" disabled={busy} onClick={() => void action(async () => {
                   if (session.user.wechat_linked) {
                     const result = await request<{ message: string }>("/auth/wechat/unlink", json({}));
-                    setNotice(result.message); onSession(await request<Session>("/auth/me"));
+                    setNotice(result.message); await onSession();
                   } else {
                     const result = await request<{ url: string }>("/auth/wechat/start", json({ link: true, return_to: "/settings/security" }));
                     window.location.assign(result.url);
@@ -206,7 +226,7 @@ function AccountPage({
                       setNotice(result.message);
                       setPassword("");
                       setCurrentPassword("");
-                      onSession(await request<Session>("/auth/me"));
+                      await onSession();
                     });
                   }}
                 >
@@ -288,6 +308,7 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   "auth.login": "登录",
   "auth.logout": "退出登录",
   "auth.password_changed": "修改密码",
+  "auth.profile_changed": "修改显示名称",
   "auth.password_reset": "重置密码",
   "auth.workspace_switched": "切换工作区",
   "workspace.member_added": "添加成员",

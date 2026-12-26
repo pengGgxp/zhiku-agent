@@ -23,8 +23,6 @@ export default function SettingsFrame({ intercepted = false, openingHref, onClos
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<(() => void) | null>(null);
-  const confirmation = useRef<HTMLDivElement>(null);
-  const returnFocus = useRef<HTMLElement | null>(null);
   const pendingUrl = openingHref ? new URL(openingHref, "https://internal.invalid") : null;
   const displayPath = pendingUrl?.pathname ?? pathname;
   const section = sectionFromPath(displayPath);
@@ -37,11 +35,10 @@ export default function SettingsFrame({ intercepted = false, openingHref, onClos
   };
   const run = (action: () => void) => {
     if (busy) return;
-    if (dirty) { returnFocus.current = document.activeElement as HTMLElement; setPending(() => action); }
+    if (dirty) setPending(() => action);
     else action();
   };
   const close = () => run(() => onClose ? onClose() : origin.current ? router.back() : router.replace(returnTo));
-  useEffect(() => { if (pending) confirmation.current?.focus(); }, [pending]);
   useEffect(() => {
     if (!dirty) return;
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
@@ -68,14 +65,15 @@ export default function SettingsFrame({ intercepted = false, openingHref, onClos
                   <option key={item.key} value={item.key}>{item.title}</option>)}
               </optgroup>
             </select>
-            <ThemeMenu showLabel />
+            <ThemeMenu />
           </header>
-          {pending && <div className="settings-discard" role="alert" tabIndex={-1} ref={confirmation}>
-            <span>有尚未保存的修改，要放弃吗？</span>
-            <button className="secondary" onClick={() => { setPending(null); returnFocus.current?.focus(); }}>继续编辑</button>
+          {pending && <Dialog title="放弃未保存的修改？" initialFocusSelector=".settings-discard .secondary" onClose={() => setPending(null)}>
+            <div className="settings-discard">
+            <button className="secondary" onClick={() => setPending(null)}>继续编辑</button>
             <button className="danger" onClick={() => { const action = pending; setPending(null); setDirty(false); action(); }}>放弃修改</button>
-          </div>}
-          <div className="settings-body">{children}</div>
+            </div>
+          </Dialog>}
+          <div className="settings-body" key={displayPath}>{children}</div>
         </main>
       </div>
     </SettingsForm.Provider>

@@ -22,6 +22,11 @@ class Bootstrap(Registration):
     token: str = Field(min_length=20, max_length=200)
 
 
+class ProfileChange(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    name: str = Field(min_length=1, max_length=100, pattern=r"^[^\r\n]+$")
+
+
 class PasswordChange(BaseModel):
     current_password: str = Field(default="", max_length=128)
     password: str = Field(min_length=12, max_length=128)

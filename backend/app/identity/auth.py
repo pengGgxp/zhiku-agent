@@ -23,7 +23,7 @@ from ..models import (
     KnowledgeBase, KnowledgeBaseStatus, LoginSession,
     User,
 )
-from .schemas import Bootstrap, Credentials, EmailRequest, OAuthStart, PasswordChange, Registration, ResetPassword
+from .schemas import Bootstrap, Credentials, EmailRequest, OAuthStart, PasswordChange, ProfileChange, Registration, ResetPassword
 
 COOKIE = "rag_session"
 passwords = PasswordHash.recommended()
@@ -275,6 +275,17 @@ def login(payload: Credentials, request: Request, db: Session = Depends(get_db))
 @router.get("/me")
 def me(session: LoginSession = Depends(current_session), db: Session = Depends(get_db)):
     return JSONResponse(session_info(db, session), headers={"Cache-Control": "no-store"})
+
+
+@router.patch("/me")
+def update_profile(payload: ProfileChange, request: Request,
+                   session: LoginSession = Depends(current_session), db: Session = Depends(get_db)):
+    user = db.get(User, session.user_id)
+    if user.name != payload.name:
+        user.name = payload.name
+        record_account_audit(db, user.id, "auth.profile_changed", "user", resource_id=user.id, request=request)
+        db.commit()
+    return {"name": user.name}
 
 
 @router.post("/logout", status_code=204)

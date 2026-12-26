@@ -5,7 +5,7 @@ import json
 import re
 import secrets
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Protocol
 from urllib.parse import parse_qsl, urlsplit
@@ -29,7 +29,7 @@ from app.operations.audit_log import record_audit
 from app.identity.auth import Access, aware, get_access, now
 from app.infra.config import Settings, get_settings
 from app.infra.client_ip import payment_client_ip
-from app.billing.credits import recharge
+from app.billing.credits import billing_day, recharge
 from app.models import RechargeOrder, SitePaymentConfig, User
 
 
@@ -732,12 +732,15 @@ def build_router(get_db):
     @router.get("/orders")
     def list_orders(
         page: int = Query(default=1, ge=1), page_size: int = Query(default=10, ge=1, le=50),
+        day: date | None = None,
         db: Session = Depends(get_db), access: Access = Depends(get_access),
     ):
         filters = (
             RechargeOrder.account_id == access.user_id,
             RechargeOrder.user_id == access.user_id,
         )
+        if day:
+            filters += (billing_day(day, RechargeOrder.created_at),)
         total = db.scalar(select(func.count()).select_from(RechargeOrder).where(*filters))
         rows = db.scalars(select(RechargeOrder).where(*filters).order_by(
             RechargeOrder.created_at.desc(), RechargeOrder.id.desc(),
