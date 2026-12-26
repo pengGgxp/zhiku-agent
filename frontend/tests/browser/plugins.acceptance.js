@@ -7,7 +7,7 @@ async (page, base = "http://127.0.0.1:3127", api = "http://127.0.0.1:8127") => {
   const manifest = { schema_version: 1, id: "team-tools", name: "团队工具", description: "插件验收样例",
     skills: [{ path: "skills/search" }], mcp: [{ id: "search", name: "团队资料", url: "https://example.invalid/mcp",
       transport: "streamable_http", header_names: ["Authorization"] }] };
-  let previewStatus = "pending", bound = null, exported = 0, installed = false;
+  let previewStatus = "pending", bound = null, exported = 0, installed = false, browseOffline = true;
   const plugin = () => ({ id: pluginId, manifest, directory: ".plugins/team-tools", status: "installed",
     bindings: { search: { connection_id: bound, status: bound ? "pending" : "missing" } } });
   const connections = [{ id: "e611bdef-bb84-4d6d-b9ae-25fbb69a941d", name: "现有资料", url: "https://example.invalid/existing",
@@ -36,7 +36,16 @@ async (page, base = "http://127.0.0.1:3127", api = "http://127.0.0.1:8127") => {
     if (path === "/conversations/fixture") return send(route, conversation);
     if (path === "/models/available") return send(route, { providers: [], default_provider_id: null });
     if (path === "/agent/plugins" && method === "GET") return send(route, { items: installed ? [plugin()] : [] });
-    if (path === "/agent/plugins/preview-workspace" && method === "POST") return send(route,
+    if (path === "/resources/browse") {
+      if (browseOffline) return send(route, {}, 503);
+      const folder = url.searchParams.get("path");
+      if (!folder) return send(route, { items: [".plugins", "drafts"].map(name => ({ kind: "directory", name, path: name })), has_more: false });
+      if (folder === "drafts") return send(route, { items: [{ kind: "directory", name: "team-tools", path: "drafts/team-tools" }], has_more: false });
+      const more = !url.searchParams.has("cursor");
+      const name = more ? "README.md" : "plugins.json";
+      return send(route, { mode: "oss", items: [{ kind: "file", name, path: `${folder}/${name}` }], has_more: more, next_cursor: more ? "next" : null });
+    }
+    if (path === "/agent/plugins/preview-workspace" && method === "POST" && route.request().postDataJSON().path === "drafts/team-tools") return send(route,
       { preview_id: previewId, manifest, files: ["plugins.json", "skills/search/SKILL.md"], status: "pending" });
     if (path === `/agent/plugins/previews/${previewId}` && method === "GET") return send(route,
       { preview_id: previewId, manifest, files: ["plugins.json", "skills/search/SKILL.md"], status: previewStatus,
@@ -57,10 +66,25 @@ async (page, base = "http://127.0.0.1:3127", api = "http://127.0.0.1:8127") => {
   await page.goto(`${base}/extensions?tab=plugins`);
   await page.getByRole("heading", { name: "扩展" }).waitFor();
   await page.getByRole("button", { name: "添加插件" }).first().click();
-  const dialog = page.getByRole("dialog", { name: /添加插件|确认插件内容/ });
+  const dialog = page.getByRole("dialog", { name: /添加插件|选择插件文件夹|确认插件内容/ });
   await dialog.getByRole("button", { name: "从工作区导入" }).click();
-  await dialog.getByLabel("工作区插件目录").fill("drafts/team-tools");
-  await dialog.getByRole("button", { name: "预览工作区目录" }).click();
+  const pick = name => dialog.getByRole("button", { name, exact: true }).click();
+  await dialog.getByRole("button", { name: "重试" }).waitFor();
+  browseOffline = false;
+  await pick("重试");
+  await dialog.getByRole("button", { name: "drafts" }).waitFor();
+  assert(!await dialog.getByText(".plugins").count(), "不显示已安装插件目录");
+  await pick("drafts");
+  await dialog.getByText("此目录缺少 plugins.json").waitFor();
+  assert(await dialog.getByRole("button", { name: "预览插件" }).isDisabled(), "缺少清单不能预览");
+  await pick("返回上级文件夹");
+  await pick("drafts");
+  await pick("team-tools");
+  await pick("加载更多");
+  await pick("预览插件");
+  await pick("返回目录");
+  await pick("加载更多");
+  await pick("预览插件");
   await dialog.getByRole("heading", { name: "团队工具" }).waitFor();
   await Promise.all([page.waitForEvent("download"), dialog.getByRole("button", { name: "导出 ZIP" }).click()]);
   assert(!installed && exported === 1, "预览和导出不得安装插件");

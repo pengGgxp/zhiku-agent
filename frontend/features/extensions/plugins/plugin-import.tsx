@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, ChevronRight, Download, FileArchive, FolderOpen, Folders, Package } from "lucide-react";
+import { ChevronRight, Download, FileArchive, FolderOpen, Folders, Package } from "lucide-react";
 import { ApiError, downloadFile } from "../../../lib/http/api";
 import { Dialog } from "../../../components/ui/dialog";
 import { fetchPluginPreview, installPlugin, PLUGINS_API, pluginFailure, pluginJson, pluginPreviewPath } from "./plugin-api";
 import { PluginPreviewContents } from "./plugin-preview";
+import { PluginFolderPicker } from "./plugin-folder-picker";
 import { pluginUploadBody, type Plugin, type PluginPreview } from "./plugin-state";
 
 export function PluginImport({ onClose, onInstall, restoreFocusSelector }: {
@@ -70,7 +71,7 @@ export function PluginImport({ onClose, onInstall, restoreFocusSelector }: {
       path: `${PLUGINS_API}/preview`, options: { method: "POST", body } });
   }
 
-  return <Dialog title={preview ? "确认插件内容" : "添加插件"} busy={Boolean(busy)} onClose={onClose} restoreFocusSelector={restoreFocusSelector}
+  return <Dialog title={preview ? "确认插件内容" : workspace ? "选择插件文件夹" : "添加插件"} busy={Boolean(busy)} onClose={onClose} restoreFocusSelector={restoreFocusSelector}
     initialFocusSelector="#plugin-source-zip">
     <div className="plugin-dialog plugin-import">
       <div className="plugin-dialog-body">
@@ -99,16 +100,9 @@ export function PluginImport({ onClose, onInstall, restoreFocusSelector }: {
             }} />
           </div>
         </>}
-        {!preview && workspace && <form className="plugin-workspace" onSubmit={event => {
-            event.preventDefault();
-            const value = path.trim();
-            if (value) read({ label: value, path: `${PLUGINS_API}/preview-workspace`, options: pluginJson("POST", { path: value }) });
-          }}>
-            <button type="button" className="text-button" disabled={!!busy} onClick={resetSource}><ArrowLeft size={16} />更换来源</button>
-            <label>工作区插件目录<input autoFocus type="text" value={path} maxLength={512} disabled={Boolean(busy)}
-              placeholder="例如 plugins/my-plugin" onChange={event => { setPath(event.target.value); setError(""); setSource(undefined); }} /></label>
-            <button className="primary" type="submit" disabled={Boolean(busy) || !path.trim()}>预览工作区目录</button>
-          </form>}
+        {!preview && workspace && <PluginFolderPicker key={path} path={path} busy={!!busy} onBack={resetSource}
+          navigate={next => { setPath(next); setError(""); setSource(undefined); }}
+          onPreview={() => read({ label: path, path: `${PLUGINS_API}/preview-workspace`, options: pluginJson("POST", { path }) })} />}
         {preview && <>
           <h3 tabIndex={-1} ref={previewHeading}><span className="plugin-source-icon"><Package size={20} /></span>{preview.manifest.name}</h3>
           <PluginPreviewContents preview={preview} />
@@ -121,7 +115,8 @@ export function PluginImport({ onClose, onInstall, restoreFocusSelector }: {
         <p role="status" className={busy ? "plugin-dialog-note" : "sr-only"}>{busy}</p>
       </div>
       {preview && <div className="modal-actions">
-          <button className="text-button" type="button" disabled={Boolean(busy)} onClick={resetSource}>更换来源</button>
+          <button className="text-button" type="button" disabled={Boolean(busy)} onClick={workspace
+            ? () => { setPreview(undefined); setError(""); } : resetSource}>{workspace ? "返回目录" : "更换来源"}</button>
           {preview.status === "pending" && <>
             <button className="secondary" type="button" disabled={Boolean(busy)} onClick={() => void run(
               "正在导出…", "暂时无法导出 ZIP，请重试。", () => downloadFile(`${pluginPreviewPath(preview.preview_id)}/export`, `${preview.manifest.id}.zip`),
