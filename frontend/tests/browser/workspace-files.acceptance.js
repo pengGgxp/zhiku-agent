@@ -30,7 +30,7 @@ async (page) => {
     });
   }
   async function create(kind, name, cancel = false) {
-    await button('新建').click(); await button(kind).click();
+    await button(`新建${kind}`).click();
     const input = page.getByRole('textbox', { name: '输入新项目名称', exact: true });
     await input.waitFor();
     await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '输入新项目名称');
