@@ -6,13 +6,21 @@ export function normalizeMcpReturnTo(value: string | null): string {
   if (search === undefined) return mcpList;
   const params = new URLSearchParams(search);
   const tabs = params.getAll("tab");
+  const plugin = params.get("plugin");
+  if (tabs.length === 1 && tabs[0] === "plugins" && plugin && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(plugin)) {
+    const detail = new URLSearchParams({ tab: "plugins" });
+    const query = params.get("q");
+    if (query) detail.set("q", query);
+    detail.set("plugin", plugin);
+    return `/extensions?${detail}`;
+  }
   if (tabs.length !== 1 || tabs[0] !== "mcp") return mcpList;
 
   const clean = new URLSearchParams({ tab: "mcp" });
   const query = params.get("q");
   const status = params.get("status");
   if (query) clean.set("q", query);
-  if (status === "enabled" || status === "disabled") clean.set("status", status);
+  if (status === "enabled" || status === "disabled" || status === "pending") clean.set("status", status);
   return `/extensions?${clean}`;
 }
 

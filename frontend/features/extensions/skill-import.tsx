@@ -1,10 +1,12 @@
 "use client";
 import Link from "next/link";
 import "./extensions.css";
+import "./plugins/plugins.css";
+import { Dialog } from "../../components/ui/dialog";
 import "../resources/resource-library.css";
 import { useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
-import { Check, FolderUp, Loader2, Upload, X } from "lucide-react";
+import { Check, ChevronRight, FolderUp, Loader2, Upload, X } from "lucide-react";
 import { request } from "../../lib/http/api";
 import { useAuth } from "../auth/session";
 import { ResourceNotice } from "../resources/resource-notice";
@@ -15,7 +17,7 @@ import { skillUploadError } from "./skill-upload";
 import { uploadSkillPackage, zipSkillFolder, type SkillPackagePreview } from "./skill-package-upload";
 import { SkillPackagePicker } from "./skill-package-picker";
 
-export function SkillImport({ id }: { id?: string }) {
+export function SkillImport({ id, onClose }: { id?: string; onClose?: (imported: boolean) => void }) {
   const { session } = useAuth();
   const input = useRef<HTMLInputElement>(null), folder = useRef<HTMLInputElement>(null);
   const [operation, setOperation] = useState<"upload" | "import" | null>(null), [error, setError] = useState("");
@@ -38,9 +40,12 @@ export function SkillImport({ id }: { id?: string }) {
     try {
       const file = isFolder ? await zipSkillFolder(files) : files[0];
       const result = await uploadSkillPackage(file, "agent", (done, total) => setProgress({ done, total }));
+      if (!result.items.length) {
+        await request(`/agent/skills/uploads/${result.uploadId}`, { method: "DELETE" }).catch(() => undefined);
+        throw new Error("没有识别到 SKILL.md");
+      }
       setPackages(result.items); setUploadId(result.uploadId);
       setSelected(result.items.map(item => item.id)); setActivePackage(result.items[0]?.id ?? 0);
-      if (!result.items.length) throw new Error("没有识别到 SKILL.md");
     } catch (cause) { setError(cause instanceof Error ? cause.message : "导入失败，请重试"); }
     finally { setOperation(null); setProgress(null); }
   }
@@ -68,14 +73,18 @@ export function SkillImport({ id }: { id?: string }) {
     : operation === "import" ? "正在导入所选 Skill。"
     : packages.length ? `已识别 ${packages.length} 个 Skill，请选择要导入的项目。`
     : items.length ? `已导入 ${items.length} 个资源文件。` : "";
-  return <section className="extension-section skill-import" aria-label="导入 Skill" aria-busy={busy}>
+  const content = <section className="extension-section skill-import" aria-label="导入 Skill" aria-busy={busy}>
     <ResourceNotice />
     <span className="sr-only" role="status" aria-live="polite">{liveStatus}</span>
-    {canWrite && <div className="extension-actions">
+    {canWrite && !uploadId && !items.length && <div className="plugin-sources">
       <input ref={input} hidden type="file" accept=".md,.zip" onChange={event => { void upload(Array.from(event.target.files ?? []), false); event.target.value = ""; }} />
       <input ref={folder} hidden type="file" multiple {...{ webkitdirectory: "" }} onChange={event => { void upload(Array.from(event.target.files ?? []), true); event.target.value = ""; }} />
-      <button type="button" className="primary" disabled={busy || !!uploadId} onClick={() => input.current?.click()}><Upload size={16} />{operation === "upload" ? "正在上传并识别" : "选择 Skill 包"}</button>
-      <button type="button" className="secondary" disabled={busy || !!uploadId} onClick={() => folder.current?.click()}><FolderUp size={16} />选择文件夹</button>
+      <button type="button" id="skill-file" disabled={busy} onClick={() => input.current?.click()}>
+        <span className="plugin-source-icon"><Upload size={20} /></span><span><strong>{busy ? "正在上传并识别" : "选择 Skill 包"}</strong><small>SKILL.md 或 ZIP 压缩包</small></span><ChevronRight size={16} />
+      </button>
+      <button type="button" disabled={busy} onClick={() => folder.current?.click()}>
+        <span className="plugin-source-icon"><FolderUp size={20} /></span><span><strong>选择文件夹</strong><small>包含 SKILL.md 的本地目录</small></span><ChevronRight size={16} />
+      </button>
       {operation === "upload" && progress && <span className="extension-upload-progress" aria-hidden="true">已上传 {progress.done}/{progress.total} 个分片</span>}
     </div>}
     {!!packages.length && <section className="skill-package-review" aria-label="识别到的 Skill" aria-busy={busy}>
@@ -103,8 +112,15 @@ export function SkillImport({ id }: { id?: string }) {
     {resource.data && <button type="button" className="text-button" data-resource-id={resource.data.id} onClick={() => setPreview(resource.data!)}>{resource.data.path}</button>}
     {!!items.length && <><p>已导入 {items.length} 个资源文件</p>
       <ul>{items.map(item => <li key={item.id}><button type="button" className="text-button" data-resource-id={item.id} onClick={() => setPreview(item)}>{item.path}</button></li>)}</ul></>}
-    <Link href={`/resources${directory ? `?path=${encodeURIComponent(directory)}` : ""}`}>在我的资源中查看</Link>
+    {(items.length > 0 || !onClose) && <Link href={`/resources${directory ? `?path=${encodeURIComponent(directory)}` : ""}`}>在我的资源中查看</Link>}
+    {!!items.length && <button className="primary" onClick={() => onClose ? onClose(true) : setItems([])}>{onClose ? "完成" : "继续导入"}</button>}
     {preview && <ResourcePreview item={preview} scope={session.user.id} onClose={() => setPreview(null)}
       restoreFocusSelector={`[data-resource-id="${preview.id}"]`} />}
   </section>;
+  if (!onClose) return content;
+  return <Dialog title="导入 Skill" wide={!!packages.length} busy={busy} initialFocusSelector="#skill-file"
+    restoreFocusSelector="#hub-manage" onClose={() => {
+      if (uploadId) void discardPreview();
+      onClose(items.length > 0);
+    }}>{content}</Dialog>;
 }

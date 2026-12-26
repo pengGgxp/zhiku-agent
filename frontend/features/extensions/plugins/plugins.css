@@ -59,6 +59,50 @@
 /* ---------- 插件弹窗 ---------- */
 
 .plugin-dialog { display: grid; min-width: 0; }
+.modal:has(.plugin-import) { width: min(460px, calc(100vw - 32px)); }
+.modal .skill-import { padding: 16px 20px; border: 0; }
+.skill-import .plugin-sources { max-width: 460px; }
+.modal:has(.plugin-import) .modal-heading { border-bottom: 0; min-height: 56px; padding-bottom: 4px; }
+.plugin-import .plugin-dialog-body { padding: 6px 16px 16px; gap: 12px; }
+.plugin-sources { display: grid; position: relative; }
+.plugin-sources button { display: grid; grid-template-columns: 42px 1fr 18px; align-items: center; padding: 14px 8px; gap: 14px; text-align: left; border: 0; background: transparent; color: var(--ink); border-radius: 8px; }
+.plugin-source-icon { display: grid; place-items: center; width: 42px; height: 42px; flex: none; border-radius: 8px; color: var(--success); background: var(--success-soft); }
+#plugin-source-folder .plugin-source-icon { color: var(--warning); background: var(--warning-soft); }
+#plugin-source-workspace .plugin-source-icon { color: var(--accent); background: var(--surface-muted); }
+.plugin-sources button > svg { color: var(--muted); }
+.plugin-sources button:focus-visible { outline: none; }
+.plugin-sources button:focus-visible .plugin-source-icon { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.plugin-sources button:focus-visible strong { text-decoration: underline; text-underline-offset: 3px; }
+.plugin-sources button:is(:hover, :focus-visible) > svg { color: var(--ink); transform: translateX(2px); }
+.plugin-sources button:hover strong { text-decoration: underline; text-underline-offset: 3px; }
+.plugin-sources strong { font-size: 14px; font-weight: 600; }
+.plugin-sources small { display: block; margin-top: 4px; font-size: 13px; color: var(--muted); }
+.plugin-drop { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; background: var(--surface); border: 1px dashed var(--accent); border-radius: 8px; }
+.plugin-picker { min-width: 0; }
+.plugin-picker nav, .plugin-picker nav div, .plugin-picker nav span { display: flex; align-items: center; color: var(--muted); }
+.plugin-picker nav { gap: 4px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.plugin-picker nav div { overflow: auto; }
+.plugin-picker nav div button, .plugin-picker-list > button:not(.text-button) {
+  background: transparent; color: inherit; border: 0; border-radius: 6px; font-size: 14px; text-align: left;
+}
+.plugin-picker nav div button { white-space: nowrap; padding: 8px; }
+.plugin-picker nav div [aria-current] { font-weight: 600; color: var(--ink); }
+.plugin-picker nav div button:hover, .plugin-picker-list > button:not(.text-button):hover { background: var(--surface-muted); }
+.plugin-picker button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.plugin-picker-list { min-height: min(24dvh, 144px); max-height: min(40dvh, 320px); overflow: auto; padding-block: 6px; }
+.plugin-picker-list > :is(div, button:not(.text-button)) { display: flex; align-items: center; width: 100%; padding: 10px 8px; gap: 10px; min-height: 44px; }
+.plugin-picker-list span { flex: 1; overflow-wrap: anywhere; }
+.plugin-picker-list svg { flex: none; }
+.plugin-picker-list button svg:first-child { color: var(--warning); }
+.plugin-picker-list > div, .plugin-picker-list button svg:last-child, .plugin-picker-list p { color: var(--muted); font-size: 14px; }
+.plugin-picker-list p { text-align: center; padding: 32px 0; }
+.plugin-picker > .plugin-dialog-note { padding: 4px 8px 12px; }
+.plugin-dialog .plugin-picker .modal-actions { padding: 14px 8px 0; }
+.plugin-import .plugin-dialog-body > h3 { display: flex; align-items: center; gap: 8px; justify-self: start; }
+.plugin-import .plugin-dialog-body:has(h3) { padding: 12px 24px 20px; }
+.plugin-import .modal-actions .text-button { margin-right: auto; }
+.plugin-import-error { overflow-wrap: anywhere; color: var(--danger); font-size: 13px; line-height: 1.7; padding: 8px; }
+.plugin-import-error strong { color: var(--ink); }
 .plugin-dialog-body { display: grid; gap: 16px; min-width: 0; padding: 24px 24px 20px; }
 .plugin-dialog-body > h3 { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.6; overflow-wrap: anywhere; }
 .plugin-dialog-body p { margin: 0; overflow-wrap: anywhere; }

@@ -22,7 +22,9 @@ function subscribe(onChange: () => void) {
 function currentSearch() { return window.location.search.slice(1); }
 
 function writeLocation(location: ExtensionLocation, method: "pushState" | "replaceState", plugin?: string) {
-  const href = extensionListHref(location) + (plugin ? `&plugin=${encodeURIComponent(plugin)}` : "") + window.location.hash;
+  const list = extensionListHref(location);
+  const href = (list === "/extensions" ? "/extensions?tab=skills" : list)
+    + (plugin ? `&plugin=${encodeURIComponent(plugin)}` : "") + window.location.hash;
   if (href === window.location.pathname + window.location.search + window.location.hash) return;
   // 使用 Next 支持的原生历史 API：不重新请求路由，也没有延迟的 URL 写入。
   window.history[method](null, "", href);
