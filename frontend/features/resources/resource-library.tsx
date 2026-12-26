@@ -719,7 +719,8 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
 
   const grid = !select && view === "grid";
   const selectionReady = selected.size > 0 && !busy && loadedGeneration === loadGeneration.current && loadedGroup.current === browseKey;
-  const canAsk = selectionReady && picked.length === selected.size;
+  const canAsk = selectionReady && picked.length > 0;
+  const askLabel = selected.size > 1 ? `问 Agent（${picked.length} 个文件）` : "问 Agent";
   const search = <SearchInput className="resource-search" label="搜索资源" placeholder="搜索全部资源" value={query} onChange={event => updateQuery(event.target.value)} onClear={() => updateQuery("")} />;
   const sourceFilter = <FilterMenu label="来源" value={source} onChange={setSource} width={180}
     options={[{ value: "", label: "全部来源" }, ...Object.entries(sources).map(([value, label]) => ({ value, label }))]} />;
@@ -794,7 +795,7 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
     {!select && notice && <div className="resource-operation-notice"><span role="status">{notice.text}</span>{notice.destination !== undefined && <button type="button" className="workspace-command" onClick={() => navigateTo(notice.destination!)}>前往目标目录</button>}<button type="button" className="icon-button" aria-label="关闭提示" onClick={() => setNotice(null)}><X size={16} /></button></div>}
     {!select && (selectionMode || selected.size > 0) && <div className="resource-selection-bar" role="group" aria-label="所选项目操作">
       <span role="status">已选中 {selected.size} 项</span>
-      {canAsk && <button className="workspace-command" onClick={() => void ask()}><MessageSquarePlus size={16}/>问 Agent</button>}
+      {picked.length > 0 && <button className="workspace-command" disabled={!canAsk} onClick={() => void ask()}><MessageSquarePlus size={16}/>{askLabel}</button>}
       {!selectionMode && <button type="button" className="workspace-command" disabled={busy} onClick={() => setSelectionMode(true)}>继续多选</button>}
       <button type="button" className="workspace-command" disabled={!selectionReady || !canWrite} onClick={() => chooseDestination("cut")}><FolderInput size={16} />移动到…</button>
       <button type="button" className="workspace-command" disabled={!selectionReady || !canWrite} onClick={() => chooseDestination("copy")}><Copy size={16} />复制到…</button>
@@ -883,7 +884,7 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
     </Modal>}
     {menu && <div ref={menuRef} data-workspace-menu className="workspace-context-menu" style={{ left: menu.x, top: menu.y }} role="menu" onClick={event => event.stopPropagation()}>
       <button role="menuitem" onClick={() => { setMenu(null); void open(menu.item); }}><FolderOpen size={15} />打开</button>
-      {canAsk && <button role="menuitem" onClick={() => void ask()}><MessageSquarePlus size={15}/>问 Agent</button>}
+      {picked.length > 0 && <button role="menuitem" disabled={!canAsk} onClick={() => void ask()}><MessageSquarePlus size={15}/>{askLabel}</button>}
       {query && <button role="menuitem" onClick={() => navigateTo(menu.item.path.split("/").slice(0, -1).join("/"))}><FolderOpen size={15} />打开所在文件夹</button>}
       {menu.item.kind === "file" && selected.size === 1 && <button role="menuitem" disabled={!canWrite} onClick={() => { setMenu(null); void edit(menu.item); }}><Edit3 size={15} />编辑</button>}
       <button role="menuitem" disabled={!selectionReady} onClick={() => void downloadSelection()}><Download size={15} />{selected.size > 1 || menu.item.kind === "directory" ? "打包下载" : "下载"}</button>
