@@ -100,16 +100,19 @@ def test_reference_is_metadata_only_and_does_not_start_cloud(client, resource_st
     assert item["id"] not in calls[0][0]["content"]
 
 
-def test_model_without_tools_rejects_resource_before_billing(client, resource_store):
+def test_model_without_tools_receives_resource_metadata(client, resource_store, monkeypatch):
     http, db, _ = client
     item = upload(http)
     from app.models import SiteModelProvider
     shared = db.scalar(select(SiteModelProvider))
     shared.thinking_config = {"kind": "unsupported", "supports_tools": False}
     db.commit()
-    assert submit(http, create(http), [item["id"]]).status_code == 422
-    assert not db.scalars(select(ChatMessage)).all()
-    assert not db.scalars(select(ModelUsageRequest)).all()
+    calls = []
+    provider(monkeypatch, calls)
+    events, _ = turn(http, create(http)["id"], "确认路径", resource_ids=[item["id"]])
+    assert events[-1][1]["status"] == "completed"
+    assert item["path"] in calls[0][0]["content"]
+    assert resource_store[1] == []
 
 
 def test_retry_uses_current_metadata_and_preserves_history(client, resource_store, monkeypatch):

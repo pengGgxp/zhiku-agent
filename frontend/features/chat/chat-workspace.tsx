@@ -42,7 +42,7 @@ import { RequestModelPicker } from "../models/request-model-picker";
 import { ExtensionPicker } from "../extensions/extension-picker";
 import { ExtensionSlashMenu, type SlashMenuHandle } from "../extensions/extension-slash-menu";
 import type { ExtensionSelection } from "../extensions/extension-data";
-import { DocumentMentionMenu, knowledgeMentionCount, type MentionMenuHandle } from "./document-mention-menu";
+import { DocumentMentionMenu, knowledgeMentionCount, type MentionMenuHandle, type MentionReference } from "./document-mention-menu";
 import { CloudComputerProvider } from "../cloud-computer/cloud-computer-context";
 import { Tooltip } from "../../components/ui/tooltip";
 import { ConversationContextControl, type ConversationContextState } from "./conversation-context-control";
@@ -284,7 +284,7 @@ export function ChatWorkspace({
     : entrySelection ? { scope: draftRouteKey, selected: entrySelection } : null;
   const { draft: draftExtensions, selected: selectedExtensions } = resolveAgentExtensions(conversation, draftExtensionChoice, draftRouteKey, toolsFit);
   const extensionScope = selectedExtensions ? `${selectedExtensions.skill_ids.join(",")}:${selectedExtensions.mcp_server_ids.join(",")}` : "";
-  const draftRequiresTools = draftWebSearch === true || hasSelectedExtensions(selectedExtensions) || documentMentions.length > 0;
+  const draftRequiresTools = draftWebSearch === true || hasSelectedExtensions(selectedExtensions) || knowledgeMentionCount(documentMentions) > 0;
   const draftMedia = draftRequiresTools ? toolPlan : planAttachments(attachments.ready, selectedModel);
   const webUnavailableError = webMode === "on" && !webAvailable ? "联网搜索暂不可用，请关闭联网后重试。" : "";
   const autoWebActive = webMode === "auto" && webAvailable && !draftMedia.error
@@ -719,7 +719,7 @@ export function ChatWorkspace({
     const turnMentionsDraft = queued ? queued.mentions ?? [] : documentMentions;
     const toolMedia = planAttachments(turnAttachments, selectedModel, true);
     const webSearch = resolveWebSearch(webMode, webAvailable, !toolMedia.error);
-    const requiresTools = webSearch === true || hasSelectedExtensions(selectedExtensions) || turnMentionsDraft.length > 0;
+    const requiresTools = webSearch === true || hasSelectedExtensions(selectedExtensions) || knowledgeMentionCount(turnMentionsDraft) > 0;
     let media = requiresTools ? toolMedia : planAttachments(turnAttachments, selectedModel);
     const sourceDraftKey = draftKey.current;
     if (
@@ -963,11 +963,12 @@ export function ChatWorkspace({
   }
   const running = asking || !!conversation?.active_request_id;
   const starting = !loading && !conversationError && !running && !conversation?.messages.length;
-  function insertReference(item?: { id: string; name: string }) {
+  function insertReference(reference?: MentionReference) {
+    if (reference?.kind === "resource" && documentMentions.some(item =>
+      item.kind === "resource" && item.id === reference.id)) return;
     const offset = composerInput.current?.selectionEnd ?? question.length;
     const before = question.slice(0, offset);
     const prefix = before && !/\s$/u.test(before) ? " " : "";
-    const reference = item && { kind: "knowledge_base" as const, id: item.id, name: item.name };
     const inserted = prefix + (reference ? `${mentionToken(reference)} ` : "@");
     const next = before + inserted + question.slice(offset);
     const position = offset + inserted.length;
@@ -977,7 +978,7 @@ export function ChatWorkspace({
       const kept = pruneMentions(question, next, position, current);
       return reference ? [...kept, { ...reference, start: offset + prefix.length, end: position - 1 }] : kept;
     });
-    if (item) rememberLibrary(session.user.id, item.id);
+    if (reference?.kind === "knowledge_base") rememberLibrary(session.user.id, reference.id);
     insertionCaret.current = position;
   }
   // 在输入值写入后立即恢复插入点，避免连续输入落在引用前。
@@ -1262,9 +1263,11 @@ export function ChatWorkspace({
             />
             </div>
             <div className="composer-footer">
-              <AttachmentButton disabled={draftReferencesDisabled || modelLoading || libraryEntryBlocked || extensionBusy}
+              <AttachmentButton key={draftRouteKey} disabled={draftReferencesDisabled || modelLoading || libraryEntryBlocked || extensionBusy}
                 mention={() => insertReference()}
-                select={item => attachments.selectResource(item, selectedModel)} add={addAttachmentFiles} />
+                select={({ id, path, content_type, size_bytes }) => insertReference({
+                  kind: "resource", id, path, filename: path.split("/").at(-1) || path, content_type, size_bytes,
+                })} add={addAttachmentFiles} />
               <ExtensionPicker disabled={running || loading || extensionBusy} supportsTools={toolsFit}
                 selection={selectedExtensions} onChange={changeExtensions}
                 web={{ active: webMode === "on" || autoWebActive, status: webStatus, retry: webFailed && webMode !== "on",
@@ -1321,7 +1324,7 @@ export function ChatWorkspace({
           </form>
           {starting && !reader && !question && !attachments.items.length && !libraryEntryBlocked && !extensionBusy &&
             <ComposerRecent user={session.user.id} libraries={libraryLoading || libraryError ? [] : libraries}
-              conversations={history.conversations} onChoose={insertReference} />}
+              conversations={history.conversations} onChoose={({ id, name }) => insertReference({ kind: "knowledge_base", id, name })} />}
           {!starting && <div className="composer-meta">
             <span>AI 回答仅供参考，请核对来源</span>
           </div>}

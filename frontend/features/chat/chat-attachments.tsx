@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { AtSign, Download, FileAudio, FileImage, FileText, Files, Film, Loader2, Plus, RotateCw, Upload, X } from "lucide-react";
-import { downloadFile, request } from "../../lib/http/api";
+import { downloadFile } from "../../lib/http/api";
 import { Tooltip } from "../../components/ui/tooltip";
 import { Modal } from "../../components/ui/modal";
 import { WillowExplorer } from "../resources/willow/willow-explorer";
@@ -85,23 +85,6 @@ export function useChatAttachments() {
     current.current = current.current.filter(value => value.key !== item.key);
     setItems(values => values.filter(value => value.key !== item.key));
   }
-  async function selectResource(item: ResourceFile, model?: MediaModel) {
-    const epoch = revision.current;
-    const source = { name: item.path, size: item.size_bytes, contentType: item.content_type };
-    const assertAvailable = () => {
-      const error = validateMediaBatch([source], current.current.map(value => value.file), model);
-      if (error) throw new Error(error);
-      if (current.current.some(value => value.attachment?.resource_id === item.id)) throw new Error("此资源已添加");
-    };
-    assertAvailable();
-    const attachment = await request<ChatAttachment>(`/resources/${item.id}/attachment`, { method: "POST" });
-    if (revision.current !== epoch) return;
-    assertAvailable();
-    const file = new File([], attachment.filename, { type: attachment.content_type });
-    Object.defineProperty(file, "size", { value: attachment.size_bytes });
-    const next: DraftAttachment = { key: crypto.randomUUID(), file, attachment, status: "ready", existing: true };
-    current.current = [...current.current, next]; setItems(current.current);
-  }
   function restore(references: ChatAttachment[]) {
     reset(false);
     merge(references.filter(item => item.resource_id && item.available !== false));
@@ -120,7 +103,7 @@ export function useChatAttachments() {
     current.current = [...current.current, ...restored]; setItems(current.current);
   }
   const limitError = items.length > 6 ? "每次最多添加 6 个附件" : "";
-  return { items, add, selectResource, remove, retry: upload, reset, restore, merge, limitError,
+  return { items, add, remove, retry: upload, reset, restore, merge, limitError,
     ready: items.flatMap(item => item.attachment ? [item.attachment] : []),
     blocked: !!limitError || items.some(item => item.status !== "ready") };
 }
@@ -194,7 +177,7 @@ export function MessageAttachments({ items }: { items?: ChatAttachment[] }) {
 
 export function AttachmentButton({ disabled, add, select, mention }: { disabled: boolean; add: (files: File[]) => void;
   mention: () => void;
-  select: (item: ResourceFile) => Promise<void> }) {
+  select: (item: ResourceFile) => void }) {
   const input = useRef<HTMLInputElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const nextFocus = useRef<HTMLElement>(null);
@@ -220,7 +203,7 @@ export function AttachmentButton({ disabled, add, select, mention }: { disabled:
       </div>
     </Modal>}
     {library && <Modal title="选择资源" wide restoreFocusSelector=".chat-attach-button" onClose={() => setLibrary(false)}>
-      <WillowExplorer select={async item => { await select(item); setLibrary(false); }} />
+      <WillowExplorer select={async item => { select(item); setLibrary(false); }} />
     </Modal>}
   </>;
 }

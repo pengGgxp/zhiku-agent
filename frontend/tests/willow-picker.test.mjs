@@ -76,19 +76,16 @@ test("选择器的右键菜单只留下载", () => {
   assert.match(explorer, /picking\s*\?\s*pickerMenuOptions\s*:\s*createMenuOptions\(/, "选择器模式换用 pickerMenuOptions");
 });
 
-test("聊天附件改用新选择器，回调签名保持一致", () => {
+test("我的资源直接插入资源引用，不转为本地附件", () => {
   assert.match(attachments, /import \{ WillowExplorer \} from "\.\.\/resources\/willow\/willow-explorer"/,
     "附件面板使用新选择器");
   assert.doesNotMatch(attachments, /from "[^"]*\/resource-library"/, "不再引入旧资源库组件");
   assert.match(attachments, /setOpen\(false\); setLibrary\(true\);/, "打开选择器前先收起来源菜单");
-  assert.match(attachments, /<WillowExplorer select=\{async item => \{ await select\(item\); setLibrary\(false\); \}\} \/>/,
+  assert.match(attachments, /<WillowExplorer select=\{async item => \{ select\(item\); setLibrary\(false\); \}\} \/>/,
     "选择成功后关闭弹窗，与旧行为一致");
-  // 附件仍按资源 ID 去重与建立引用，签名必须还能收到完整 ResourceFile。
-  assert.match(attachments, /select: \(item: ResourceFile\) => Promise<void>/, "回调签名保持");
-  // 选择结果仍走同一套附件建立流程（按资源 ID 去重 + POST /resources/{id}/attachment）。
   const workspace = readFileSync(new URL("../features/chat/chat-workspace.tsx", import.meta.url), "utf8");
-  assert.match(workspace, /attachments\.selectResource\(item,/, "调用方仍按资源条目处理");
-  assert.match(attachments, /`\/resources\/\$\{item\.id\}\/attachment`/, "仍按资源 ID 建立附件引用");
+  assert.match(workspace, /select=\{[^}]+}.*insertReference\(\{\s*kind: "resource"/);
+  assert.doesNotMatch(attachments, /\/resources\/.*\/attachment|selectResource/);
 });
 
 test("独立资源页不挂载 Willow 选择器", () => {
