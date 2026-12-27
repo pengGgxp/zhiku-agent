@@ -50,7 +50,8 @@ type FileConflict = { path: string; kind: string; revision?: string; replaceable
 type ConflictChoice = "keep_both" | "replace";
 const sources: Record<string, string> = { chat_upload: "对话上传", resource_upload: "文件上传", model_output: "模型生成", platform: "平台 Skill" };
 function normalizePickerRows(items: (Item | ResourceFile)[]): Item[] {
-  return items.map(item => ({ ...item, kind: "file" as const, name: item.path.split("/").pop() || item.path } as Item));
+  return items.map(item => "kind" in item && item.kind === "directory" ? item as Item
+    : ({ ...item, kind: "file" as const, name: item.path.split("/").pop() || item.path } as Item));
 }
 function itemType(item: Item) {
   if (item.kind === "directory") return "文件夹";
@@ -759,7 +760,7 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
     return () => window.removeEventListener("keydown", onMenuKey);
   }, [menu]);
 
-  const grid = !select && view === "grid";
+  const grid = view === "grid";
   const selectionReady = selected.size > 0 && !busy && loadedGeneration === loadGeneration.current && loadedGroup.current === browseKey;
   const canAsk = selectionReady && picked.length > 0;
   const askLabel = selected.size > 1 ? `问 Agent（${picked.length} 个文件）` : "问 Agent";
@@ -799,6 +800,19 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
   </div> : null;
   return <div className={`resource-library ${select ? "resource-picker-v2" : "workspace-explorer"}`} onClick={() => setMenu(null)}>
     <div className={select ? undefined : "resource-controls"}>
+    {select && <div className="workspace-address-bar resource-picker-address">
+      <Tooltip content="返回上级文件夹"><button type="button" className="icon-button" aria-label="返回上级文件夹" disabled={!path || busy}
+        onClick={() => navigateTo(path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "")}><ArrowUp size={18} /></button></Tooltip>
+      <div className="workspace-address">
+        <div className="workspace-breadcrumbs" role="group" aria-label="当前路径">
+          {(crumbs.length ? crumbs : [{ name: "我的资源", path: "" }]).map((crumb, index, entries) => <span key={crumb.path}>
+            <button type="button" aria-current={crumb.path === path ? "location" : undefined}
+              onClick={() => { if (crumb.path !== path) navigateTo(crumb.path); }}>{crumb.name}</button>
+            {index < entries.length - 1 && <ChevronRight size={14} />}
+          </span>)}
+        </div>
+      </div>
+    </div>}
     {!select && <div className={`workspace-address-bar ${atRoot ? "resource-root" : ""}`}>
       <Tooltip content={tree ? "收起目录树" : "展开目录树"}><button className="icon-button" aria-label="目录树" aria-expanded={tree} onClick={() => setTree(!tree)}><FolderTree size={18}/></button></Tooltip>
       <Tooltip content="返回上级（Alt + ↑）"><button type="button" className="icon-button" aria-label="返回上级" disabled={!path || busy} onClick={() => navigateTo(path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "")}><ArrowUp size={18} /></button></Tooltip>
@@ -829,9 +843,8 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
       </>}
       <div className="resource-toolbar-tail">
         {!select && <>{sourceFilter}<FilterMenu label="排序" icon={<ArrowDownWideNarrow size={17}/>} value={sort} onChange={value => setSort(value as typeof sort)} width={160}
-          options={[{ value: "type", label: "按类型和名称" }, { value: "name", label: "按名称" }, { value: "updated_at", label: "按修改时间" }]} />
-          <div className="resource-view-switch" role="group" aria-label="浏览方式">{(["grid", "list"] as const).map(mode => <Tooltip content={mode === "grid" ? "卡片" : "列表"} key={mode}><button type="button" aria-label={mode === "grid" ? "卡片" : "列表"} aria-pressed={view === mode} onClick={() => { setView(mode); try { localStorage.setItem(`resource-view:${session.user.id}`, mode); } catch {} }}>{mode === "grid" ? <LayoutGrid size={17} /> : <List size={18} />}</button></Tooltip>)}</div>
-        </>}
+          options={[{ value: "type", label: "按类型和名称" }, { value: "name", label: "按名称" }, { value: "updated_at", label: "按修改时间" }]} /></>}
+        <div className="resource-view-switch" role="group" aria-label="浏览方式">{(["grid", "list"] as const).map(mode => <Tooltip content={mode === "grid" ? "卡片" : "列表"} key={mode}><button type="button" aria-label={mode === "grid" ? "卡片" : "列表"} aria-pressed={view === mode} onClick={() => { setView(mode); try { if (session?.user.id) localStorage.setItem(`resource-view:${session.user.id}`, mode); } catch {} }}>{mode === "grid" ? <LayoutGrid size={17} /> : <List size={18} />}</button></Tooltip>)}</div>
         <Tooltip content="刷新"><button type="button" className="icon-button" aria-label="刷新资源" aria-disabled={loading || revalidating || busy} onClick={() => { if (loading || revalidating || busy) return; void load(undefined, false, false); }}><RefreshCw size={17} className={loading || revalidating ? "spin" : undefined} /></button></Tooltip>
       </div>
       {!select && <>
