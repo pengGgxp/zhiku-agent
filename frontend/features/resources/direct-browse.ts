@@ -57,10 +57,6 @@ export function pageMode(response: { mode?: string }): PageMode {
  *     可直接交给 ``request`` 的相对路径。
  */
 export function browseEndpoint(target: BrowseTarget, next: BrowsePage = {}) {
-  if (target.select) {
-    return `/resources/browse?path=${encodeURIComponent(target.path)}&q=${encodeURIComponent(target.query)}`
-      + `&source=${encodeURIComponent(target.source)}&sort=${target.sort}&limit=100&offset=${next.offset ?? 0}`;
-  }
   const base = `/resources/browse?path=${encodeURIComponent(target.path)}&q=${encodeURIComponent(target.query)}`
     + `&source=${encodeURIComponent(target.source)}&sort=${target.sort}&limit=100${target.direct ? "&view=oss" : ""}`;
   // OSS 续页只带游标；同时带 offset 会让服务端按两套语义各截一次。

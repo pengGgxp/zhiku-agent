@@ -19,6 +19,11 @@ test("普通目录浏览带 view=oss，其余组合保持原有台账语义", ()
   }
 });
 
+test("选择器与资源页使用相同的直列游标请求", () => {
+  const next = { mode: "oss", cursor: "下一页/+" };
+  assert.equal(browseEndpoint({ ...base, select: true }, next), browseEndpoint(base, next));
+});
+
 test("选择器按目录调用共用浏览入口，并保留筛选与翻页位置", () => {
   const target = { ...base, select: true, direct: false, path: "项目/模型", query: "blend", source: "resource_upload" };
   const endpoint = browseEndpoint(target, { offset: 200 });
