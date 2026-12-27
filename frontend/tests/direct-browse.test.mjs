@@ -19,12 +19,20 @@ test("普通目录浏览带 view=oss，其余组合保持原有台账语义", ()
   }
 });
 
-test("选择器只调用平面文件入口，不受直列与筛选组合影响", () => {
-  const target = { ...base, select: true, direct: false };
+test("选择器按目录调用共用浏览入口，并保留筛选与翻页位置", () => {
+  const target = { ...base, select: true, direct: false, path: "项目/模型", query: "blend", source: "resource_upload" };
   const endpoint = browseEndpoint(target, { offset: 200 });
-  assert.ok(endpoint.startsWith("/resources?"), endpoint);
+  assert.ok(endpoint.startsWith("/resources/browse?"), endpoint);
+  assert.match(endpoint, /path=%E9%A1%B9%E7%9B%AE%2F%E6%A8%A1%E5%9E%8B/);
+  assert.match(endpoint, /q=blend/);
+  assert.match(endpoint, /source=resource_upload/);
   assert.match(endpoint, /offset=200/);
   assert.doesNotMatch(endpoint, /view=oss|cursor=/);
+});
+
+test("选择器的分页身份按目录隔离", () => {
+  const target = { ...base, select: true, direct: false };
+  assert.notEqual(browseGroup(target), browseGroup({ ...target, path: "项目" }));
 });
 
 test("续页只带游标、不带 offset，避免两套语义各截一次", () => {
@@ -189,8 +197,8 @@ test("续页拼接范围按结果集合隔离，目录/搜索/排序变化都不
   assert.match(picker, /^picker/);
   assert.notEqual(picker, browseGroup({ ...base, select: true, query: "x" }));
   assert.notEqual(picker, browseGroup({ ...base, select: true, source: "chat_upload" }));
-  // 选择器不受排序影响（平面文件清单本身不带排序）。
-  assert.equal(picker, browseGroup({ ...base, select: true, sort: "updated_at" }));
+  // 选择器也通过目录浏览 API 排序，排序变化需要从第一页重新加载。
+  assert.notEqual(picker, browseGroup({ ...base, select: true, sort: "updated_at" }));
 });
 
 test("切换搜索/排序后旧下一页不再拼接，首屏刷新同样重来", () => {

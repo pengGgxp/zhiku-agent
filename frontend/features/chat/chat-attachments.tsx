@@ -5,8 +5,7 @@ import { AtSign, Download, FileAudio, FileImage, FileText, Files, Film, Loader2,
 import { downloadFile } from "../../lib/http/api";
 import { Tooltip } from "../../components/ui/tooltip";
 import { Modal } from "../../components/ui/modal";
-import { WillowExplorer } from "../resources/willow/willow-explorer";
-import type { ResourceFile } from "../resources/willow/willow-api";
+import { ResourceLibrary, type ResourceFile } from "../resources/resource-library";
 import { ResourceNotice } from "../resources/resource-notice";
 import { directUpload, discardUpload } from "../resources/direct-upload";
 import { UploadProgress } from "../resources/upload-progress";
@@ -16,11 +15,6 @@ import { audioExtensions, documentExtensions, imageExtensions, videoExtensions }
 import { mediaKind, pdfModeLabel, validateMediaBatch,
   type ChatAttachment, type MediaModel, type PdfInputMode } from "./agent-media";
 import { useAuth } from "../auth/session";
-// 资源选择器与正式资源页共用同一个组件。组件自身不带样式，页面那边是逐页
-// import 的；聊天弹窗里也要引入，否则选择器进来是一堆没有布局的原生列表。
-import "@svar-ui/react-filemanager/all.css";
-import "../resources/willow/willow.css";
-import "../resources/willow/willow-menu.css";
 import "./chat-attachments.css";
 
 export type { ChatAttachment } from "./agent-media";
@@ -203,7 +197,7 @@ export function AttachmentButton({ disabled, add, select, mention }: { disabled:
       </div>
     </Modal>}
     {library && <Modal title="选择资源" wide restoreFocusSelector=".chat-attach-button" onClose={() => setLibrary(false)}>
-      <WillowExplorer select={async item => { select(item); setLibrary(false); }} />
+      <ResourceLibrary select={async item => { select(item); setLibrary(false); }} />
     </Modal>}
   </>;
 }

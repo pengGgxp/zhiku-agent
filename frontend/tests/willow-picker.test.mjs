@@ -1,25 +1,15 @@
-// 资源选择器（聊天附件「从我的资源选择」）的语义。
-//
-// 旧选择器有两条必须保住的规则：
-//   1. 传 `select` 就是选择器模式，点文件选择并回调、不打开预览，点目录进入；
-//   2. 直列文件没有台账 ID，选择前必须按路径登记（`/resources/by-path/file/link`），
-//      否则聊天附件拿不到 `resource_id`，引用会断。
-// 另外本轮新增一条：选择器里不能出现新建/上传/重命名/删除这类会改动资源库的入口。
-//
-// 这些行为分属 React 状态、拦截器回调和条件渲染三层，纯函数单测覆盖不到，
-// 因此与 willow-context-menu.test.mjs 一样直接读源码断言。
-
+// 我的资源页面和聊天选择弹窗共用 ResourceLibrary；这里锁定选择模式边界。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-const explorer = readFileSync(new URL("../features/resources/willow/willow-explorer.tsx", import.meta.url), "utf8");
+const library = readFileSync(new URL("../features/resources/resource-library.tsx", import.meta.url), "utf8");
 const attachments = readFileSync(new URL("../features/chat/chat-attachments.tsx", import.meta.url), "utf8");
+const workspace = readFileSync(new URL("../features/chat/chat-workspace.tsx", import.meta.url), "utf8");
 const page = readFileSync(new URL("../app/resources/page.tsx", import.meta.url), "utf8");
 const redirect = readFileSync(new URL("../app/resource-willow/route.ts", import.meta.url), "utf8");
 
-/** 取某个函数/常量的源码片段（到下一个顶层声明为止）。 */
-function block(start, endMarker = "\n}", source = explorer) {
+function block(start, endMarker = "\n}", source = library) {
   const index = source.indexOf(start);
   assert.ok(index >= 0, `找不到 ${start}`);
   const end = source.indexOf(endMarker, index);
@@ -27,79 +17,50 @@ function block(start, endMarker = "\n}", source = explorer) {
   return source.slice(index, end + endMarker.length);
 }
 
-test("WillowExplorer 通过可选 select 进入选择器模式，页面不传", () => {
-  assert.match(explorer, /export function WillowExplorer\(\{ select \}: \{ select\?: \(item: api\.ResourceFile\) => Promise<void> \} = \{\}\)/,
-    "选择器入口是可选 select prop");
-  assert.match(explorer, /const picking = Boolean\(select\)/, "以 select 是否存在判定选择器模式");
-  // 页面不传 select：仍是完整资源页。
-  assert.match(page, /<ResourceLibrary \/>/, "独立资源页不传 select");
+test("聊天选择弹窗和独立资源页挂载同一个 ResourceLibrary", () => {
+  assert.match(attachments, /import \{ ResourceLibrary, type ResourceFile \} from "\.\.\/resources\/resource-library"/);
+  assert.match(attachments, /<ResourceLibrary select=\{async item => \{ select\(item\); setLibrary\(false\); \}\} \/>/,
+    "选中资源后交给聊天并关闭选择弹窗");
+  assert.match(page, /<ResourceLibrary \/>/, "独立资源页仍处于管理模式");
+  assert.doesNotMatch(attachments, /WillowExplorer|@svar-ui\/react-filemanager/,
+    "聊天弹窗不再挂载旧浏览器或其样式");
 });
 
-test("选择文件前按路径登记台账身份，再交给调用方", () => {
-  const choose = block("const chooseFile = useCallback");
-  // 直列文件没有台账 ID：必须先登记，不能直接把条目当 ResourceFile 交出去。
-  assert.match(choose, /await api\.linkByPath\(entry\.path\)/, "选择前必须按路径登记");
-  assert.match(choose, /await callback\(linked\)/, "登记的返回值必须交给调用方");
-  assert.match(choose, /entry\.kind !== "file"/, "目录不走选择流程");
-  // 登记与回调放在同一次 activate 里：失败要显示原因，而不是静默吞掉。
-  assert.match(choose, /activate\(/, "登记/回调失败必须落到状态行");
+test("选择模式保留目录浏览、搜索和列表/网格切换", () => {
+  assert.match(library, /export function ResourceLibrary\(\{ select \}/);
+  assert.match(library, /const grid = view === "grid"/, "选择模式与资源页共用列表/网格布局状态");
+  assert.match(library, /<div className="resource-view-switch" role="group" aria-label="浏览方式">/,
+    "选择模式可切换网格和列表");
+  assert.match(library, /\{search\}\{sourceFilter\}/, "选择模式保留搜索和来源筛选");
+  assert.match(library, /if \(item\.kind === "directory"\) \{ navigateTo\(item\.path\); return; \}/,
+    "目录通过共用导航逻辑打开");
+  assert.match(library, /select && <div className="workspace-address-bar resource-picker-address">/,
+    "选择模式保留返回上级和面包屑导航");
+  assert.match(library, /aria-label="当前路径"/, "选择模式路径可以读出并逐级返回");
+  assert.match(library, /\(select \|\| query \|\| source\) && <div className="resource-browser-summary"/,
+    "选择模式显示真实筛选状态和数量");
 });
 
-test("双击文件在选择器里是选择，在页面里是预览", () => {
-  const openFile = block('directory.intercept("open-file"', "\n      });");
-  assert.match(openFile, /if \(picking\) \{[^}]*void chooseFile\(entry\)/, "选择器模式双击文件走选择");
-  assert.match(openFile, /else openPreview\(entry\)/, "页面模式双击文件仍打开共用查看器");
-  // 两种模式都不让 SVAR 打开它自带的预览面板。
-  assert.match(openFile, /return false;/, "open-file 必须被拦截");
+test("选择前为直列资源登记 ID；管理操作只在独立资源页显示", () => {
+  const open = block("async function open(item: Item)");
+  assert.match(open, /if \(select\)[\s\S]*await select\(await ensureLinked\(item\)\)/,
+    "选择回调拿到已登记资源");
+  assert.match(library, /const value = await linkResourceByPath\(item\.path\)/);
+  assert.match(library, /\{!select && <>\s*<div className="workspace-file-commands">/,
+    "新建和上传只出现在管理页");
+  assert.match(library, /\{!select && \(selectionMode \|\| selected\.size > 0\) && <div className="resource-selection-bar"/,
+    "移动、复制和批量管理操作不出现在选择弹窗");
 });
 
-test("选择器不提供新建/上传/重命名/删除，页面保留全部动作", () => {
-  const toolbar = explorer.slice(explorer.indexOf('className="willow-explorer-actions"'), explorer.indexOf("<SearchInput"));
-  assert.match(toolbar, /\{picking \? null : <>\s*<button[\s\S]*?新建/, "新建/上传在选择器里隐藏");
-  assert.match(toolbar, /\{picking \? null : <>\s*<Tooltip content="重命名（F2）">/, "重命名在选择器里隐藏");
-  assert.match(toolbar, /aria-label="删除所选"[\s\S]*?<\/Tooltip>\s*<\/>\}/, "删除在选择器里隐藏");
-  // 下载与刷新在选择器里保留：下载不改数据，刷新用来同步别人刚上传的文件。
-  assert.match(toolbar, /aria-label="下载所选"/, "下载保留");
-  assert.match(toolbar, /aria-label="刷新资源"/, "刷新保留");
-});
-
-test("选择器的右键菜单只留下载", () => {
-  const menu = readFileSync(new URL("../features/resources/willow/willow-context-menu.ts", import.meta.url), "utf8");
-  const picker = block("export const pickerMenuOptions", "\n};", menu);
-  assert.match(picker, /mode === "file"/, "只有文件给菜单项");
-  assert.match(picker, /id: "download"/, "保留下载");
-  for (const id of ["rename", "delete", "copy", "move", "paste", "new-folder", "new-file"]) {
-    assert.doesNotMatch(picker, new RegExp(`id: "${id}"`), `选择器菜单不应出现 ${id}`);
-  }
-  assert.match(picker, /return \[\];/, "非文件场景返回空数组（lib 会对返回值调用 .map）");
-  // 组件必须真的按模式切换菜单工厂。
-  assert.match(explorer, /picking\s*\?\s*pickerMenuOptions\s*:\s*createMenuOptions\(/, "选择器模式换用 pickerMenuOptions");
-});
-
-test("我的资源直接插入资源引用，不转为本地附件", () => {
-  assert.match(attachments, /import \{ WillowExplorer \} from "\.\.\/resources\/willow\/willow-explorer"/,
-    "附件面板使用新选择器");
-  assert.doesNotMatch(attachments, /from "[^"]*\/resource-library"/, "不再引入旧资源库组件");
-  assert.match(attachments, /setOpen\(false\); setLibrary\(true\);/, "打开选择器前先收起来源菜单");
-  assert.match(attachments, /<WillowExplorer select=\{async item => \{ select\(item\); setLibrary\(false\); \}\} \/>/,
-    "选择成功后关闭弹窗，与旧行为一致");
-  const workspace = readFileSync(new URL("../features/chat/chat-workspace.tsx", import.meta.url), "utf8");
+test("聊天仍插入资源引用并以 resource_ids 发送", () => {
   assert.match(workspace, /select=\{[^}]+}.*insertReference\(\{\s*kind: "resource"/);
-  assert.doesNotMatch(attachments, /\/resources\/.*\/attachment|selectResource/);
-});
-
-test("独立资源页不挂载 Willow 选择器", () => {
-  assert.doesNotMatch(page, /WillowExplorer/, "独立资源页和文件选择器分开装配");
+  assert.match(workspace, /resource_ids: turnResourceMentions\.map\(item => item\.id\)/);
 });
 
 test("旧的 /resource-willow 保留路径并 307 到 /resources，查询串原样带过去", () => {
-  // 必须是真正的 HTTP 307：页面里的 redirect() 会被布局的 Suspense 包成客户端跳转，
-  // 先下发 200 和加载壳再换地址，旧链接会闪一下。
-  assert.match(redirect, /export function GET\(request: Request\)/, "用路由处理器直接回 307");
-  assert.match(redirect, /status: 307/, "返回 307");
-  assert.match(redirect, /Location: `\/resources\$\{search\}`/, "保留 ?path=/?q=/?file=");
-  // 必须是相对地址：拼绝对地址会把 127.0.0.1 的访客送到 localhost，跨域白名单按来源
-  // 精确匹配，主机名一变所有接口都会被判成未登录。
-  assert.doesNotMatch(redirect, /new URL\(`\/resources/, "跳转目标不能拼成绝对地址");
-  assert.doesNotMatch(redirect, /<WillowExplorer|WorkspaceShell/, "转发路由不渲染界面");
+  assert.match(redirect, /export function GET\(request: Request\)/);
+  assert.match(redirect, /status: 307/);
+  assert.match(redirect, /Location: `\/resources\$\{search\}`/);
+  assert.doesNotMatch(redirect, /new URL\(`\/resources/);
+  assert.doesNotMatch(redirect, /<WillowExplorer|WorkspaceShell/);
 });

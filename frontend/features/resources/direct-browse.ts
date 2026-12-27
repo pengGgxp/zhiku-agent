@@ -14,7 +14,7 @@ export type BrowseTarget = {
   query: string;
   source: string;
   sort: "name" | "type" | "updated_at";
-  /** 是否为聊天附件等入口复用的平面文件选择器。 */
+  /** 是否为聊天附件等入口复用的资源选择器。 */
   select: boolean;
 };
 
@@ -58,8 +58,8 @@ export function pageMode(response: { mode?: string }): PageMode {
  */
 export function browseEndpoint(target: BrowseTarget, next: BrowsePage = {}) {
   if (target.select) {
-    return `/resources?q=${encodeURIComponent(target.query)}&source=${encodeURIComponent(target.source)}`
-      + `&limit=100&offset=${next.offset ?? 0}`;
+    return `/resources/browse?path=${encodeURIComponent(target.path)}&q=${encodeURIComponent(target.query)}`
+      + `&source=${encodeURIComponent(target.source)}&sort=${target.sort}&limit=100&offset=${next.offset ?? 0}`;
   }
   const base = `/resources/browse?path=${encodeURIComponent(target.path)}&q=${encodeURIComponent(target.query)}`
     + `&source=${encodeURIComponent(target.source)}&sort=${target.sort}&limit=100${target.direct ? "&view=oss" : ""}`;
@@ -79,7 +79,7 @@ export function browseEndpoint(target: BrowseTarget, next: BrowsePage = {}) {
  * 对新集合没有意义，用同一个身份延续会把两份列表的行混在一起。
  */
 export function browseGroup(target: BrowseTarget, scope = "") {
-  if (target.select) return `picker\u0000${scope}\u0000${target.query}\u0000${target.source}`;
+  if (target.select) return `picker\u0000${scope}\u0000${target.path}\u0000${target.query}\u0000${target.source}\u0000${target.sort}`;
   return `browse\u0000${scope}\u0000${target.path}\u0000${target.query}\u0000${target.source}\u0000${target.sort}`;
 }
 
