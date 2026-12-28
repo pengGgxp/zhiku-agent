@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDown, ArrowUpRight } from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
 import { request } from "../../lib/http/api";
 import type { KnowledgeBase, SourceDocument } from "../workspace/workspace-types";
 
@@ -31,9 +31,14 @@ export function LibrarySettings({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const archived = selected.status === "archived";
-  const ready = documents.filter((d) => d.status === "ready").length;
-  const failed = documents.filter((d) => d.status === "failed").length;
-  const pending = documents.length - ready - failed;
+  const current = documents.filter((doc) => doc.is_active);
+  const smart = current.filter((doc) => doc.search_mode === "smart").length;
+  const upgrading = current.filter((doc) => doc.search_mode === "economy" && doc.status === "ready"
+    && (doc.job?.state === "queued" || doc.job?.state === "running")).length;
+  const failed = current.filter((doc) => doc.status === "failed").length;
+  const pending = current.filter((doc) => doc.status === "queued" || doc.status === "processing").length;
+  const status = [upgrading && `${upgrading} 份升级中`, pending && `${pending} 份处理中`,
+    failed && `${failed} 份处理失败`].filter(Boolean).join(" · ");
   async function save() {
     if (!edit || saving) return;
     const tags = text
@@ -65,14 +70,32 @@ export function LibrarySettings({
   return (
     <section className="kb-config" aria-label="知识库设置">
       <h2>检索模式</h2>
-      <div className="kb-field">
-        <span>新文档</span>
-        <div>{selected.search_mode === "smart" ? "高级模式" : "经济模式"}
-          <p>{selected.search_mode === "smart" ? "支持语义和关键词检索，向量化和模型重排按用量计费。" : "仅关键词检索，可按篇升级。解析、存储和问答仍按用量计费。"}</p>
+      <div className="kb-field kb-search-setting">
+        <span>新上传的文档</span>
+        <div><strong>{selected.search_mode === "smart" ? "高级模式" : "经济模式"}</strong>
+          <p>{selected.search_mode === "smart" ? "支持关键词、语义和图像检索。" : "按关键词检索，之后可单独升级。"}</p>
         </div>
-        {canEdit && !archived && selected.search_mode === "economy" &&
-          <button disabled={busy || unavailable} onClick={upgrade}>整库升级</button>}
       </div>
+      <div className="kb-field kb-search-setting">
+        <span>已有文档</span>
+        <div aria-live="polite">
+          {unavailable ? "暂无法统计" : !current.length ? "暂无文档" : <>
+            <div className="kb-mode-counts">
+              <span>经济模式 {current.length - smart - upgrading} 份</span>
+              <span>高级模式 {smart} 份</span>
+            </div>
+            {status && <p>{status}</p>}
+          </>}
+        </div>
+        <a href={`/knowledge/${selected.id}/documents`}>查看文档 <ArrowUpRight size={14} /></a>
+      </div>
+      {canEdit && !archived && selected.search_mode === "economy" && (
+        <div className="kb-field kb-search-setting">
+          <span>整库升级</span>
+          <div>将可升级的文档和后续上传的文档改为高级模式。<p>升级后不能降级。</p></div>
+          <button className="secondary" disabled={busy || unavailable} onClick={upgrade}>查看升级费用</button>
+        </div>
+      )}
       <h2>基本信息</h2>
       {(Object.keys(labels) as Field[]).map((k) => (
         <div key={k} className="kb-field">
@@ -146,32 +169,6 @@ export function LibrarySettings({
           )}
         </div>
       ))}
-      <h2>检索与处理</h2>
-      <details>
-        <summary className="kb-field">
-          <span>检索策略</span>
-          <div>由平台管理</div>
-          <span>
-            查看 <ChevronDown size={14} />
-          </span>
-        </summary>
-        <p>经济文档只按关键词匹配。高级文档还可按语义和图像检索。扫描页不保证能精确匹配文字。每次检索的方式可在检索记录中查看。</p>
-      </details>
-      <div className="kb-field">
-        <span>文档状态</span>
-        <div>
-          {unavailable
-            ? "暂无法统计"
-            : archived
-              ? `已归档 · ${documents.length} 份文档`
-              : [`${ready} 份可检索`, pending && `${pending} 份处理中`, failed && `${failed} 份失败`]
-                  .filter(Boolean)
-                  .join(" · ")}
-        </div>
-        <a href={`/knowledge/${selected.id}/documents`}>
-          查看文档 <ArrowUpRight size={14} />
-        </a>
-      </div>
       {canEdit && (
         <>
           <h2>知识库管理</h2>

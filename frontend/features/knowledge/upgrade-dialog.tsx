@@ -23,39 +23,63 @@ export function UpgradeDialog({ target, close, complete }: {
   const [quote, setQuote] = useState<Quote>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
-    submit(target, undefined, controller.signal).then(setQuote).catch(e => {
+    submit(target, undefined, controller.signal).then(result => {
+      if (!controller.signal.aborted) setQuote(result);
+    }).catch(e => {
       if (!controller.signal.aborted) setError(e.message || "费用预估失败，请稍后重试");
     });
     return () => controller.abort();
-  }, [target]);
+  }, [target, attempt]);
   async function confirm() {
     if (!quote || busy) return;
     setBusy(true);
     try {
       const result = await submit(target, quote.confirmation);
-      complete(result.count);
+      if (result.count || result.changes_default) complete(result.count);
+      else {
+        setQuote(result);
+        setBusy(false);
+      }
     } catch (e) {
+      setQuote(undefined);
       setError(e instanceof Error ? e.message : "升级未提交，请重试");
       setBusy(false);
     }
   }
   const docs = target.documents;
-  return <Modal title="升级为高级模式" onClose={close} busy={busy} initialFocusSelector=".secondary">
-    <div className="modal-form">
-      <p className="confirm-target">{!docs ? `整个知识库「${target.library.name}」` : docs.length === 1 ? docs[0].filename : `已选 ${docs.length} 份文档`}</p>
+  const scope = !docs ? "整库" : docs.length === 1 ? "此文档" : "所选文档";
+  const defaultMode = target.library.search_mode === "smart" ? "高级模式" : "经济模式";
+  const onlyDefault = quote?.changes_default && !quote.count;
+  const actionable = quote && (quote.count > 0 || quote.changes_default);
+  return <Modal title={onlyDefault ? "更改新文档的检索模式" : !docs ? "整库升级为高级模式" : `升级${scope}为高级模式`}
+    onClose={close} busy={busy} initialFocusSelector=".secondary">
+    <div className="modal-form kb-upgrade">
+      <strong>{!docs ? target.library.name : docs.length === 1 ? docs[0].filename : `已选 ${docs.length} 份文档`}</strong>
       {quote ? <>
-        <p>本次升级 {quote.count} 份，预计消耗 <strong>{quote.estimated_credits} 积分</strong>。</p>
-        {quote.skipped > 0 && <p>跳过 {quote.skipped} 份已升级、升级中或未解析成功的文档。</p>}
-        <p className="confirm-copy">{quote.changes_default ? "后续上传也使用高级模式。" : "新文档的默认模式不变。"}图文索引、重排和看图问答按实际用量计费。升级后不能降级。</p>
+        <dl>
+          <div><dt>本次升级</dt><dd>{quote.count ? `${quote.count} 份文档` : "无可升级文档"}
+            {quote.skipped > 0 && `，跳过 ${quote.skipped} 份`}</dd></div>
+          <div><dt>后续上传</dt><dd>{quote.changes_default ? "改为高级模式" : `仍用${defaultMode}`}</dd></div>
+          {quote.count > 0 && <div><dt>本次索引预估费用</dt><dd className="kb-cost">{quote.estimated_credits} 积分</dd></div>}
+        </dl>
+        {quote.unavailable > 0 && <p>跳过的文档中有 {quote.unavailable} 份需先完成解析。</p>}
+        {actionable && <>
+          <p>{quote.count > 0 && "预估仅含本次索引。"}图文索引、重排和看图问答按实际用量计费。</p>
+          <p className="kb-irreversible">升级后不能降级。</p>
+        </>}
       </> : !error && <p role="status">正在预估费用…</p>}
       {error && <p role="alert" className="form-error">{error}</p>}
       <div className="modal-footer">
         <button className="secondary" disabled={busy} onClick={close}>取消</button>
-        <button className="primary" disabled={busy || !!error || (!quote?.count && !quote?.changes_default)} onClick={confirm}>
-          {busy ? "正在提交…" : "确认升级"}
-        </button>
+        {error ? <button className="primary" onClick={() => {
+          setError("");
+          setAttempt(value => value + 1);
+        }}>重新预估</button> : actionable && <button className="primary" disabled={busy} onClick={confirm}>
+          {busy ? "正在提交…" : onlyDefault ? "仅更改新文档模式" : !docs ? "确认整库升级" : `确认升级${scope}`}
+        </button>}
       </div>
     </div>
   </Modal>;
