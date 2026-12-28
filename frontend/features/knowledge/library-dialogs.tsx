@@ -79,10 +79,10 @@ export function LibraryFormDialog({ mode, busy, name, description, tagsInput, mo
         {!editing && <div className="kb-mode">
           <div role="group" aria-label="新文档检索模式" className="kb-line">
             <button type="button" aria-pressed={!smart} onClick={() => setSmart(false)}>经济模式</button>
-            <button type="button" aria-pressed={smart} onClick={() => setSmart(true)}>智能模式</button>
+            <button type="button" aria-pressed={smart} onClick={() => setSmart(true)}>高级模式</button>
           </div>
           <input type="hidden" name="search_mode" value={smart ? "smart" : "economy"} />
-          <p className="confirm-copy">{smart ? "关键词和语义检索。向量化和模型重排按实际用量计费。" : "关键词检索，可按篇升级。解析、存储和问答仍按用量计费。"}</p>
+          <p className="confirm-copy">{smart ? "按文字、图表和扫描页检索。向量化、重排和看图问答按用量计费。" : "关键词检索，可按篇升级。解析、存储和问答仍按用量计费。"}</p>
         </div>}
         {modalError && (
           <p className="form-error" role="alert">

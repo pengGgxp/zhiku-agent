@@ -161,7 +161,7 @@ def retry_job(
         document.status = DocumentStatus.QUEUED
         document.error_detail = None
         document.knowledge_base.status = KnowledgeBaseStatus.PROCESSING
-    phase = "indexing" if document.chunks and (old_job.embedding_rebuild or document.parsed_text) else "parsing"
+    phase = "indexing" if document.chunks and (old_job.embedding_rebuild or document.parsed_text or document.parser_name == "visual-pages") else "parsing"
     new_job = IngestionJob(document_id=document.id, retry_of=old_job.id, original_hash=document.content_hash,
                            original_revision=document.original_revision,
                             phase=phase,
@@ -189,7 +189,7 @@ def dispatch_retried_job(db: Session, job: IngestionJob):
     from ...tasks import embed_document, process_document
 
     document = db.get(Document, job.document_id)
-    if job.phase == "indexing" and document.chunks and (job.embedding_rebuild or document.parsed_text):
+    if job.phase == "indexing" and document.chunks and (job.embedding_rebuild or document.parsed_text or document.parser_name == "visual-pages"):
         embed_document.delay(str(document.id), str(job.id))
     else:
         process_document.delay(str(job.id))

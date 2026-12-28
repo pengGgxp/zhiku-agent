@@ -1,4 +1,4 @@
-export type Passage = { text: string; char_start: number; char_end: number; page_number?: number | null };
+export type Passage = { text: string; char_start: number; char_end: number; page_number?: number | null; source_locations?: { block_type: string }[] };
 
 /** 服务端按 Unicode 码点计数。仅当范围匹配或片段唯一时返回 UTF-16 偏移。 */
 export function passageOffset(text: string, match?: Passage) {

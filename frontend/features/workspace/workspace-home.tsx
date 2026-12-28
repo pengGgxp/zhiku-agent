@@ -776,7 +776,7 @@ export default function KnowledgeWorkspace({ libraryId: libraryIdProp, view: vie
                 {!!batch.length&&selected.status!=="archived"&&<div className="kb-line kb-batch">
                   <span>已选 {batch.length} 份</span>
                   {!trash && canEdit && batch.some(doc => doc.search_mode === "economy") &&
-                    <button disabled={busy} onClick={() => setUpgrade({ library: selected, documents: batch })}>升级为智能模式</button>}
+                    <button disabled={busy} onClick={() => setUpgrade({ library: selected, documents: batch })}>升级为高级模式</button>}
                   {!trash&&<button id="kb-ask" disabled={busy||!canAsk} onClick={()=>setSourcePreview({document:batch[0],ask:batch,trigger:"#kb-ask"})}>
                     <MessageSquare size={15}/>{canAsk?"询问 Agent":"最多选择 8 份已就绪文档"}</button>}
                   <button disabled={busy} onClick={()=>trash?void updateDocuments(batch,"restore"):setDeleting(batch)}>{trash?"恢复":"移至回收站"}</button>
@@ -807,7 +807,7 @@ export default function KnowledgeWorkspace({ libraryId: libraryIdProp, view: vie
                       <section className="empty-state document-empty-guide" aria-label="开始使用这个知识库">
                         <h2>这个知识库还没有文档</h2>
                         <p className="document-empty-hint">
-                          {selected.search_mode === "economy" ? "解析完成后可按关键词检索，也可选择文档升级为智能模式。" : "解析和向量化完成后可使用关键词和语义检索。"}
+                          {selected.search_mode === "economy" ? "解析完成后可按关键词检索，也可选择文档升级为高级模式。" : "处理完成后可按文字或图表内容检索。"}
                         </p>
                         <ol className="document-empty-steps">
                           <li>

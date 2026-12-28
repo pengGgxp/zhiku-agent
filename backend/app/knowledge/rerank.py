@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any, Sequence
 
 import httpx
+from .visual import measured_input, native_url
 
 from app.model_catalog.routing import ProviderCallError
 from app.model_runtime.responses import api_root
@@ -42,7 +43,7 @@ def _quote_value(quote: Any, name: str, default: Any = None) -> Any:
 
 def rerank_candidates(
     query: str,
-    documents: Sequence[str],
+    documents: Sequence[str | dict],
     quote: Any,
     *,
     top_n: int | None = None,
@@ -72,7 +73,13 @@ def rerank_candidates(
                "top_n": top_n or len(documents), "return_documents": False}
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     url = api_root(str(base_url))
-    if not url.endswith("/rerank"):
+    visual = model.startswith("qwen3-vl-rerank")
+    if visual:
+        url = native_url(str(base_url), "rerank/text-rerank/text-rerank")
+        payload = {"model": model, "input": {"query": {"text": query}, "documents": [
+            item if isinstance(item, dict) else {"text": item} for item in documents]},
+            "parameters": {"top_n": top_n or len(documents)}}
+    elif not url.endswith("/rerank"):
         url += "/rerank"
     try:
         if transport is None:
@@ -93,6 +100,8 @@ def rerank_candidates(
         body = response.json()
     except ValueError as exc:
         raise RerankProviderError("Rerank provider returned invalid JSON", uncertain=True) from exc
+    if visual and isinstance(body, dict) and isinstance(body.get("output"), dict):
+        body["results"] = body["output"].get("results")
     results = body.get("results") if isinstance(body, dict) else None
     if not isinstance(results, list) or not results:
         raise RerankProviderError("Rerank response contains no results", uncertain=True)
@@ -115,6 +124,5 @@ def rerank_candidates(
     usage = body.get("usage")
     if not usage and isinstance(body.get("meta"), dict):
         usage = body["meta"].get("tokens") or body["meta"].get("billed_units")
-    tokens = next((usage[key] for key in ("input_tokens", "prompt_tokens", "total_tokens")
-                   if isinstance(usage, dict) and type(usage.get(key)) is int and 0 <= usage[key] <= 2_147_483_647), None)
+    tokens = measured_input(usage)
     return RerankOutcome([index for index, _ in parsed], dict(parsed), model, tokens)

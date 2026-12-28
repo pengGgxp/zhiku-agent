@@ -11,7 +11,6 @@ from sqlalchemy.pool import StaticPool
 
 from app import main
 from app.infra.db import Base
-from app.knowledge.ingestion.embedding import EmbeddingProviderError
 from app.models import (
     Chunk,
     Document,
@@ -253,34 +252,21 @@ def test_legacy_search_response_stays_a_list(retrieval_client):
     assert response.json()[0]["chunk"]["document_id"] == str(document.id)
 
 
-def test_vector_failure_is_visible_as_bm25_fallback(retrieval_client, monkeypatch):
+def test_unknown_legacy_space_is_visible_as_bm25_fallback(retrieval_client, monkeypatch):
     client, session = retrieval_client
     library = add_library(session)
     document = add_document(session, library, "needle")
     document.chunks[0].embedding = [1.0] + [0.0] * 1023
     session.commit()
 
-    def fail_embedding(_texts):
-        raise EmbeddingProviderError("upstream unavailable")
-
-    monkeypatch.setattr(
-        "app.knowledge.retrieval.OpenAICompatibleEmbeddingProvider",
-        lambda: SimpleNamespace(
-            status=SimpleNamespace(
-                configured=True,
-                provider="openai-compatible",
-                model="test-embedding",
-                dimension=1024,
-            ),
-            embed_texts=fail_embedding,
-        ),
-    )
+    monkeypatch.setattr("app.knowledge.retrieval.OpenAICompatibleEmbeddingProvider",
+                        lambda **kw: pytest.fail("未知向量空间不应请求模型"))
     response = client.post(
         f"/knowledge-bases/{library.id}/retrieval", json={"query": "needle"}
     )
     assert response.status_code == 200
     assert response.json()["trace"]["retrieval_mode"] == "bm25_fallback"
-    assert response.json()["trace"]["embedding_dimension"] == 1024
+    assert response.json()["trace"]["search_models"]["embedding"][0]["status"] == "incompatible"
     assert len(response.json()["results"]) == 1
 
 

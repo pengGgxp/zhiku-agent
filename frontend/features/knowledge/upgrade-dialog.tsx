@@ -42,13 +42,13 @@ export function UpgradeDialog({ target, close, complete }: {
     }
   }
   const docs = target.documents;
-  return <Modal title="升级为智能模式" onClose={close} busy={busy} initialFocusSelector=".secondary">
+  return <Modal title="升级为高级模式" onClose={close} busy={busy} initialFocusSelector=".secondary">
     <div className="modal-form">
       <p className="confirm-target">{!docs ? `整个知识库「${target.library.name}」` : docs.length === 1 ? docs[0].filename : `已选 ${docs.length} 份文档`}</p>
       {quote ? <>
         <p>本次升级 {quote.count} 份，预计消耗 <strong>{quote.estimated_credits} 积分</strong>。</p>
         {quote.skipped > 0 && <p>跳过 {quote.skipped} 份已升级、升级中或未解析成功的文档。</p>}
-        <p className="confirm-copy">{quote.changes_default ? "后续上传也使用智能模式。" : "新文档的默认模式不变。"}向量化和检索时的模型重排按实际用量计费。升级后不能降级。</p>
+        <p className="confirm-copy">{quote.changes_default ? "后续上传也使用高级模式。" : "新文档的默认模式不变。"}图文索引、重排和看图问答按实际用量计费。升级后不能降级。</p>
       </> : !error && <p role="status">正在预估费用…</p>}
       {error && <p role="alert" className="form-error">{error}</p>}
       <div className="modal-footer">

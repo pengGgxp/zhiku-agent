@@ -117,7 +117,7 @@ def upload_document(
         "text/csv",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     }
-    allowed_suffixes = {".pdf", ".docx", ".md", ".txt", ".html", ".htm", ".csv", ".xlsx"}
+    from .ingestion.admission import SUFFIXES as allowed_suffixes
     suffix = Path(file.filename or "").suffix.lower()
     if file.content_type not in allowed and suffix not in allowed_suffixes:
         raise HTTPException(status_code=415, detail="Unsupported document type")
@@ -250,7 +250,7 @@ def reindex_document(document_id: UUID, request: Request, db: Session = Depends(
         raise HTTPException(status_code=404, detail="Document not found")
     access.library(db, document.knowledge_base_id, write=True)
     if document.search_mode == "economy":
-        raise HTTPException(409, "请先确认升级为智能模式")
+        raise HTTPException(409, "请先确认升级为高级模式")
     if document.status in (DocumentStatus.DELETED, DocumentStatus.QUEUED, DocumentStatus.PROCESSING):
         raise HTTPException(status_code=409, detail="请在文档处理结束后重新索引，已删除的文档需先恢复")
     if db.scalar(select(IngestionJob.id).where(IngestionJob.document_id == document_id,
@@ -326,6 +326,7 @@ def answer_knowledge_base(
             )
         } if trace is not None else set()
         # 重排分数不是证据；只在已选入上下文的候选确有证据时生成回答。
+        evidence_ids &= {result.chunk.id for result in retrieved if result.chunk.text.strip()}
         if not any(result.chunk.id in evidence_ids for result in retrieved):
             if trace is not None:
                 trace.retrieval_mode = "no_evidence"

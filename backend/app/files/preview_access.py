@@ -101,12 +101,23 @@ def document_row(db, access, identifier):
 def document_access(identifier: UUID, payload: PreviewRequest, response: Response,
                     db=Depends(get_db), access: Access = Depends(get_access)):
     row = document_row(db, access, identifier)
-    return grant(current_storage(db), row.object_key, identifier=row.id, filename=row.filename,
+    data = grant(current_storage(db), row.object_key, identifier=row.id, filename=row.filename,
         content_type=row.content_type, expected=payload.revision, response=response, document=True)
+    if paginated_office(row):
+        data.update(kind="pdf", rendered_pdf=True, url=data["url"] + "&rendered_pdf=true")
+    return data
+
+
+def paginated_office(row):
+    from app.knowledge.visual import OFFICE, visual_model
+    return (row.status == DocumentStatus.READY and row.search_mode == "smart"
+            and PurePosixPath(row.filename).suffix.lower() in OFFICE
+            and visual_model((row.embedding_space or {}).get("upstream_model")))
 
 
 @router.get("/documents/{identifier}/preview-content")
 def document_preview_content(identifier: UUID, revision: str, request: Request, response: Response,
+                             rendered_pdf: bool = False,
                              db=Depends(get_db), access: Access = Depends(get_access)):
     from app.files.operations import workspace_lock
     from app.files.downloads import byte_range
@@ -118,6 +129,18 @@ def document_preview_content(identifier: UUID, revision: str, request: Request, 
                      content_type=row.content_type, expected=revision, response=response, document=True)
         if request.headers.get("if-match") != data["etag"]:
             raise HTTPException(412, "文件已更新，请重新打开预览")
+        if rendered_pdf:
+            # 与页索引使用同一转换器，避免浏览器重新分页后引用落到别处。
+            from app.knowledge.visual import original_pdf
+            if not paginated_office(row):
+                raise HTTPException(409, "请重新打开预览")
+            try:
+                content = original_pdf(row)
+            except Exception as exc:
+                raise HTTPException(409, "原页暂时无法读取，请稍后重试") from exc
+            return Response(content, media_type="application/pdf", headers={"ETag": data["etag"],
+                "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "sandbox", "Content-Disposition": "attachment"})
         size = data["size_bytes"]
         start, end, partial = byte_range(request.headers.get("range"), size)
         source = store.download_range(row.object_key, start, end) if partial else store.download(row.object_key)

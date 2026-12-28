@@ -75,7 +75,7 @@ export function DocumentTable({
           visibleDocuments.map((doc) => {
             const issue = documentIssue(doc);
             const upgrading = doc.search_mode === "economy" && doc.status === "ready";
-            const mode = doc.search_mode === "smart" ? "智能" : "经济";
+            const mode = doc.search_mode === "smart" ? "高级" : "经济";
             const progress = !upgrading ? "" : doc.job?.state === "failed" ? " · 升级失败"
               : doc.job?.state === "queued" ? " · 等待升级" : doc.job?.state === "running" ? " · 升级中" : "";
             return (

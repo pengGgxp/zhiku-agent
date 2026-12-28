@@ -205,9 +205,6 @@ def test_migration_replays_and_preserves_current_vectors_and_legacy_citations(or
 
 
 def test_economy_restore_and_replace_during_upgrade(accounts, monkeypatch):
-    from app.infra.config import Settings
-    from app.knowledge.ingestion import upgrades
-    from app.knowledge.ingestion.embedding import OpenAICompatibleEmbeddingProvider
     from app.models import UsagePolicy
 
     (owner, outsider, _), db = accounts
@@ -221,8 +218,9 @@ def test_economy_restore_and_replace_during_upgrade(accounts, monkeypatch):
     monkeypatch.setattr("app.files.operations.storage", lambda _: store)
     monkeypatch.setattr(tasks.process_document, "delay", parsing.append)
     monkeypatch.setattr(tasks.embed_document, "delay", lambda *ids: indexing.append(ids))
-    settings = Settings(embedding_base_url="https://mock.invalid", embedding_api_key="test", embedding_model="test")
-    monkeypatch.setattr(upgrades, "OpenAICompatibleEmbeddingProvider", lambda: OpenAICompatibleEmbeddingProvider(settings))
+    from test_unified_retrieval import configure, select_default
+    model, _ = configure(db, monkeypatch, "embedding")
+    select_default(db, "embedding", model.id)
     root = f"/knowledge-bases/{kb}"
     original = b"orchid reference"
     response = owner.post(root + "/documents", files={"file": ("paper.txt", original, "text/plain")})

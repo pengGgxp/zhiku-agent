@@ -114,6 +114,27 @@ def test_document_versions_have_distinct_grants_and_download_is_metered(accounts
     assert owner.post(f"/documents/{document.id}/preview-access", json={}).status_code == 404
 
 
+def test_visual_office_preview_uses_index_pagination_and_rechecks_version(accounts, store, monkeypatch):
+    (owner, outsider, _), db = accounts
+    register(owner)
+    register(outsider, "outsider@example.com")
+    signed_storage(monkeypatch, store)
+    store.objects["slides"] = b"office"
+    doc = Document(knowledge_base_id=library(owner), filename="slides.ppt", object_key="slides",
+        size_bytes=6, content_type="application/vnd.ms-powerpoint", content_hash="example",
+        status=DocumentStatus.READY, search_mode="smart", embedding_space={"upstream_model": "qwen3-vl-embedding"})
+    db.add(doc)
+    db.commit()
+    monkeypatch.setattr("app.knowledge.visual.original_pdf", lambda row: b"%PDF-preview")
+    grant = owner.post(f"/documents/{doc.id}/preview-access", json={}).json()
+    assert grant["kind"] == "pdf" and grant["rendered_pdf"]
+    assert outsider.get(grant["url"], headers=grant["headers"]).status_code == 404
+    assert owner.get(grant["url"], headers=grant["headers"]).content == b"%PDF-preview"
+    doc.status = DocumentStatus.DELETED
+    db.commit()
+    assert owner.get(grant["url"], headers=grant["headers"]).status_code == 404
+
+
 def test_empty_and_legacy_files_have_actionable_types(accounts, store, monkeypatch):
     (owner, _, _), db = accounts
     row, _ = resource(db, owner, store, "legacy.doc", b"")

@@ -412,6 +412,15 @@ def checked_tool_image(db, access, part, *, read, historical=False):
     from app.files.workspace import resolve_input
     from app.files.cache import read_bytes
 
+    if part.get("source") == "knowledge":
+        from app.knowledge.page_reading import checked_chunk, page_bytes
+        chunk = checked_chunk(db, access, part["chunk_id"], part["original_hash"])
+        if not read:
+            return None
+        data = page_bytes(chunk)
+        if hashlib.sha256(data).hexdigest() != part.get("sha256"):
+            raise HTTPException(409, "原页已变化，请重新检索")
+        return data
     if not part.get("resource_id"):
         raise HTTPException(409, "历史工具图片没有可验证的资源，请新建对话后重新读取")
     resource, version = resolve_input(db, access, {"id": part["resource_id"]}, check_only=historical)

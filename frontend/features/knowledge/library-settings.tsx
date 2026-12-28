@@ -67,7 +67,7 @@ export function LibrarySettings({
       <h2>检索模式</h2>
       <div className="kb-field">
         <span>新文档</span>
-        <div>{selected.search_mode === "smart" ? "智能模式" : "经济模式"}
+        <div>{selected.search_mode === "smart" ? "高级模式" : "经济模式"}
           <p>{selected.search_mode === "smart" ? "支持语义和关键词检索，向量化和模型重排按用量计费。" : "仅关键词检索，可按篇升级。解析、存储和问答仍按用量计费。"}</p>
         </div>
         {canEdit && !archived && selected.search_mode === "economy" &&
@@ -155,7 +155,7 @@ export function LibrarySettings({
             查看 <ChevronDown size={14} />
           </span>
         </summary>
-        <p>经济文档只按关键词匹配。智能文档还可按语义匹配并参与模型重排。每次检索的方式可在检索记录中查看。</p>
+        <p>经济文档只按关键词匹配。高级文档还可按语义和图像检索。扫描页不保证能精确匹配文字。每次检索的方式可在检索记录中查看。</p>
       </details>
       <div className="kb-field">
         <span>文档状态</span>

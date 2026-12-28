@@ -10,7 +10,6 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
 
 from app.identity import auth
-from app.infra.config import Settings
 from app.infra.db import Session
 from app.knowledge import retrieval
 from app.knowledge.ingestion import pipeline
@@ -35,7 +34,7 @@ def search_account(auth_postgres, monkeypatch):
         library_id = add_library(db, user_id).id
     # 只模拟外部请求，避免继承测试进程的旧环境向量线路。
     monkeypatch.setattr(retrieval, "OpenAICompatibleEmbeddingProvider",
-                        lambda quote=None: OpenAICompatibleEmbeddingProvider(Settings(), quote=quote))
+                        lambda quote=None: OpenAICompatibleEmbeddingProvider(quote=quote))
     return auth.Access(user_id, token), library_id
 
 

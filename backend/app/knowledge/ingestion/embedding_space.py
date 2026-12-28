@@ -46,15 +46,6 @@ def endpoint_digest(base_url: str) -> str:
     return hashlib.sha256(base_url.rstrip("/").encode("utf-8")).hexdigest()
 
 
-def legacy_space(provider) -> dict:
-    status = provider.status
-    if not status.configured or status.dimension != 1024:
-        raise EmbeddingConfigurationError("旧索引仅支持现有 1024 维环境配置")
-    return canonical_space({"type": "legacy", "dimension": 1024,
-        "upstream_model": status.model, "protocol": "openai-compatible",
-        "endpoint_digest": endpoint_digest(provider._base_url)})
-
-
 def managed_route(db, account_id, target=None):
     """返回统一路由和精确空间；固定映射不允许回退到其他向量空间。"""
     from app.model_catalog.routing import resolve_candidates

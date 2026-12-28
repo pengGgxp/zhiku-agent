@@ -30,6 +30,7 @@ def pdf_job(accounts, monkeypatch):
     register(outsider, "outsider@example.com")
     kb = library(owner)
     doc = add_document(db, db.get(KnowledgeBase, kb), "old chunk")
+    doc.search_mode = "economy"
     doc.filename = "mixed.pdf"
     doc.content_type = "application/pdf"
     doc.status = DocumentStatus.QUEUED
@@ -90,11 +91,10 @@ def fake_provider(monkeypatch, *, collect=None, submit=None, original=None):
 @pytest.mark.parametrize("interrupt", [None, "rejected", "commit_failed", "response_lost"])
 def test_large_pdf_index_retry_batches_without_reparsing_or_duplicate_billing(pdf_job, monkeypatch, interrupt):
     import httpx
-    from app.infra.config import Settings
-    from app.knowledge.ingestion.embedding import OpenAICompatibleEmbeddingProvider
 
     owner, _, db, kb_id, doc_id, old_job_id, embedded = pdf_job
     document = db.get(Document, doc_id)
+    document.search_mode = "smart"
     document.parsed_text = "previously parsed PDF"
     document.status = DocumentStatus.FAILED
     document.chunks.clear()
@@ -109,23 +109,21 @@ def test_large_pdf_index_retry_batches_without_reparsing_or_duplicate_billing(pd
     ))
     db.commit()
     chunk_ids = [chunk.id for chunk in document.chunks]
-    settings = Settings(
-        embedding_base_url="https://provider.example/v1", embedding_api_key="test",
-        embedding_model="test-model", embedding_dimension=1024,
-    )
-    monkeypatch.setattr(pipeline, "OpenAICompatibleEmbeddingProvider",
-                        lambda: OpenAICompatibleEmbeddingProvider(settings))
+    from test_unified_retrieval import configure, select_default
+    model, _ = configure(db, monkeypatch, "embedding", dimension=1024)
+    model.prices = {"embedding": {"unit": "tokens", "unit_size": 1000, "credits_per_unit": "1", "enabled": True}}
+    select_default(db, "embedding", model.id)
     batches = []
     checkpoint_seen = []
-    commit = Session.commit
+    flush = Session.flush
     fail_vector_commit = False
 
-    def commit_with_fault(session):
+    def flush_with_fault(session, *args, **kwargs):
         nonlocal fail_vector_commit
         if fail_vector_commit and any(isinstance(row, Chunk) for row in session.dirty):
             fail_vector_commit = False
             raise OSError("vector checkpoint failed")
-        commit(session)
+        flush(session, *args, **kwargs)
 
     def fake_post(url, **kwargs):
         nonlocal fail_vector_commit
@@ -140,7 +138,7 @@ def test_large_pdf_index_retry_batches_without_reparsing_or_duplicate_billing(pd
                 fail_vector_commit = True
             if interrupt == "response_lost":
                 raise httpx.ReadTimeout("response lost after submission")
-        return httpx.Response(200, json={"data": [
+        return httpx.Response(200, json={"usage": {"input_tokens": 10 * len(inputs)}, "data": [
             {"index": index, "embedding": [float(text)] + [0.0] * 1023}
             for index, text in reversed(list(enumerate(inputs)))
         ]})
@@ -150,7 +148,7 @@ def test_large_pdf_index_retry_batches_without_reparsing_or_duplicate_billing(pd
     assert response.status_code == 202
     job_id = UUID(response.json()["id"])
     assert embedded == [(str(doc_id), str(job_id))]
-    monkeypatch.setattr(Session, "commit", commit_with_fault)
+    monkeypatch.setattr(Session, "flush", flush_with_fault)
     if interrupt:
         from app.knowledge.ingestion.embedding import EmbeddingProviderError
 
@@ -159,7 +157,7 @@ def test_large_pdf_index_retry_batches_without_reparsing_or_duplicate_billing(pd
         db.expire_all()
         job = db.get(IngestionJob, job_id)
         assert job.state == JobState.FAILED
-        assert db.scalar(select(Chunk).where(Chunk.document_id == doc_id, Chunk.ordinal == 0)).embedding[0] == 0.0
+        assert db.scalar(select(Chunk).where(Chunk.document_id == doc_id, Chunk.ordinal == 0)).pending_embedding[0] == 0.0
         retry = owner.post(f"/jobs/{job_id}/retry")
         if interrupt != "rejected":
             assert job.embedding_submitting
@@ -167,7 +165,7 @@ def test_large_pdf_index_retry_batches_without_reparsing_or_duplicate_billing(pd
             assert retry.json()["detail"]["code"] == "needs_reconciliation"
             tasks.embed_document.run(doc_id, job_id)
             assert len(batches) == 2 and all(checkpoint_seen)
-            assert db.scalars(select(UsageEvent)).all() == []
+            assert [event.units for event in db.scalars(select(UsageEvent))] == [200]
             return
         assert not job.embedding_submitting
         assert retry.status_code == 202
@@ -184,11 +182,12 @@ def test_large_pdf_index_retry_batches_without_reparsing_or_duplicate_billing(pd
     )
     chunks = db.scalars(select(Chunk).where(Chunk.document_id == doc_id).order_by(Chunk.ordinal)).all()
     assert [chunk.id for chunk in chunks] == chunk_ids
-    assert [chunk.embedding[0] for chunk in chunks] == list(range(114))
+    assert [chunk.catalog_embedding[0] for chunk in chunks] == list(range(114))
     events = db.scalars(select(UsageEvent)).all()
-    assert len(events) == 1
+    assert len(events) == 6 and all(e.capability == "embedding" for e in events)
+    assert sum(e.units for e in events) == 1140
     from decimal import Decimal
-    assert (events[0].capability, events[0].units, events[0].credits) == ("embedding_tokens", 1140, Decimal("1.1400"))
+    assert sum(e.credits for e in events) == Decimal("1.1400")
 
 
 def test_cos_pdf_is_submitted_by_url_and_resume_reuses_paid_task(pdf_job, monkeypatch):
@@ -219,7 +218,7 @@ def test_mixed_pdf_ingestion_is_idempotent_and_page_metadata_reaches_retrieval(p
     tasks.process_document.run(str(job_id))
     db.expire_all()
     assert db.get(IngestionJob, job_id).state == JobState.SUCCEEDED
-    assert len(embedded) == 1
+    assert not embedded
 
 
     assert calls == [("submit", 2), ("collect", "known-remote-job")]
@@ -270,7 +269,7 @@ def test_pdf_ingestion_preserves_original_version_and_single_processing(pdf_job,
     document = db.get(Document, doc_id)
     assert identity(document) == before
     assert db.get(IngestionJob, job_id).state == JobState.SUCCEEDED
-    assert len(embedded) == 1
+    assert not embedded
     chunks = db.scalars(select(Chunk).where(Chunk.document_id == doc_id).order_by(Chunk.ordinal)).all()
     assert [chunk.page_number for chunk in chunks] == [1, 2]
     for chunk in chunks:
@@ -353,7 +352,7 @@ def test_timeout_retry_reuses_remote_task_instead_of_submitting_again(pdf_job, m
     tasks.process_document.run(str(next_id))
     assert calls == [("submit", 2), ("collect", "known-remote-job")]
     assert reused == [("collect", "known-remote-job")]
-    assert len(embedded) == 1
+    assert not embedded
 
     from app.models import UsageEvent
     events = db.scalars(select(UsageEvent).where(UsageEvent.capability == "ocr_pages")).all()
@@ -525,7 +524,7 @@ def test_batch_retry_keeps_completed_results_task_ids_and_original_pages(pdf_job
     for chunk in chunks:
         assert doc.parsed_text[chunk.char_start:chunk.char_end] == chunk.text
         assert chunk.source_locations[0]["bbox"] == [10, 20, 30, 40]
-    assert len(embedded) == 1
+    assert not embedded
     from app.models import UsageEvent
     events = db.scalars(select(UsageEvent).where(UsageEvent.capability == "ocr_pages")).all()
     assert len(events) == 1
