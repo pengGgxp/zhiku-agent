@@ -267,6 +267,7 @@ export function ImageStudio({ account }: { account: string }) {
         {state.recover && !state.busy && <button onClick={state.recover}>查询原任务</button>}
       </section>
       {!!state.tasks.length && <StudioBoard account={account} tasks={state.tasks} update={state.update} filter={filter} setFilter={setFilter}
+        loadMore={state.loadMore} loadingMore={state.loadingMore}
         edit={file => open({ id: file.id, version: file.version, name: file.path.split("/").at(-1) || "图片" })}
         disabled={uploading || loading || state.busy || assisting || reviewing} canEdit={models.some(m => m.operation === "edit")}
         reuse={s => {

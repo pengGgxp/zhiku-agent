@@ -7,7 +7,6 @@ async page => {
   try {
     await tab.addInitScript(() => {
       localStorage.removeItem("youpu-theme");
-      sessionStorage.setItem("studio-batches:theme-test", '["sample"]');
     });
     await tab.route("**/*", route => {
       const {origin, pathname} = new URL(route.request().url());
@@ -20,14 +19,15 @@ async page => {
       if (route.request().method() === "OPTIONS") return route.fulfill({headers, status:204});
       if (pathname === "/auth/me") return send({user:{id:"theme-test",name:"测试"}, csrf_token:"test"});
       if (pathname === "/auth/options") return send({first_run:false});
+      if (pathname === "/conversations") return send({items:[],next_cursor:null});
       if (pathname === "/models/available") return send({providers:[]});
       if (pathname === "/image-studio/models") return send({models:[]});
       if (pathname.endsWith("/preview-access")) return send({kind:"image",size_bytes:sample.length,
         revision:"sample",etag:"sample",url:`${base}/sample.svg`,expires_at:Date.now()/1000+300});
-      if (pathname === "/image-studio/batches/sample") return send(["a","b"].map(id => ({
+      if (pathname === "/image-studio/batches") return send({next_offset:null, items:["a","b"].map(id => ({
         task_id:id, terminal:true, batch:"sample", model_name:"测试模型", files:[{id,path:`${id}.png`}],
-        settings:{prompt:"测试图片",size:"1024x1024",quality:"standard",count:1}
-      })));
+        settings:{prompt:"测试图片",size:"1024x1024",quality:"standard",count:1,references:[]}
+      }))});
       return send({});
     });
     await tab.emulateMedia({colorScheme:"dark", reducedMotion:"reduce"});

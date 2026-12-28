@@ -187,6 +187,27 @@ FastAPI 通过 `conversations.routes` 接收请求。Worker 通过原有的
 `conversations.execution` 保存用户可见的回答与用量，并调用 `agent.loop`。
 文件操作、云电脑、图片和知识库工具仍在其业务模块内执行。
 
+### 声明业务工具
+
+UI 和 Agent 调用同一套业务能力。新工具在所属模块声明，不扫描 HTTP 接口。
+以 `app.images.tools.declarations` 为例，新增一个查询通常只需要参数模型和处理函数：
+
+```python
+def declarations(db, access):
+    yield BusinessTool("inspect_image_studio", "查看图片工作台",
+                       "按批次查看进度和成果。", StudioQuery, inspect_studio)
+
+def inspect_studio(db, access, query, **_):
+    return {"items": batch(query.batch, db, access)} if query.batch else history(query.offset, db, access)
+```
+
+新业务域在 `app.integrations.business_tools.collect` 中登记一次声明函数。
+运行时从同一条声明生成工具参数、中文名称和执行分发，调用时重新验证身份。
+参数模型应禁止多余字段，不能由模型传入账号。可选规格随账号变化时可传入
+`parameters` 定制模型看到的选项，执行仍须在业务层重新核对权限和价格。
+耗时操作从关键字参数接收 `runtime`、`agent_tool_execution_id`、`check_active` 和
+`on_progress`，使用业务任务保存结果和处理重放，不能同时派发后台任务和内联执行。
+
 ## 图片生成与编辑
 
 | 模块 | 职责 |

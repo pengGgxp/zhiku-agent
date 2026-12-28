@@ -16,11 +16,19 @@ from app.billing.credits import authorization_hold, ensure_account, settle_legac
 from app.infra.db import SessionLocal
 from app.model_catalog.providers import lock_model_admission
 from app.model_catalog.routing import execute_with_fallback
-from ..models import BillingSnapshot, ImageTask
+from ..models import BillingSnapshot, CatalogModel, ImageTask
 from .selection import CAPABILITIES, current_connection, request_candidates, spec_key, transport_snapshot
 
 TERMINAL = {"completed", "partial", "failed", "cancelled", "uncertain", "save_failed"}
 logger = logging.getLogger("app.image_tasks")
+
+
+def batch_key(row):
+    """兼容手动批次和以工具执行 ID 作为幂等键的单任务批次。"""
+    if row.agent_tool_execution_id:
+        return str(row.agent_tool_execution_id)
+    if row.idempotency_key.startswith("studio:"):
+        return row.idempotency_key.split(":")[1]
 
 
 def read(row):
@@ -30,7 +38,9 @@ def read(row):
         "status": row.status, "summary": row.error or labels[row.status],
         "terminal": row.status in TERMINAL, "files": [o["resource"] for o in row.outputs if o.get("resource")],
         "credits": str(row.charged_credits), "cancel_requested": row.cancel_requested,
-        "updated_at": row.updated_at.isoformat(), "view_url": "/resources"}
+        "updated_at": row.updated_at.isoformat(),
+        **({"batch": key, "view_url": f"/image-studio?batch={key}"} if (key := batch_key(row))
+           else {"view_url": "/resources"})}
 
 
 def tool_read(row):
@@ -112,41 +122,61 @@ def validate_references(db, access, references):
 
 
 def create(db, access, payload, key, *, agent_tool_execution_id=None, confirmed_credits=None):
-    access = access.revalidate(db)
-    from ..agent.tool_jobs import validate_owner
-    validate_owner(db, agent_tool_execution_id, access)
     request = payload.model_dump(mode="json", exclude={"model_id"} if payload.model_id is None else set())
     digest = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
+    rows = admit(db, access, [(payload, confirmed_credits)], key, digest, agent_tool_execution_id)
+    return read(rows[0])
+
+
+def admit(db, access, items, key, digest, agent_tool_execution_id=None, *, studio=False):
+    """按账号原子受理整批任务。工具由会话执行，手动提交由工作进程执行。"""
+    from ..agent.tool_jobs import validate_owner
+    access = access.revalidate(db)
+    validate_owner(db, agent_tool_execution_id, access)
     lookup = select(ImageTask).where(ImageTask.account_id == access.user_id,
-        ImageTask.actor_user_id == access.user_id, ImageTask.idempotency_key == key)
+        ImageTask.actor_user_id == access.user_id,
+        ImageTask.idempotency_key.like(f"studio:{key}:%") if studio else ImageTask.idempotency_key == key
+    ).order_by(ImageTask.idempotency_key).execution_options(populate_existing=True)
 
     def replay(existing):
-        if existing.content_hash != digest or existing.agent_tool_execution_id != agent_tool_execution_id:
+        if len(existing) != len(items) or any(row.content_hash != digest or
+                row.agent_tool_execution_id != agent_tool_execution_id for row in existing):
             raise HTTPException(409, "此图片请求已提交，请勿更换内容重复提交")
         db.commit()
-        if existing.status == "queued" and existing.agent_tool_execution_id is None:
-            dispatch(existing.id)
-        return read(existing)
+        if not studio and existing[0].status == "queued" and agent_tool_execution_id is None:
+            dispatch(existing[0].id)
+        return existing
 
-    if payload.references:
-        existing = db.scalar(lookup)
+    references = {(ref.id, ref.version): ref for item, _ in items for ref in item.references}
+    if references:
+        existing = db.scalars(lookup).all()
         if existing:
             return replay(existing)
-        validate_references(db, access, payload.references)
+        validate_references(db, access, references.values())
         access = access.revalidate(db)
         validate_owner(db, agent_tool_execution_id, access)
 
     # 归档持有同一设置行的排他锁，直到图片任务持久化后才能检查在途候选。
     lock_model_admission(db)
     ensure_account(db, access.user_id)
-    existing = db.scalar(lookup.execution_options(populate_existing=True))
+    existing = db.scalars(lookup).all()
     if existing:
         return replay(existing)
-    row = stage_task(db, access, payload, key, request, digest, agent_tool_execution_id, confirmed_credits)
-    db.commit()
+    rows = []
+    try:
+        for index, (item, credits) in enumerate(items):
+            request = item.model_dump(mode="json", exclude_none=True)
+            row = stage_task(db, access, item, f"studio:{key}:{index}" if studio else key,
+                             request, digest, agent_tool_execution_id, credits)
+            rows.append(row)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     if agent_tool_execution_id is None:
-        dispatch(row.id)
-    return read(row)
+        for row in rows:
+            dispatch(row.id)
+    return rows
 
 
 def stage_task(db, access, payload, key, request, digest, agent_tool_execution_id, confirmed_credits):
@@ -172,7 +202,8 @@ def stage_task(db, access, payload, key, request, digest, agent_tool_execution_i
     authorization_hold(db, access.user_id, access.user_id, identifier, held)
     transports = [{**transport_snapshot(quote, config), "cost": resolve_mapping_cost(
         db, quote.mapping_id, capability, spec_key=key_for_price)} for quote, config in options]
-    snapshot = {"standard_model_id": str(primary.model_id), "model_version": primary.model_version,
+    snapshot = {"studio_model_name": db.get(CatalogModel, primary.model_id).name,
+                "standard_model_id": str(primary.model_id), "model_version": primary.model_version,
                 "requested_model_id": str(payload.model_id) if payload.model_id else None,
                 "timeout": sum(item["timeout"] for item in transports), "candidates": transports,
                 "billing_context": billing.context}

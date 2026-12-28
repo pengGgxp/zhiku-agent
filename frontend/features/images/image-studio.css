@@ -23,6 +23,8 @@
 .studio-batch-head h3 { margin:0 auto 0 0; font-size:15px; font-weight:500; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .studio-batch-head span { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
 .studio-batch-head button { flex:none; }
+.studio-sources { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:8px; font-size:13px; color:var(--muted); }
+.studio-sources :is([data-generated-preview],.inline-file-image,.inline-image-open,img) { width:48px; height:48px; min-height:0; object-fit:contain; }
 .studio-grid, .studio-comparison { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px 14px; }
 .studio-comparison { grid-template-columns:repeat(2,minmax(0,1fr)); padding:12px; overflow:auto; }
 .studio-card { min-width:0; }

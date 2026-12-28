@@ -5,18 +5,16 @@ from hashlib import sha256
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import select, update, or_
 
 from app.billing.amounts import amount, decimal_string, exact_charge
 from app.billing.catalog_prices import resolve_model_quote
 from app.billing.workspace import context_for_workspace, multiplier
 from app.identity.auth import aware, get_access
 from app.infra.db import get_db
-from app.models import CatalogModel, ImageModelOption, ImageModelSettings, ImageTask
-from app.billing.credits import ensure_account
-from app.model_catalog.providers import lock_model_admission
+from app.models import ImageModelSettings, ImageTask
 from .schemas import ImageInput, StudioBatch, StudioEstimate
-from .selection import CAPABILITIES, candidates, open_specs, request_candidates, require_user_model, spec_key
+from .selection import CAPABILITIES, available_models, request_candidates, require_user_model, spec_key
 from . import tasks
 from .routes import refresh_task
 from .prompts import router as prompt_router
@@ -29,20 +27,8 @@ router.include_router(prompt_router)
 def models(db=Depends(get_db), access=Depends(get_access)):
     settings = db.get(ImageModelSettings, 1)
     result = []
-    rows = select(ImageModelOption, CatalogModel).join(CatalogModel).where(
-        ImageModelOption.enabled.is_(True), ImageModelOption.user_selectable.is_(True),
-        CatalogModel.retired_at.is_(None)).order_by(ImageModelOption.sort_order, CatalogModel.name, CatalogModel.id)
-    for option, model in db.execute(rows):
+    for option, model, routes, opened in available_models(db, access):
         op = option.operation
-        try:
-            routes = candidates(db, access.user_id, op, model.id)
-        except HTTPException as error:
-            if error.status_code not in (403, 422, 503):
-                raise
-            continue
-        opened = open_specs(routes, op)
-        if not opened:
-            continue
         default = routes[0][1].default_for(op)
         specs = [{"size": size, "quality": quality, "max_count": config.max_count,
                   "max_references": config.max_references, "ratio": config.protocol == "gemini"}
@@ -75,21 +61,42 @@ def quote(payload: StudioEstimate, db=Depends(get_db), access=Depends(get_access
     return {"total_credits": decimal_string(sum(amounts)), "credits": list(map(decimal_string, amounts))}
 
 
-def batch_rows(db, access, key):
-    return db.scalars(select(ImageTask).where(
-        ImageTask.account_id == access.user_id, ImageTask.actor_user_id == access.user_id,
-        ImageTask.idempotency_key.like(f"studio:{key}:%"),
-    ).order_by(ImageTask.idempotency_key).execution_options(populate_existing=True)).all()
+def studio_rows(access):
+    return select(ImageTask).where(ImageTask.account_id == access.user_id,
+        ImageTask.actor_user_id == access.user_id).execution_options(populate_existing=True)
 
 
 def board_item(row):
-    return {**tasks.read(row), "settings": row.payload, "model_name": row.snapshot["studio_model_name"],
-            "batch": row.idempotency_key.split(":")[1]}
+    model_id = row.snapshot.get("standard_model_id")
+    return {**tasks.read(row), "settings": {**row.payload, "model_id": model_id},
+            "model_name": row.snapshot.get("studio_model_name") or model_id or "历史模型"}
+
+
+def batch_rows(db, access, keys):
+    return db.scalars(studio_rows(access).where(or_(
+        ImageTask.agent_tool_execution_id.in_([UUID(key) for key in keys]),
+        *(ImageTask.idempotency_key.like(f"studio:{key}:%") for key in keys)
+    )).order_by(ImageTask.idempotency_key)).all()
+
+
+@router.get("/batches")
+def history(offset: int = 0, db=Depends(get_db), access=Depends(get_access)):
+    """按整批分页，避免截断同一批中的作品。"""
+    if offset < 0:
+        raise HTTPException(422, "历史位置无效")
+    first = studio_rows(access).where(or_(ImageTask.idempotency_key.like("studio:%:0"),
+        ImageTask.agent_tool_execution_id.is_not(None))).order_by(
+        ImageTask.created_at.desc(), ImageTask.id.desc()).offset(offset).limit(21)
+    heads = db.execute(first.with_only_columns(ImageTask.idempotency_key, ImageTask.agent_tool_execution_id)).all()
+    keys = [tasks.batch_key(row) for row in heads[:20]]
+    rows = batch_rows(db, access, keys) if keys else []
+    return {"items": [board_item(row) for row in sorted(rows, key=lambda row: keys.index(tasks.batch_key(row)))],
+            "next_offset": offset + 20 if len(heads) > 20 else None}
 
 
 @router.get("/batches/{key}")
 def batch(key: UUID, db=Depends(get_db), access=Depends(get_access)):
-    rows = batch_rows(db, access, key)
+    rows = batch_rows(db, access, [str(key)])
     if not rows:
         raise HTTPException(404, "未找到这批任务")
     stale = datetime.now(timezone.utc) - timedelta(minutes=1)
@@ -98,7 +105,7 @@ def batch(key: UUID, db=Depends(get_db), access=Depends(get_access)):
         if row.status == "running":
             refresh_task(db, access, row)
     for row in rows:
-        if row.status in ("queued", "saving") and aware(row.updated_at) < stale:
+        if row.agent_tool_execution_id is None and row.status in ("queued", "saving") and aware(row.updated_at) < stale:
             # 用条件更新合并多个标签页的恢复请求，避免每次轮询重复派发。
             changed = db.execute(update(ImageTask).where(
                 ImageTask.id == row.id, ImageTask.status == row.status, ImageTask.updated_at < stale
@@ -119,30 +126,6 @@ def submit(payload: StudioBatch, db=Depends(get_db), access=Depends(get_access))
         raise HTTPException(422, "请填写画面描述或修改要求")
     key = payload.idempotency_key
     digest = sha256(payload.model_dump_json().encode()).hexdigest()
-    access = access.revalidate(db)
-    references = {(ref.id, ref.version): ref for item in payload.items for ref in item.references}
-    if references and not batch_rows(db, access, key):
-        tasks.validate_references(db, access, references.values())
-        access = access.revalidate(db)
-    lock_model_admission(db)
-    ensure_account(db, access.user_id)
-    rows = batch_rows(db, access, key)
-    if rows:
-        if len(rows) != len(payload.items) or any(row.content_hash != digest for row in rows):
-            raise HTTPException(409, "这批任务已提交，请勿更换内容重复提交")
-        return [board_item(row) for row in rows]
-    try:
-        for index, item in enumerate(payload.items):
-            request = ImageInput(operation=item.operation, **item.model_dump(exclude={"confirmed_credits"}))
-            row = tasks.stage_task(db, access, request, f"studio:{key}:{index}",
-                                   request.model_dump(mode="json"), digest, None, Decimal(item.confirmed_credits))
-            row.snapshot = {**row.snapshot, "studio_model_name": db.get(CatalogModel, item.model_id).name}
-            rows.append(row)
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
-    result = [board_item(row) for row in rows]
-    for row in rows:
-        tasks.dispatch(row.id)
-    return result
+    items = [(ImageInput(operation=item.operation, **item.model_dump(exclude={"confirmed_credits"})),
+              Decimal(item.confirmed_credits)) for item in payload.items]
+    return [board_item(row) for row in tasks.admit(db, access, items, key, digest, studio=True)]

@@ -157,6 +157,10 @@ def test_status_recovery_and_wrong_worker_never_claim_bound_task(inline):
     created = image_tasks.create(db, actor, ImageInput(prompt="配图"), str(tool.id),
         agent_tool_execution_id=tool.id)
     identifier = UUID(created["task_id"])
+    db.get(ImageTask, identifier).updated_at -= timedelta(minutes=2)
+    db.commit()
+    for _ in range(2):
+        assert http.get(f"/image-studio/batches/{tool.id}").json()[0]["status"] == "queued"
     assert http.get(f"/image-tasks/{identifier}").status_code == 200
     assert http.get(f"/image-tasks/by-request/{tool.id}").status_code == 200
     image_tasks.recover(runtime.factory)
@@ -166,6 +170,57 @@ def test_status_recovery_and_wrong_worker_never_claim_bound_task(inline):
     assert db.get(ImageTask, identifier).status == "queued" and not attempts
     image_tasks.run(identifier, runtime.factory, agent_tool_execution_id=tool.id)
     assert len(attempts) == 1
+
+
+def test_studio_handoff_uses_ordered_outputs_and_account_history(accounts, resource_store, monkeypatch):
+    from test_auth import register
+    from app.integrations.business_tools import collect
+
+    http, db, _ = configure(accounts, monkeypatch, config={"generate": True, "edit": True, "max_count": 4})
+    actor = access_for(http, db)
+    tool, conversation = invocation(db, actor)
+    runtime = SimpleNamespace(factory=sessionmaker(bind=db.get_bind(), expire_on_commit=False),
+                              access=actor, request_id=tool.request_id)
+    registry = collect(db, actor)
+    assert registry["image_studio_models"].invoke(runtime, {})["models"][0]["specs"][0]["max_count"] == 4
+    sent = []
+
+    def generate(_snapshot, _secret, payload, _references):
+        sent.append(payload)
+        return [(png(), "image/png")] * payload["count"], "synthetic", {}
+
+    monkeypatch.setattr(image_adapters, "generate", generate)
+    args = {"prompt": "四张海报", "count": 4}
+    first = registry["generate_image"].invoke(runtime, args, agent_tool_execution_id=tool.id)
+    assert first["status"] == "completed" and len(first["files"]) == 4
+    assert registry["generate_image"].invoke(runtime, args, agent_tool_execution_id=tool.id)["batch"] == first["batch"]
+    second = first["files"][1]
+    reference = {"id": second["id"], "version": second["version"]}
+    edit, _ = invocation(db, actor, name="edit_image", request=tool.request_id, conversation=conversation)
+    result = registry["edit_image"].invoke(runtime, {"prompt": "换成蓝色背景", "references": [reference]},
+                                           agent_tool_execution_id=edit.id)
+    assert result["status"] == "completed" and len(sent) == 2
+    assert Decimal(first["credits"]) + Decimal(result["credits"]) == Decimal("16.25")
+    rows = http.get("/image-studio/batches").json()["items"]
+    assert {row["batch"] for row in rows} == {first["batch"], result["batch"]}
+    edited = http.get(f"/image-studio/batches/{edit.id}").json()[0]
+    assert edited["settings"]["references"] == [reference]
+    assert edited["settings"]["model_id"] == result["model_id"]
+    manual_key = str(uuid4())
+    manual = http.post("/image-studio/tasks", json={"idempotency_key": manual_key, "items": [
+        {**{key: edited["settings"][key] for key in ("model_id", "size", "quality", "count", "references")},
+         "prompt": "手动修改", "confirmed_credits": "3.25"}]}).json()[0]
+    image_tasks.run(manual["task_id"], runtime.factory)
+    query = registry["inspect_image_studio"]
+    saved = query.invoke(runtime, {"batch": manual_key})["items"][0]
+    assert saved["files"] and saved["task_id"] == manual["task_id"]
+    assert query.invoke(runtime, {"account_id": str(actor.user_id)})["error_code"] == "invalid_arguments"
+    other = accounts[0][1]
+    register(other, "other-studio@example.com")
+    assert other.get("/image-studio/batches").json()["items"] == []
+    assert other.get(f"/image-studio/batches/{tool.id}").status_code == 404
+    runtime.access = access_for(other, db)
+    assert query.invoke(runtime, {"batch": first["batch"]})["status_code"] == 404
 
 
 def test_stop_before_submission_releases_hold_without_generation(inline):
