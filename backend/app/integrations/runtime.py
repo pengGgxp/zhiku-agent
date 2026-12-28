@@ -147,9 +147,10 @@ class ExtensionRuntime:
         self.tools = workspace_tools + (MCP_DISCOVERY_TOOLS if self.bindings else [])
         self.mcp_catalog = Catalog(self)
         self.versions = sorted(self.mcp_tokens.items())
-        from app.images.tools import tools as image_tools
+        from app.integrations.business_tools import collect
         with factory() as db:
-            self.tools.extend(image_tools(db, access))
+            self.business_tools = collect(db, access)
+            self.tools.extend(tool.definition() for tool in self.business_tools.values())
         from app.conversations.documents import TOOLS as DOCUMENT_TOOLS
         from app.knowledge.tools import TOOLS as KNOWLEDGE_TOOLS
         from app.integrations.mcp_connection_tool import TOOL as MCP_CONNECTION_TOOL
@@ -199,9 +200,8 @@ class ExtensionRuntime:
         from app.knowledge.tools import LABELS as KNOWLEDGE_LABELS
         if name in KNOWLEDGE_LABELS:
             return KNOWLEDGE_LABELS[name]
-        from app.images.tools import LABELS as IMAGE_LABELS
-        if name in IMAGE_LABELS:
-            return IMAGE_LABELS[name]
+        if name in self.business_tools:
+            return self.business_tools[name].label
         from app.conversations.documents import LABELS as DOCUMENT_LABELS
         if name in DOCUMENT_LABELS:
             return DOCUMENT_LABELS[name]
@@ -271,9 +271,8 @@ class ExtensionRuntime:
                 return {"error": "请检查启动命令、网页端口和预览名称", "error_code": "preview_arguments"}
             except HTTPException as error:
                 return {"error": public_error(error.detail), "error_code": "preview_unavailable", "status_code": error.status_code}
-        from app.images.tools import LABELS as IMAGE_LABELS, execute as image_tool
-        if name in IMAGE_LABELS:
-            return image_tool(self, name, arguments, check_active=check_active, **execution)
+        if name in self.business_tools:
+            return self.business_tools[name].invoke(self, arguments, check_active=check_active, **execution)
         from app.conversations.documents import LABELS as DOCUMENT_LABELS, execute as document_tool
         if name in DOCUMENT_LABELS:
             try:

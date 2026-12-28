@@ -11,13 +11,14 @@ type FileItem = ImageTaskResult["files"][number];
 export const qualities: Record<string, string> = { low: "草稿", medium: "标准", standard: "标准", high: "高质量",
   xhigh: "超高质量", max: "最高质量", auto: "自动", native: "原生分辨率" };
 type Props = {
+  loadMore?: () => void; loadingMore: boolean;
   edit: (file: FileItem) => void;
   account: string; tasks: BoardTask[]; update: (result: ImageTaskResult) => void;
   filter: string; setFilter: (filter: string) => void; disabled: boolean; canEdit: boolean;
   reuse: (settings: Settings) => void; onReference: (file: FileItem) => void;
 };
 
-export function StudioBoard({ account, tasks, update, filter, setFilter, disabled, canEdit, edit, reuse, onReference }: Props) {
+export function StudioBoard({ account, tasks, update, filter, setFilter, disabled, canEdit, edit, reuse, onReference, loadMore, loadingMore }: Props) {
   const storage = `studio-stars:${account}`;
   const [stars, setStars] = useState<string[]>([]);
   const [compare, setCompare] = useState(false);
@@ -104,9 +105,15 @@ export function StudioBoard({ account, tasks, update, filter, setFilter, disable
           <span>{model_name} · {settings.size} · {qualities[settings.quality] ?? settings.quality}</span>
           <button disabled={disabled} onClick={() => reuse(settings)}>复用设置</button>
         </div>
+        {!!settings.references.length && <div className="studio-sources">参考图
+          {settings.references.map((ref, index) => <GeneratedImagePreview key={`${ref.id}:${index}`}
+            id={ref.id} version={ref.version} name={`参考图 ${index + 1}`} />)}
+        </div>}
         <div className="studio-grid">{items.map(item => card(item))}</div>
       </section>;
     })}
+    {loadMore && <button className="text-button" disabled={loadingMore} onClick={loadMore}>
+      {loadingMore ? "正在加载…" : "加载更早的作品"}</button>}
     {!visible.length && !!tasks.length && <p>{filter === "已选" ? "点击图片上的星标加入候选" : "暂无进行中的任务"}</p>}
     {compare && <Dialog title="并排比较" fullScreen restoreFocusSelector="#studio-compare" onClose={() => setCompare(false)}>
       {error && <p role="alert">{error}</p>}

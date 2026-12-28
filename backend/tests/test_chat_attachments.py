@@ -392,7 +392,8 @@ def test_attachment_disabled_route_reuses_same_version_text_without_download(cli
     from test_agent_media import blank_pdf
     from test_conversation_streaming import compact, context_fixture
 
-    http, db, conversation, provider = context_fixture(client, length=60, capacity=26000)
+    # Leave room for tool schemas so the follow-up precedes explicit compaction.
+    http, db, conversation, provider = context_fixture(client, length=45, capacity=26000)
     selected = db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == UUID(provider)))
     selected.catalog_model.technical_parameters = {"input_modalities": ["text"], "supports_attachments": False}
     db.commit()

@@ -37,20 +37,35 @@ if __name__ == "__main__":
     storage_downloads.download_range_fileobj = lambda key, start, end: io.BytesIO(objects[key][start:end + 1])
     storage = MemoryMount()
     storage.objects = objects
+    from app.files import cache, preview_access
+    cache.download_range_fileobj = storage.download_range
+    preview_access.current_storage = lambda _db: storage
     shared_resources.backend = lambda _db: storage
     from urllib.parse import quote
     api_url = os.environ.get("IMAGE_PREVIEW_API_URL", "http://127.0.0.1:8128")
     storage.read_url = lambda key, **_: f"{api_url}/__fixture/object/{quote(key, safe='/')}"
     @fixture.main.app.get("/__fixture/object/{key:path}")
     def object_fixture(key: str):
-        return Response(objects[key], media_type="image/png")
+        return Response(objects[key], media_type="image/png", headers={"ETag": storage.head(key)["ETag"]})
     class ImageProvider(fixture.Provider):
         def stream_with_tools(self, messages, tools, **kwargs):
             usage = LLMUsage(100, 20, 120)
+            request = str(next(m["content"] for m in reversed(messages) if m["role"] == "user"))
             if messages[-1]["role"] != "tool":
-                yield "complete", ToolResponse(content=None, tool_calls=[ToolCall("image-ui", "generate_image", {"prompt": "合成蓝色方块"})], usage=usage)
+                call = ToolCall("image-ui", "generate_image", {"prompt": "合成蓝色方块"})
+                if "四张海报" in request:
+                    call = ToolCall("posters", "generate_image", {"prompt": "四张海报", "count": 4})
+                elif "接手" in request:
+                    call = ToolCall("history", "inspect_image_studio", {})
+                yield "complete", ToolResponse(content=None, tool_calls=[call], usage=usage)
             else:
                 result = json.loads(messages[-1]["content"])
+                if "items" in result or len(result.get("files", [])) == 4:
+                    file = result["items"][0]["files"][0] if "items" in result else result["files"][1]
+                    call = ToolCall("edit", "edit_image", {"prompt": "接手修改" if "items" in result else "换成蓝色背景",
+                        "references": [{"id": file["id"], "version": file["version"]}]})
+                    yield "complete", ToolResponse(content=None, tool_calls=[call], usage=usage)
+                    return
                 text = result.get("error") or f"图片已生成并保存，共 {len(result['files'])} 张。"
                 yield "delta", {"text": text}
                 yield "complete", ToolResponse(content=text, tool_calls=[], usage=usage)
@@ -66,9 +81,12 @@ if __name__ == "__main__":
             raise image_adapters.ImageUncertain("synthetic response lost", "synthetic-uncertain-request")
         if payload["prompt"] == "synthetic-save-failure":
             delivery_failure[0] = True
-        stream = io.BytesIO()
-        Image.new("RGB", (640, 480), "#2878b5").save(stream, "PNG")
-        return [(stream.getvalue(), "image/png")], "synthetic-ui", {"images": 1}
+        images = []
+        for color in ["#2878b5", "#da9541", "#767abc", "#137f69"][:payload["count"]]:
+            stream = io.BytesIO()
+            Image.new("RGB", (640, 480), color).save(stream, "PNG")
+            images.append((stream.getvalue(), "image/png"))
+        return images, "synthetic-ui", {"images": len(images)}
     image_adapters.generate = generate
     submitted, dispatch_lock = set(), Lock()
     def dispatch(identifier):
@@ -93,7 +111,7 @@ if __name__ == "__main__":
         conversation_jobs.run, identifier, factory=fixture.SessionLocal)
     tasks.name_conversation.delay = lambda *_: None
     with fixture.SessionLocal() as db:
-        from app.models import CatalogModel
+        from app.models import CatalogModel, ImageModelOption
         http = fixture.TestClient(fixture.main.app)
         user = fixture.authenticate(http, db)
         user.is_site_admin = True
@@ -104,15 +122,19 @@ if __name__ == "__main__":
         connection = ModelConnection(name="图片验收供应商", base_url="https://synthetic.invalid/v1", encrypted_api_key=_encrypt_api_key("synthetic-only"), website_url="https://example.com")
         db.add(connection); db.flush()
         model = fixture.SiteModelProvider(key=secrets.token_hex(10), name="图片验收模型", model="synthetic-image", connection_id=connection.id, enabled=True,
-            supports_chat=False, catalog_model=CatalogModel(name="图片验收模型"),
-            image_config={"protocol": "openai_images", "generate": True, "edit": True, "max_count": 1, "max_references": 1,
-            "default_size": "1024x1024", "default_quality": "standard", "specs": [{"operation": operation, "size": "1024x1024", "quality": "standard", "credits_per_image": .25, "cost_per_image": None} for operation in ("generate", "edit")]})
+            supports_chat=False, catalog_model=CatalogModel(name="图片验收模型", capabilities=["image_generation", "image_edit"],
+                prices={key: {"unit": "images", "unit_size": 1, "credits_per_unit": "0.25", "enabled": True}
+                        for key in ("image_generation", "image_edit")}),
+            image_config={"protocol": "openai_images", "generate": True, "edit": True, "max_count": 4, "max_references": 1,
+            "default_size": "1024x1024", "default_quality": "standard"})
         db.add(model); db.flush()
-        db.add(ImageModelSettings(id=1, generate_model_id=model.id, edit_model_id=model.id, version=1)); db.commit()
+        for operation in ("generate", "edit"):
+            db.add(ImageModelOption(operation=operation, model_id=model.model_id))
+        db.add(ImageModelSettings(id=1, generate_model_id=model.model_id, edit_model_id=model.model_id, version=1)); db.commit()
         cookie = http.cookies.get(fixture.auth.COOKIE)
-        model_id = str(model.id)
+        model_id = str(model.model_id)
     @fixture.main.app.get("/__fixture/session")
     def session_fixture():
         return {"cookie": cookie, "model_id": model_id}
     fixture.uvicorn.run(fixture.main.app, host=os.environ.get("IMAGE_PREVIEW_HOST", "127.0.0.1"),
-        port=8128, log_level="warning")
+        port=int(os.environ.get("IMAGE_PREVIEW_PORT", "8128")), log_level="warning")

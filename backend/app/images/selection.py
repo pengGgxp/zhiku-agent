@@ -12,18 +12,26 @@ from .presets import find
 CAPABILITIES = {"generate": "image_generation", "edit": "image_edit"}
 
 
-def agent_model_options(db, operation):
-    """返回此操作中管理员允许 Agent 显式选择的标准模型。"""
+def available_models(db, access, *, agent=False):
+    """工作台和工具共享可用线路与开放规格，仅按入口选择授权列。"""
     from app.models import CatalogModel, ImageModelOption
 
-    rows = db.execute(
-        select(ImageModelOption, CatalogModel)
-        .join(CatalogModel, CatalogModel.id == ImageModelOption.model_id)
-        .where(ImageModelOption.operation == operation, ImageModelOption.enabled.is_(True),
-               ImageModelOption.agent_selectable.is_(True))
-        .order_by(ImageModelOption.sort_order, CatalogModel.name, CatalogModel.id)
-    ).all()
-    return [(option, model) for option, model in rows]
+    selectable = ImageModelOption.agent_selectable if agent else ImageModelOption.user_selectable
+    rows = select(ImageModelOption, CatalogModel).join(CatalogModel).where(
+        ImageModelOption.enabled.is_(True), selectable.is_(True),
+        CatalogModel.retired_at.is_(None)).order_by(ImageModelOption.sort_order, CatalogModel.name, CatalogModel.id)
+    for option, model in db.execute(rows):
+        op = option.operation
+        try:
+            routes = candidates(db, access.user_id, op, model.id)
+        except HTTPException as error:
+            if error.status_code not in (403, 422, 503):
+                raise
+            continue
+        opened = open_specs(routes, op)
+        if not opened:
+            continue
+        yield option, model, routes, opened
 
 
 def agent_model_allowed(db, operation, model_id):

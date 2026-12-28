@@ -7,12 +7,19 @@ export type Settings = { model_id: string; size: string; quality: string; count:
   references: { id: string; version: number }[] };
 export type BoardTask = ImageTaskResult & { settings: Settings; model_name: string; batch: string };
 type Estimate = { credits: string[]; total_credits: string };
+type History = { items: BoardTask[]; next_offset: number | null };
+function append(tasks: BoardTask[], rows: BoardTask[]) {
+  const seen = new Set(tasks.map(task => task.task_id));
+  return [...tasks, ...rows.filter(row => !seen.has(row.task_id))];
+}
 const post = (body: string) => ({ method: "POST", body, headers: { "Content-Type": "application/json" } });
 export const message = (error: unknown) => error instanceof Error ? error.message : "操作未完成，请重试";
 
 export function useStudioTask(account: string, items: Settings[]) {
   const storage = `studio-batches:${account}`;
   const [tasks, setTasks] = useState<BoardTask[]>([]);
+  const [offset, setOffset] = useState<number | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [pending, setPending] = useState("");
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
@@ -23,11 +30,18 @@ export function useStudioTask(account: string, items: Settings[]) {
   const retry = useRef("");
   const recovery = useRef(0);
   const body = items.length ? JSON.stringify({ items: items.map(({ prompt, ...spec }) => spec) }) : "";
-  const remember = useCallback((key: string) => {
-    const keys: string[] = JSON.parse(sessionStorage.getItem(storage) || "[]");
-    sessionStorage.setItem(storage, JSON.stringify([key, ...keys.filter(k => k !== key)]));
-    sessionStorage.removeItem(`${storage}:pending`);
-  }, [storage]);
+  async function loadMore() {
+    if (offset === null || loadingMore) return;
+    const attempt = recovery.current;
+    setLoadingMore(true);
+    try {
+      const page = await request<History>(`/image-studio/batches?offset=${offset}`);
+      if (attempt !== recovery.current) return;
+      setTasks(old => append(old, page.items));
+      setOffset(page.next_offset);
+    } catch (cause) { setError(message(cause)); }
+    finally { setLoadingMore(false); }
+  }
 
   const recover = useCallback(async () => {
     const attempt = ++recovery.current;
@@ -35,14 +49,14 @@ export function useStudioTask(account: string, items: Settings[]) {
     setError("");
     try {
       const key = sessionStorage.getItem(`${storage}:pending`);
-      const keys: string[] = JSON.parse(sessionStorage.getItem(storage) || "[]");
+      const target = new URL(window.location.href).searchParams.get("batch");
       const rows: BoardTask[] = [];
       if (key) {
         setPending(key);
         try {
           rows.push(...await request<BoardTask[]>(`/image-studio/batches/${key}`));
           if (attempt !== recovery.current) return;
-          remember(key);
+          sessionStorage.removeItem(`${storage}:pending`);
           retry.current = "";
         } catch (cause) {
           if (attempt !== recovery.current) return;
@@ -52,16 +66,20 @@ export function useStudioTask(account: string, items: Settings[]) {
         }
         setPending("");
       }
-      for (const id of keys) {
-        if (attempt !== recovery.current) return;
-        if (id === key) continue;
-        try { rows.push(...await request<BoardTask[]>(`/image-studio/batches/${id}`)); }
-        catch { if (attempt === recovery.current) setError("部分历史任务未能加载，请刷新页面。"); }
+      const page = await request<History>("/image-studio/batches");
+      if (attempt !== recovery.current) return;
+      let history = append(rows, page.items);
+      if (target && !history.some(row => row.batch === target)) {
+        try { history = [...await request<BoardTask[]>(`/image-studio/batches/${encodeURIComponent(target)}`), ...history]; }
+        catch { if (attempt === recovery.current) setError("未找到这批图片，请检查链接或登录账号。"); }
       }
-      if (attempt === recovery.current) setTasks(rows);
+      if (attempt === recovery.current) {
+        setOffset(page.next_offset);
+        setTasks(target ? [...history.filter(t => t.batch === target), ...history.filter(t => t.batch !== target)] : history);
+      }
     } catch (cause) { if (attempt === recovery.current) setError(message(cause)); }
     finally { if (attempt === recovery.current) setBusy(false); }
-  }, [storage, remember]);
+  }, [storage]);
   useEffect(() => { void recover(); }, [recover]);
 
   useEffect(() => {
@@ -117,7 +135,7 @@ export function useStudioTask(account: string, items: Settings[]) {
       setPending(key);
       const payload = { idempotency_key: key, items: items.map((item, i) => ({ ...item, confirmed_credits: current.credits[i] })) };
       const rows = await request<BoardTask[]>("/image-studio/tasks", post(JSON.stringify(payload)));
-      remember(key);
+      sessionStorage.removeItem(`${storage}:pending`);
       setTasks(old => [...rows, ...old.filter(t => !rows.some(r => r.task_id === t.task_id))]);
       retry.current = "";
       setPending("");
@@ -135,6 +153,7 @@ export function useStudioTask(account: string, items: Settings[]) {
     }
   }
   return { tasks, update, submit, busy, pending, error: error || pollError, quote: current,
+    loadMore: offset === null ? undefined : loadMore, loadingMore,
     recover: pending || retry.current ? recover : undefined,
     retryQuote: () => { setError(""); refresh(value => value + 1); } };
 }

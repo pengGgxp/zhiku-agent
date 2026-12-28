@@ -17,6 +17,7 @@ type FileContextValue = {
   activeChunk?: string;
   updateImage: (value: ImageTaskResult) => void;
   available: WorkspaceFileReference[];
+  batches: string[];
   inline: Record<string, string>;
   markInline: (slot: string, id?: string) => void;
 };
@@ -42,7 +43,12 @@ export function MessageFileProvider({ open, activeChunk, events = [], children }
     ...event, image_task: event.image_task
       ? latestImageTask(event.image_task, images[event.image_task.task_id]) : undefined,
   }))).filter(file => file.availability !== "missing");
-  return <FileContext.Provider value={{ open, activeChunk, available, inline, markInline, updateImage }}>
+  const batches = [...new Set(events.flatMap(event => {
+    const task = event.image_task;
+    const batch = task && (task.batch ?? images[task.task_id]?.batch);
+    return batch ? [batch] : [];
+  }))];
+  return <FileContext.Provider value={{ open, activeChunk, available, batches, inline, markInline, updateImage }}>
     {children}
   </FileContext.Provider>;
 }
@@ -57,6 +63,12 @@ export function MessageFiles() {
   const documents = available.filter(file => !imagePattern.test(fileName(file.path)));
   return <>
     <MessageGallery files={images.map(file => ({ type: "resource", id: file.id, version: file.version, name: fileName(file.path) }))} />
+    {!!context.batches.length && <div className="message-studio-links">
+      {context.batches.map((batch, index) => <a key={batch} className="text-button" target="_blank" rel="noopener"
+        href={`/image-studio?batch=${encodeURIComponent(batch)}`}>
+        {context.batches.length === 1 ? "在图片工作台中查看" : `查看第 ${index + 1} 批图片`}
+      </a>)}
+    </div>}
     {documents.length > 0 && <div className="message-files" role="group" aria-label="本轮文件">
       {documents.map(file => {
         const name = fileName(file.path);
