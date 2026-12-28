@@ -1,7 +1,9 @@
 """文档解析、分批识别与解析检查点管理。"""
 import io
+from pathlib import Path
 from app.infra.config import get_settings
 from app.billing.credits import authorization_hold, authorization_hold_amount, release_hold, settle_usage, reconcile_hold
+from ..visual import IMAGES, OFFICE, page_pdf
 from ...models import DocumentStatus, JobState
 from app.billing.workspace import document_snapshot
 from .docmind import AliyunDocMind, DocMindError, PARSER_NAME, ParsingCancelled, MAX_SUBMISSION_BYTES, pdf_part, submission_ranges
@@ -37,7 +39,10 @@ def check_parsing(session, document, job, *, lock=False):
 
 
 def parse_for_ingestion(session, job, document, content: bytes) -> ParsedDocument:
-    if not (document.filename.lower().endswith(".pdf") or document.content_type == "application/pdf"):
+    converted = Path(document.filename).suffix.lower() in (IMAGES | OFFICE) - {".docx"}
+    if converted:
+        content = page_pdf(Path(document.filename).suffix.lower(), content)
+    elif not (document.filename.lower().endswith(".pdf") or document.content_type == "application/pdf"):
         text, name = parse_document(document.filename, document.content_type, content)
         return ParsedDocument(text, name)
     settings = get_settings()
@@ -70,7 +75,7 @@ def parse_for_ingestion(session, job, document, content: bytes) -> ParsedDocumen
     source_url = None
     if not metadata.get("task_id"):
         storage = ocr_storage(session)
-        source_url = storage.read_url(document.object_key) if storage and "/knowledge-originals/" not in document.object_key else None
+        source_url = storage.read_url(document.object_key) if not converted and storage and "/knowledge-originals/" not in document.object_key else None
     needs_submission = not metadata.get("task_id")
     check_parsing(session, document, job, lock=True)
     authorization_hold(session, account_id, None, job.id, hold_amount)

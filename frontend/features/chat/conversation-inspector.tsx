@@ -121,7 +121,7 @@ function Excerpt({ citation, path, push, sources }: {
       {citation.heading_path && !citation.text.trimStart().startsWith(`# ${citation.heading_path}`) && <h3>{citation.heading_path}</h3>}
       {/\.(md|markdown)$/i.test(citation.filename) && citation.text.includes("\n")
         ? <MarkdownExcerpt text={citation.text} />
-        : <p>{citation.text.length <= 180 ? <mark>{citation.text}</mark> : citation.text}</p>}
+        : <p>{!citation.text && citation.page_number ? `第 ${citation.page_number} 页图像` : citation.text.length <= 180 ? <mark>{citation.text}</mark> : citation.text}</p>}
       <button className="text-button" onClick={() => push({ kind: "original", id, name: citation.filename,
         page: result.page_number ?? citation.page_number ?? undefined })}>查看原文件<ChevronRight size={14} /></button>
     </> : <div role="status">

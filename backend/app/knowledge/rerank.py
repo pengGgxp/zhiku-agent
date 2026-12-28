@@ -9,8 +9,10 @@ from dataclasses import dataclass
 from typing import Any, Sequence
 
 import httpx
+from .visual import measured_input
 
 from app.model_catalog.routing import ProviderCallError
+from app.model_runtime import bailian
 from app.model_runtime.responses import api_root
 
 
@@ -40,16 +42,36 @@ def _quote_value(quote: Any, name: str, default: Any = None) -> Any:
     return getattr(quote, name, default)
 
 
+def rerank_request(query, documents, quote, top_n):
+    """按线路协议构造一次重排请求。"""
+    base_url = _quote_value(quote, "base_url")
+    api_key = _quote_value(quote, "api_key")
+    model = _quote_value(quote, "provider_model") or _quote_value(quote, "model")
+    if not base_url or not model or not api_key:
+        raise RerankProviderError("Rerank 路由未配置", retry_safe=True)
+    inputs = {"query": query, "documents": list(documents)}
+    params = {"top_n": top_n or len(documents), "return_documents": False}
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    if _quote_value(quote, "api_protocol") == "bailian_rerank":
+        if any(isinstance(item, dict) for item in documents):
+            inputs = {"query": {"text": query}, "documents": [
+                item if isinstance(item, dict) else {"text": item} for item in documents]}
+            params.pop("return_documents")
+        return bailian.endpoint(str(base_url), "rerank"), headers, {"model": model, "input": inputs, "parameters": params}
+    url = api_root(str(base_url))
+    return url if url.endswith("/rerank") else url + "/rerank", headers, {"model": model, **inputs, **params}
+
+
 def rerank_candidates(
     query: str,
-    documents: Sequence[str],
+    documents: Sequence[str | dict],
     quote: Any,
     *,
     top_n: int | None = None,
     timeout: float = 30.0,
     transport: Any = None,
 ) -> RerankOutcome:
-    """调用 OpenAI-compatible `/rerank`，失败由调用方保留原排序。
+    """调用线路指定的重排接口，失败由调用方保留原排序。
 
     Args:
         query: 用户查询文本。
@@ -63,17 +85,7 @@ def rerank_candidates(
     """
     if not documents:
         return RerankOutcome([], {}, _quote_value(quote, "provider_model"))
-    base_url = _quote_value(quote, "base_url")
-    api_key = _quote_value(quote, "api_key")
-    model = _quote_value(quote, "provider_model") or _quote_value(quote, "model")
-    if not base_url or not model or not api_key:
-        raise RerankProviderError("Rerank 路由未配置", retry_safe=True)
-    payload = {"model": model, "query": query, "documents": list(documents),
-               "top_n": top_n or len(documents), "return_documents": False}
-    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-    url = api_root(str(base_url))
-    if not url.endswith("/rerank"):
-        url += "/rerank"
+    url, headers, payload = rerank_request(query, documents, quote, top_n)
     try:
         if transport is None:
             response = httpx.post(url, headers=headers, json=payload, timeout=timeout)
@@ -93,7 +105,15 @@ def rerank_candidates(
         body = response.json()
     except ValueError as exc:
         raise RerankProviderError("Rerank provider returned invalid JSON", uncertain=True) from exc
-    results = body.get("results") if isinstance(body, dict) else None
+    return parse_rerank(body, len(documents), quote)
+
+
+def parse_rerank(body, count, quote):
+    """按原候选索引校验分数，保留外层用量。"""
+    model = _quote_value(quote, "provider_model") or _quote_value(quote, "model")
+    native = _quote_value(quote, "api_protocol") == "bailian_rerank"
+    output = body.get("output") if native and isinstance(body, dict) else body
+    results = output.get("results") if isinstance(output, dict) else None
     if not isinstance(results, list) or not results:
         raise RerankProviderError("Rerank response contains no results", uncertain=True)
     parsed: list[tuple[int, float]] = []
@@ -107,7 +127,7 @@ def rerank_candidates(
             finite = type(score) in (int, float) and math.isfinite(score)
         except OverflowError:
             finite = False
-        if index < 0 or index >= len(documents) or index in seen or not finite:
+        if index < 0 or index >= count or index in seen or not finite:
             raise RerankProviderError("Rerank response contains an invalid item", uncertain=True)
         seen.add(index)
         parsed.append((index, float(score)))
@@ -115,6 +135,5 @@ def rerank_candidates(
     usage = body.get("usage")
     if not usage and isinstance(body.get("meta"), dict):
         usage = body["meta"].get("tokens") or body["meta"].get("billed_units")
-    tokens = next((usage[key] for key in ("input_tokens", "prompt_tokens", "total_tokens")
-                   if isinstance(usage, dict) and type(usage.get(key)) is int and 0 <= usage[key] <= 2_147_483_647), None)
+    tokens = measured_input(usage)
     return RerankOutcome([index for index, _ in parsed], dict(parsed), model, tokens)

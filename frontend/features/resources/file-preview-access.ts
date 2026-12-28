@@ -13,6 +13,7 @@ export type FileReference =
 export type FileAccess = {
   id: string; filename: string; content_type: string; size_bytes: number; revision: string;
   kind: "image" | "pdf" | "docx" | "pptx" | "text" | "unsupported";
+  rendered_pdf?: boolean;
   etag: string; headers: Record<string, string>; url: string; expires_at: number;
 };
 export function fileEndpoint(file: FileReference) {
@@ -68,7 +69,8 @@ export class FileReaderSession {
       throw new Error("文件读取范围无效，请重新打开");
     if (!range && access.size_bytes > (access.kind === "docx" || access.kind === "pptx" ? 50 : 200) * 1024 * 1024)
       throw new Error("文件较大，请下载后查看");
-    const blob = await cachedPreview(this.scope, access.revision, fileIdentity(this.file), async () => {
+    const cacheKey = fileIdentity(this.file) + (access.rendered_pdf ? ":rendered-pdf" : "");
+    const blob = await cachedPreview(this.scope, access.revision, cacheKey, async () => {
       for (let attempt = 0; attempt < 2; attempt++) {
         const headers = new Headers(this.access.headers);
         if (range) headers.set("Range", `bytes=${range[0]}-${range[1] - 1}`);
@@ -96,6 +98,10 @@ export class FileReaderSession {
         if (range && (response.status !== 206 || response.headers.get("Content-Range") !== `bytes ${range[0]}-${range[1]-1}/${access.size_bytes}`))
           throw new Error("文件未完整接收，请重试");
         const result = await response.blob();
+        if (access.rendered_pdf) {
+          if (range || result.type !== "application/pdf" || !result.size) throw new Error("未能加载文档页面，请重试");
+          return result;
+        }
         if (result.size !== (range ? range[1] - range[0] : access.size_bytes)) throw new Error("文件未完整接收，请重试");
         return result;
       }

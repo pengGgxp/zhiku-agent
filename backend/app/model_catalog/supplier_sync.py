@@ -241,15 +241,19 @@ def _probe_call(row, connection, secret, capability):
                 "model": model, "input": sample, "max_output_tokens": output, "store": False}}, "output"
         return endpoint(connection.base_url, protocol), headers, {"json": {
             "model": model, "messages": [{"role": "user", "content": sample}], "max_tokens": output}}, "choices"
-    if capability == "embedding":
-        if connection.api_protocol in {"gemini", "gemini_embeddings"}:
-            return _gemini_url(root, model, "embedContent"), {"x-goog-api-key": secret}, {"json": {
-                "content": {"parts": [{"text": sample}]}, "outputDimensionality": row.embedding_dimension}}, "embedding"
-        return (root if root.endswith("/embeddings") else root + "/embeddings"), headers, {
-            "json": {"model": model, "input": [sample]}}, "data"
-    if capability == "rerank":
-        return (root if root.endswith("/rerank") else root + "/rerank"), headers, {
-            "json": {"model": model, "query": sample, "documents": [sample], "top_n": 1}}, "results"
+    if capability in ("embedding", "rerank"):
+        from app.knowledge.ingestion.embedding import OpenAICompatibleEmbeddingProvider
+        from app.knowledge.rerank import parse_rerank, rerank_request
+        from .shared_providers import effective_protocol
+
+        route = {"provider_model": model, "base_url": connection.base_url, "api_key": secret,
+                 "api_protocol": effective_protocol(row, connection, capability)}
+        if capability == "embedding":
+            provider = OpenAICompatibleEmbeddingProvider(quote={**route, "dimension": row.embedding_dimension})
+            url, headers, payload = provider.batch_request([sample])
+            return url, headers, {"json": payload}, lambda body: provider.parse_batch(body, 1)
+        url, headers, payload = rerank_request(sample, [sample], route, 1)
+        return url, headers, {"json": payload}, lambda body: parse_rerank(body, 1, route)
     from app.model_catalog.capabilities import ImageConfig, effective_image_config
 
     image = ImageConfig.model_validate(effective_image_config(row))
@@ -300,6 +304,15 @@ def _model_probe(call, timeout, capability):
                     return "outcome_unknown"
                 raw.extend(chunk)
         body = json.loads(raw)
+        if callable(field):
+            from app.knowledge.ingestion.embedding import EmbeddingProviderError
+            from app.knowledge.rerank import RerankProviderError
+
+            try:
+                field(body)
+            except (EmbeddingProviderError, RerankProviderError):
+                return "invalid_response"
+            return None
         output = body.get(field) if isinstance(body, dict) else None
         if not output:
             return "invalid_response"
@@ -344,7 +357,8 @@ def test_mapping(identifier: UUID, payload: ModelTest, db=Depends(get_db), actor
     if row.connection_id != connection.id:
         raise HTTPException(409, "模型已更换连接，请重新加载后测试")
     if payload.capability not in configured_capabilities(row, connection):
-        raise HTTPException(422, "请先完善此模型的能力和协议配置")
+        from .shared_providers import configuration_error
+        raise HTTPException(422, configuration_error(row, connection, payload.capability) or "请先完善此模型的能力和协议配置")
     try:
         secret = connections._decrypt_api_key(connection.encrypted_api_key)
     except Exception:

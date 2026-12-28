@@ -1,5 +1,7 @@
 import hashlib
 import random
+from functools import partial
+from pathlib import Path
 from datetime import timedelta
 from uuid import UUID
 
@@ -7,16 +9,16 @@ from sqlalchemy import select
 from sqlalchemy.orm.attributes import flag_modified
 
 from ...identity.auth import aware, now
-from app.billing.credits import CreditError, authorization_hold, authorization_hold_amount, release_embedding_hold, settle_usage, reconcile_hold
+from app.billing.credits import CreditError, release_embedding_hold
 from app.infra.db import SessionLocal
+from ..visual import PAGED, embedding_input, original_pdf, page_chunks, page_pdf, visual_kind, visual_model
 from ...models import Chunk, Document, DocumentStatus, EmbeddingStatus, IngestionJob, JobState, KnowledgeBaseStatus, KnowledgeBase, User
 from app.infra.storage import download_fileobj
 from app.infra.upstream_retries import TRANSIENT_STATUS, retry_scope
-from app.billing.workspace import document_snapshot
 from app.model_catalog.providers import lock_model_admission
 from .docmind import ParsingCancelled
 from .embedding import EmbeddingConfigurationError, EmbeddingProviderError, INGESTION_RETRY, OpenAICompatibleEmbeddingProvider
-from .embedding_space import active_vector, clear_staging, legacy_space, managed_route, space_key, spaces_equal
+from .embedding_space import active_vector, clear_staging, managed_route, space_key
 from .parsed_document import parsed_chunks
 from .recovery import worker_claim
 from .document_parsing import (ocr_storage, cleanup_ocr_object, matches_original, check_parsing, parse_for_ingestion, parse_batched_pdf)
@@ -87,27 +89,36 @@ def _process_document(task, session, job_id, prepared_content):
         check_parsing(session, document, job)
         if job.original_hash is not None and hashlib.sha256(content).hexdigest() != job.original_hash:
             raise ValueError("Original content checksum does not match the ingestion job")
-        parsed = parse_for_ingestion(session, job, document, content)
-        if not parsed.text.strip():
-            raise ValueError("The document parser produced no text")
-        check_parsing(session, document, job, lock=True)
-        document.parsed_text = parsed.text
-        document.parser_name = parsed.parser_name
-        document.embedding_space = document.embedding_space_key = document.pending_embedding_space = None
-        document.chunks.clear()
-        document.chunks.extend(
-            Chunk(
-                ordinal=draft.ordinal,
-                text=draft.text,
-                token_count=draft.token_count,
-                char_start=draft.char_start,
-                char_end=draft.char_end,
-                heading_path=draft.heading_path,
-                content_hash=draft.content_hash,
-                source_locations=locations,
+        suffix = Path(document.filename).suffix.lower()
+        if document.search_mode == "smart" and suffix in PAGED:
+            text, pages = page_chunks(page_pdf(suffix, content), document.filename)
+            check_parsing(session, document, job, lock=True)
+            document.parsed_text = text
+            document.parser_name = "visual-pages"
+            document.chunks = pages
+            document.embedding_space = document.embedding_space_key = document.pending_embedding_space = None
+        else:
+            parsed = parse_for_ingestion(session, job, document, content)
+            if not parsed.text.strip():
+                raise ValueError("The document parser produced no text")
+            check_parsing(session, document, job, lock=True)
+            document.parsed_text = parsed.text
+            document.parser_name = parsed.parser_name
+            document.embedding_space = document.embedding_space_key = document.pending_embedding_space = None
+            document.chunks.clear()
+            document.chunks.extend(
+                Chunk(
+                    ordinal=draft.ordinal,
+                    text=draft.text,
+                    token_count=draft.token_count,
+                    char_start=draft.char_start,
+                    char_end=draft.char_end,
+                    heading_path=draft.heading_path,
+                    content_hash=draft.content_hash,
+                    source_locations=locations,
+                )
+                for draft, locations in parsed_chunks(parsed)
             )
-            for draft, locations in parsed_chunks(parsed)
-        )
         if not document.chunks:
             raise ValueError("The document did not produce any chunks")
         document.error_detail = None
@@ -241,9 +252,7 @@ def _embed_document(session, document_id, job_id):
     pending = []
     provider = None
     descriptor = None
-    staging = False
     preserving = False
-    managed = False
     batch_snapshot = None
     with session:
         def target(*, lock=False):
@@ -283,13 +292,13 @@ def _embed_document(session, document_id, job_id):
 
         def set_batch_submitting(value):
             nonlocal batch_snapshot
-            if managed and value and batch_snapshot is None:
+            if value and batch_snapshot is None:
                 # 此分支会创建计费快照，须先于文档、任务和余额锁获取准入锁。
                 lock_model_admission(session)
             document, job = require_active(lock=True)
             if value:
                 check_upgrade_access(document, job)
-            if managed and value and batch_snapshot is None:
+            if value and batch_snapshot is None:
                 from ..search_usage import reserve_call
                 first = next(chunk.ordinal for chunk in pending if chunk.pending_embedding is None)
                 batch_snapshot = reserve_call(session, account_id, None, metering_id, "embedding",
@@ -305,19 +314,14 @@ def _embed_document(session, document_id, job_id):
             if len(batch) != len(vectors):
                 raise ValueError("Embedding provider returned an unexpected number of vectors")
             for chunk, vector in zip(batch, vectors, strict=True):
-                if staging:
-                    chunk.pending_embedding = vector
-                else:
-                    chunk.embedding = vector
+                chunk.pending_embedding = vector
                 if not preserving:
                     chunk.embedding_status = EmbeddingStatus.READY
                     chunk.embedding_error = None
-            if managed:
-                from ..search_usage import settle_measured
-
-                settle_measured(session, account_id, None, metering_id, "embedding", batch_snapshot,
-                    provider.last_input_tokens, f"embedding:{batch[0].ordinal}",
-                    metadata={"document_id": str(document_id), "embedding_space_key": space_key(descriptor)})
+            from ..search_usage import settle_measured
+            settle_measured(session, account_id, None, metering_id, "embedding", batch_snapshot,
+                provider.last_input_tokens, f"embedding:{batch[0].ordinal}",
+                metadata={"document_id": str(document_id), "embedding_space_key": space_key(descriptor)})
             job.embedding_submitting = False
             session.commit()
             batch_snapshot = None
@@ -383,41 +387,40 @@ def _embed_document(session, document_id, job_id):
             document, job = require_active(lock=True)
             check_upgrade_access(document, job)
             target_space = job.embedding_target or document.pending_embedding_space
-            # 改版前未完成的初次入库，若已经落了旧向量，则只能沿用旧路径。
-            partial_legacy = (not job.embedding_rebuild and not target_space
-                              and any(chunk.embedding is not None for chunk in chunks))
-            if not partial_legacy and (not target_space or target_space.get("type") == "managed"):
-                quote, descriptor = managed_route(session, account_id, target_space)
-                if target_space and not quote:
-                    raise EmbeddingConfigurationError("已绑定的 Embedding 映射不可用")
-                if quote:
-                    provider = OpenAICompatibleEmbeddingProvider(quote=quote)
-                    managed = True
-            if provider is None:
-                provider = OpenAICompatibleEmbeddingProvider()
-                # 历史部分索引的身份未知，不能将剩余请求的身份反写给老向量。
-                if not partial_legacy and getattr(provider, "status", None):
-                    descriptor = legacy_space(provider)
-                if target_space and not spaces_equal(target_space, descriptor):
-                    raise EmbeddingConfigurationError("旧 Embedding 环境已变化，需重新索引")
-            staging = managed or job.embedding_rebuild
-            if descriptor:
-                job.embedding_target = descriptor
-                document.pending_embedding_space = descriptor
-            pending = [chunk for chunk in chunks
-                if (chunk.pending_embedding is None if staging else
-                    chunk.embedding_status != EmbeddingStatus.READY or chunk.embedding is None)]
+            if target_space and target_space.get("type") != "managed":
+                raise EmbeddingConfigurationError("旧索引需使用后台配置重新建立")
+            quote, descriptor = managed_route(session, account_id, target_space)
+            if not quote:
+                raise EmbeddingConfigurationError("请在后台配置向量模型")
+            provider = OpenAICompatibleEmbeddingProvider(quote=quote)
+            data = None
+            rebuild_pages = job.embedding_rebuild and visual_model(descriptor["upstream_model"])
+            if Path(document.filename).suffix.lower() in PAGED and (
+                    job.upgrade_account_id or rebuild_pages or any(visual_kind(c) for c in chunks)):
+                if not visual_model(descriptor["upstream_model"]):
+                    raise EmbeddingConfigurationError("请在后台选择支持图片的向量模型")
+                data = original_pdf(document)
+                visual = [c for c in chunks if visual_kind(c)]
+                if not visual:
+                    _, visual = page_chunks(data, document.filename, max(c.ordinal for c in chunks)+1)
+                    document.chunks.extend(visual)
+                    # 原片段仍用于关键词检索和历史引用；升级成功后才发布新页。
+                    for chunk in visual:
+                        chunk.embedding_status = EmbeddingStatus.PENDING
+                if not visual:
+                    raise ValueError("原件没有可读取的页面")
+                chunks = visual
+            job.embedding_target = descriptor
+            document.pending_embedding_space = descriptor
+            pending = [chunk for chunk in chunks if chunk.pending_embedding is None]
             if not preserving:
                 for chunk in pending:
                     chunk.embedding_status, chunk.embedding_error = EmbeddingStatus.RUNNING, None
-            if not managed:
-                pricing_context = document_snapshot(session, account_id, metering_id, "embedding_tokens", "embedding")
-                authorization_hold(session, account_id, None, job_id, authorization_hold_amount())
             session.commit()
             if pending:
                 with retry_scope(check_active=check_active):
                     vectors = provider.embed_texts(
-                        [chunk.text for chunk in pending], retry_policy=INGESTION_RETRY, retry_progress=retry_progress,
+                        [partial(embedding_input, data, chunk) if data else chunk.text for chunk in pending], retry_policy=INGESTION_RETRY, retry_progress=retry_progress,
                         batch_start=lambda: set_batch_submitting(True),
                         batch_rejected=lambda: set_batch_submitting(False),
                         batch_success=persist_batch)
@@ -427,31 +430,25 @@ def _embed_document(session, document_id, job_id):
                 raise ValueError("Embedding provider returned an unexpected number of vectors")
 
             document, job = require_active(lock=True)
-            if staging and any(chunk.pending_embedding is None for chunk in chunks):
+            if any(chunk.pending_embedding is None for chunk in chunks):
                 raise ValueError("Embedding results are incomplete")
-            if staging:
-                for chunk in chunks:
-                    if managed:
-                        chunk.catalog_embedding = chunk.pending_embedding
-                        # 可变维度列的旧值与新值长度可能不同；不让 ORM 对 NumPy 向量逐项拷比。
-                        flag_modified(chunk, "catalog_embedding")
-                    else:
-                        chunk.embedding = chunk.pending_embedding
-                        flag_modified(chunk, "embedding")
-                    chunk.embedding_status, chunk.embedding_error = EmbeddingStatus.READY, None
-            if descriptor:
-                document.embedding_space = descriptor
-                document.embedding_space_key = space_key(descriptor)
+            for chunk in chunks:
+                chunk.catalog_embedding = chunk.pending_embedding
+                # 避免 ORM 比较不同维度的向量。
+                flag_modified(chunk, "catalog_embedding")
+                chunk.embedding_status, chunk.embedding_error = EmbeddingStatus.READY, None
+            if data:
+                # 旧文字片段仍可引用，但它们的旧向量不属于新发布的图文空间。
+                for old in document.chunks:
+                    if not visual_kind(old):
+                        old.catalog_embedding = None
+                        old.embedding_status = EmbeddingStatus.SKIPPED
+            document.embedding_space = descriptor
+            document.embedding_space_key = space_key(descriptor)
             clear_staging(document)
             if any(active_vector(chunk, document) is None or chunk.embedding_status != EmbeddingStatus.READY
                    for chunk in chunks):
                 raise ValueError("Embedding results are incomplete")
-            if not managed:
-                settle_usage(session, account_id, None, metering_id, "embedding_tokens",
-                             sum(max(chunk.token_count, 0) for chunk in chunks),
-                             event_key="embedding", metadata={"document_id": str(document_id)},
-                             pricing_context=pricing_context)
-                reconcile_hold(session, account_id, None, job_id, 0, authorization_hold_amount())
             document.search_mode = "smart"
             mark_ready(document, job)
             session.commit()
@@ -460,12 +457,12 @@ def _embed_document(session, document_id, job_id):
             if not claimed:
                 raise
             document, job = target(lock=True)
-            if managed and batch_snapshot is not None:
+            if batch_snapshot is not None:
                 from ..search_usage import abort_call
                 abort_call(session, account_id, batch_snapshot,
                            uncertain=bool(job and job.embedding_submitting))
             if not active(document, job):
-                if managed and batch_snapshot is not None:
+                if batch_snapshot is not None:
                     session.commit()
                 else:
                     session.rollback()

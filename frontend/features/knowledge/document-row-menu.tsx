@@ -69,7 +69,7 @@ export function DocumentRowMenu({
   if (!trash && canEdit) {
     if (doc.search_mode === "economy" && doc.status === "ready") {
       if (!running && doc.job?.failure?.code !== "needs_reconciliation") actions.push({
-        key: "upgrade", label: retryable || jobState === "failed" ? "重试升级" : "升级为智能模式",
+        key: "upgrade", label: retryable || jobState === "failed" ? "重试升级" : "升级为高级模式",
         icon: <RotateCcw size={15} />, disabled: busy, run: onUpgrade,
       });
     } else if (retryable) actions.push({ key: "retry", label: "重试处理", icon: <RotateCcw size={15} />, disabled: busy, run: onRetry });

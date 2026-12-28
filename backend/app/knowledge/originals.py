@@ -119,9 +119,13 @@ def change_original_availability(db, access, document_id, request, *, deleted):
             nonlocal document, queued_job
             document = db.get(Document, document_id, with_for_update=True, populate_existing=True)
             library = access.library(db, document.knowledge_base_id, write=True)
-            previous = latest_document_job(db, document, prefer_ready=not deleted and all(
-                chunk.embedding_status == EmbeddingStatus.READY and active_vector(chunk, document) is not None
-                for chunk in document.chunks) and bool(document.chunks))
+            from .visual import visual_kind
+            pages = [c for c in document.chunks if visual_kind(c)]
+            indexed = pages if any(active_vector(c, document) is not None for c in pages) else [
+                c for c in document.chunks if not visual_kind(c)]
+            ready = bool(indexed) and all(c.embedding_status == EmbeddingStatus.READY
+                and active_vector(c, document) is not None for c in indexed)
+            previous = latest_document_job(db, document, prefer_ready=not deleted and ready)
             document.object_key = target
             if deleted:
                 for job in document.jobs:
@@ -135,9 +139,6 @@ def change_original_availability(db, access, document_id, request, *, deleted):
                 library.status = KnowledgeBaseStatus.READY if has_ready else KnowledgeBaseStatus.DRAFT
             else:
                 failure = document_failures.safe_job_failure(previous, document) if previous else None
-                ready = bool(document.chunks) and all(
-                    chunk.embedding_status == EmbeddingStatus.READY and active_vector(chunk, document) is not None
-                    for chunk in document.chunks)
                 if document.search_mode == "economy" and document.chunks and document.parsed_text:
                     document.status, document.error_detail = DocumentStatus.READY, None
                     library.status = KnowledgeBaseStatus.READY
@@ -152,7 +153,7 @@ def change_original_availability(db, access, document_id, request, *, deleted):
                     if not ready:
                         queued_job = IngestionJob(document_id=document.id, original_hash=document.content_hash,
                             original_revision=document.original_revision,
-                            phase="indexing" if document.parsed_text and document.chunks else "parsing",
+                            phase="indexing" if document.chunks and (document.parsed_text or document.parser_name == "visual-pages") else "parsing",
                             embedding_target=previous.embedding_target if previous else None,
                             embedding_rebuild=bool(previous and previous.embedding_rebuild),
                             metering_id=(previous.metering_id or previous.id) if previous else None,

@@ -12,9 +12,8 @@ from app.billing.credits import ensure_account
 from app.identity.auth import COOKIE, digest, now
 from app.knowledge import retrieval
 from app.knowledge.ingestion import pipeline
-from app.knowledge.ingestion.embedding import EmbeddingProviderError, OpenAICompatibleEmbeddingProvider
+from app.knowledge.ingestion.embedding import EmbeddingConfigurationError, EmbeddingProviderError, OpenAICompatibleEmbeddingProvider
 from app.knowledge.ingestion.embedding_space import endpoint_digest, space_key
-from app.infra.config import Settings
 from app.models import (BillingSnapshot, CatalogModel, DocumentStatus, IngestionJob, JobState, KnowledgeBase,
                         LoginSession, ModelConnection, QueryTrace, SearchModelSettings, SiteModelProvider,
                         UsageEvent, UsagePolicy, User)
@@ -119,6 +118,74 @@ def index_doc(db, library, mapping, text):
 def with_provider(monkeypatch):
     for module in (pipeline, retrieval):
         monkeypatch.setattr(module, "OpenAICompatibleEmbeddingProvider", OpenAICompatibleEmbeddingProvider)
+
+
+def test_platform_skips_incompatible_inherited_protocol(isolated_retrieval_client, monkeypatch):
+    from app.model_catalog.routing import resolve_candidates
+
+    _, db, account_id = isolated_retrieval_client
+    model, rank = configure(db, monkeypatch, "rerank")
+    db.get(ModelConnection, rank.connection_id).api_protocol = "openai_embeddings"
+    db.commit()
+    with pytest.raises(HTTPException) as error:
+        resolve_candidates(db, account_id=account_id, capability="rerank", model_id=model.id, platform=True)
+    assert error.value.status_code == 503
+
+
+def test_bailian_indexes_recalls_and_reorders(isolated_retrieval_client, monkeypatch):
+    client, db, account_id = isolated_retrieval_client
+    with_provider(monkeypatch)
+    library = add_library(db, account_id)
+    embedding, vector = configure(db, monkeypatch, "embedding", "shared", dimension=768)
+    rerank, rank = configure(db, monkeypatch, "rerank", "rank", unit="tokens")
+    connection = db.get(ModelConnection, vector.connection_id)
+    connection.base_url = "https://shared.invalid/compatible-mode/v1"
+    rank.connection_id = connection.id
+    vector.model, rank.model = "tongyi-embedding-vision-flash", "qwen3-vl-rerank"
+    vector.embedding_protocol, rank.rerank_protocol = "bailian_embeddings", "bailian_rerank"
+    select_default(db, "embedding", embedding.id)
+    select_default(db, "rerank", rerank.id)
+    library_id, vector_name, rank_name = library.id, vector.model, rank.model
+    calls = []
+
+    def post(url, json, **kwargs):
+        calls.append(json["model"])
+        if json["model"] == vector_name:
+            assert url == "https://shared.invalid/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding"
+            assert json["parameters"] == {"dimension": 768}
+            text = json["input"]["contents"][0]["text"]
+            values = [0.8, 0.6] if text == "second" else [1, 0]
+            return httpx.Response(200, json={"output": {"embeddings": [{"index": 0, "embedding": values + [0] * 766}]},
+                                             "usage": {"total_tokens": 7}})
+        assert url == "https://shared.invalid/api/v1/services/rerank/text-rerank/text-rerank"
+        assert json["input"] == {"query": "unrelated", "documents": ["first", "second"]}
+        assert json["parameters"]["top_n"] == 2
+        return httpx.Response(200, json={"output": {"results": [
+            {"index": 0, "relevance_score": 0.1}, {"index": 1, "relevance_score": 0.9}]}, "usage": {"total_tokens": 9}})
+
+    monkeypatch.setattr(httpx, "post", post)
+    for text in ("first", "second"):
+        library = db.get(KnowledgeBase, library_id)
+        pending = add_document(db, library, text, status=DocumentStatus.QUEUED)
+        job = IngestionJob(document_id=pending.id, original_revision=pending.original_revision,
+                           original_hash=pending.content_hash, phase="indexing")
+        db.add(job)
+        db.commit()
+        document_id, job_id = pending.id, job.id
+        pipeline._embed_document(db, document_id, job_id)
+        pending = db.get(type(pending), document_id)
+        assert pending.embedding_space["protocol"] == "bailian_embeddings"
+        assert len(pending.chunks[0].catalog_embedding) == 768
+        assert usage_events(db, account_id, job_id)[0].units == 7
+    library = db.get(KnowledgeBase, library_id)
+    response = client.post(f"/knowledge-bases/{library_id}/retrieval", json={"query": "unrelated"})
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert calls == [vector_name] * 3 + [rank_name]
+    assert payload["results"][0]["chunk"]["document_id"] == str(document_id)
+    assert payload["trace"]["search_models"]["rerank"]["status"] == "complete"
+    events = usage_events(db, account_id, trace_id(db, library, payload))
+    assert sorted((row.capability, row.units) for row in events) == [("embedding", 7), ("rerank", 9)]
 
 
 def test_managed_spaces_are_scoped_and_deduplicated_without_cross_space_distances(isolated_retrieval_client, monkeypatch):
@@ -361,17 +428,17 @@ def test_legacy_and_multiple_managed_spaces_use_independent_requests(isolated_re
     library = add_library(db, account_id)
     _, first_mapping = configure(db, monkeypatch, "embedding", "space-one", unit="requests")
     _, second_mapping = configure(db, monkeypatch, "embedding", "space-two", unit="requests", dimension=4)
-    new_default, _ = configure(db, monkeypatch, "embedding", "new-default", unit="requests")
+    with_provider(monkeypatch)
+    new_default, old = configure(db, monkeypatch, "embedding", "legacy", unit="requests", dimension=1024)
     select_default(db, "embedding", new_default.id)
     first = index_doc(db, library, first_mapping, "managed one")
     second = index_doc(db, library, second_mapping, "managed two")
     legacy = add_document(db, library, "legacy source")
+    legacy.embedding_space = {"type": "legacy", "dimension": 1024, "protocol": "openai-compatible",
+        "upstream_model": old.model, "endpoint_digest": endpoint_digest("https://legacy.invalid/v1")}
+    legacy.embedding_space_key = space_key(legacy.embedding_space)
     legacy.chunks[0].embedding = [1] + [0] * 1023
     db.commit()
-    settings = Settings(embedding_model="legacy", embedding_base_url="https://legacy.invalid/v1",
-                        embedding_api_key="test")
-    monkeypatch.setattr(retrieval, "OpenAICompatibleEmbeddingProvider",
-        lambda quote=None: OpenAICompatibleEmbeddingProvider(settings, quote=quote))
     requests = []
 
     def fake_post(url, **kwargs):
@@ -386,7 +453,7 @@ def test_legacy_and_multiple_managed_spaces_use_independent_requests(isolated_re
     assert {row["chunk"]["document_id"] for row in payload["results"]} == {str(first.id), str(second.id), str(legacy.id)}
     assert sorted(requests) == [f"https://{name}.invalid/v1/embeddings" for name in ("legacy", "space-one", "space-two")]
     events = usage_events(db, account_id, trace_id(db, library, payload))
-    assert len(events) == 2 and len({row.idempotency_key for row in events}) == 2
+    assert len(events) == 3 and len({row.idempotency_key for row in events}) == 3
     assert all(row.units == 1 and row.request_id == UUID(payload["trace"]["id"]) for row in events)
 
 
@@ -420,7 +487,7 @@ def test_rebuild_switches_between_managed_dimensions(isolated_retrieval_client, 
 
 
 @pytest.mark.parametrize("mode", ["unselected", "selected", "unavailable"])
-def test_new_ingestion_uses_explicit_embedding_default_or_legacy(isolated_retrieval_client, monkeypatch, mode):
+def test_new_ingestion_uses_explicit_embedding_default_only(isolated_retrieval_client, monkeypatch, mode):
     _, db, account_id = isolated_retrieval_client
     library = add_library(db, account_id)
     selected, mapping = configure(db, monkeypatch, "embedding", "selected", unit="requests")
@@ -438,10 +505,6 @@ def test_new_ingestion_uses_explicit_embedding_default_or_legacy(isolated_retrie
                        unit_size=1000, credits_per_unit=1))
     db.commit()
     job_id = job.id
-    settings = Settings(embedding_model="legacy", embedding_base_url="https://legacy.invalid/v1",
-                        embedding_api_key="test")
-    monkeypatch.setattr(pipeline, "OpenAICompatibleEmbeddingProvider",
-        lambda quote=None: OpenAICompatibleEmbeddingProvider(settings, quote=quote))
     requests = []
 
     def fake_post(url, **kwargs):
@@ -450,6 +513,15 @@ def test_new_ingestion_uses_explicit_embedding_default_or_legacy(isolated_retrie
         return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1] + [0] * (dim - 1)}]})
 
     monkeypatch.setattr(httpx, "post", fake_post)
+    if mode == "unselected":
+        monkeypatch.setenv("EMBEDDING_MODEL", "legacy")
+        monkeypatch.setenv("EMBEDDING_API_KEY", "test")
+        monkeypatch.setenv("EMBEDDING_BASE_URL", "https://legacy.invalid/v1")
+        with pytest.raises(EmbeddingConfigurationError):
+            pipeline._embed_document(db, document_id, job_id)
+        assert db.get(IngestionJob, job_id).state == JobState.FAILED
+        assert not requests and not usage_events(db, account_id, job_id)
+        return
     if mode == "unavailable":
         with pytest.raises(HTTPException) as exc:
             pipeline._embed_document(db, document_id, job_id)
@@ -463,16 +535,9 @@ def test_new_ingestion_uses_explicit_embedding_default_or_legacy(isolated_retrie
     indexed = db.get(type(pending), document_id)
     assert indexed.status == DocumentStatus.READY
     events = usage_events(db, account_id, job_id)
-    if mode == "unselected":
-        assert requests == ["https://legacy.invalid/v1/embeddings"]
-        assert indexed.embedding_space["type"] == "legacy"
-        assert len(indexed.chunks[0].embedding) == 1024 and indexed.chunks[0].catalog_embedding is None
-        assert [(row.capability, row.units, row.credits) for row in events] == [
-            ("embedding_tokens", len("new content"), Decimal("0.011"))]
-    else:
-        assert requests == ["https://selected.invalid/v1/embeddings"]
-        assert indexed.embedding_space["model_id"] == str(selected_id)
-        assert [(row.capability, row.units) for row in events] == [("embedding", 1)]
+    assert requests == ["https://selected.invalid/v1/embeddings"]
+    assert indexed.embedding_space["model_id"] == str(selected_id)
+    assert [(row.capability, row.units) for row in events] == [("embedding", 1)]
 
 
 def test_rerank_default_never_falls_back_to_another_standard_model(isolated_retrieval_client, monkeypatch):
@@ -503,7 +568,7 @@ def test_rerank_default_never_falls_back_to_another_standard_model(isolated_retr
                 payload["trace"]["search_models"]["rerank"])
 
     original, diagnostic = search()
-    assert diagnostic is None and requests == []
+    assert diagnostic == {"status": "unavailable"} and requests == []
     select_default(db, "rerank", selected.id)
     assert search()[0] == original[::-1]
     selected_mapping.enabled = False
@@ -512,7 +577,7 @@ def test_rerank_default_never_falls_back_to_another_standard_model(isolated_retr
     select_default(db, "rerank", other.id)
     assert search()[0] == original[::-1]
     select_default(db, "rerank", None)
-    assert search() == (original, None)
+    assert search() == (original, {"status": "unavailable"})
     assert requests == ["https://selected.invalid/v1/rerank", "https://higher-priority.invalid/v1/rerank"]
     events = usage_events(db, account_id, *request_ids)
     assert [row.capability for row in events] == ["rerank", "rerank"]

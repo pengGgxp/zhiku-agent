@@ -4,7 +4,6 @@ from sqlalchemy import text
 
 from app.infra.config import get_settings
 from app.infra.db import engine
-from app.knowledge.ingestion.embedding import OpenAICompatibleEmbeddingProvider
 
 router = APIRouter()
 
@@ -34,7 +33,7 @@ def _service_health(require_worker: bool = False):
         "database": "ok" if db_ok else "error",
         "redis": "ok" if redis_ok else "error",
         "worker": "ok" if worker_ok else "error",
-        "embedding": OpenAICompatibleEmbeddingProvider().status.__dict__,
+        "embedding": {"configuration_source": "database"},
         "llm": {"configuration_source": "database"},
     }
 
