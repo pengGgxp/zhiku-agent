@@ -13,7 +13,7 @@ from app.conversations.jobs import recover_interrupted_conversations
 from app.conversations import execution as chat
 from app.infra.db import Base
 from app.knowledge import retrieval
-from app.model_runtime.client import LLMProviderError, ToolCall, ToolResponse
+from app.model_runtime.client import LLMPermanentError, ToolCall, ToolResponse
 from app.models import (
     ChatMessage, Conversation, ConversationLibrary, UserCreditAccount, DocumentStatus,
     Document, KnowledgeBase, KnowledgeBaseStatus, QueryTrace, User,
@@ -637,7 +637,7 @@ def test_failure_retry_and_duplicate_request_do_not_duplicate_user_turn(client, 
 
     class Failing:
         def complete_with_tools(self, _messages, _tools, *, tool_choice):
-            raise LLMProviderError("upstream failed")
+            raise LLMPermanentError("upstream failed")
 
         def complete(self, _messages):
             raise AssertionError("must not fall back to fixed RAG")
@@ -675,7 +675,7 @@ def test_failed_retry_keeps_history_but_drops_revoked_mentions(client, monkeypat
 
     class Failing:
         def complete_with_tools(self, _messages, _tools, *, tool_choice):
-            raise LLMProviderError("upstream failed")
+            raise LLMPermanentError("upstream failed")
 
         def complete(self, _messages):
             raise AssertionError("must not fall back to fixed RAG")

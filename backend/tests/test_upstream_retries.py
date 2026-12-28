@@ -456,7 +456,13 @@ def test_durable_agent_retries_only_failed_model_round_and_reconnect_does_not_ex
             return {"status": "completed", "exit_code": 0, "stdout": "命令输出\nAuthorization: Bearer output-secret\n" + "x" * 5000}
     def respond(handler, payload):
         calls.append(payload)
-        if len(calls) in (2, 3) or (exhausted and len(calls) > 1):
+        if len(calls) == 2:
+            handler.send_response(200)
+            handler.send_header("Content-Type", "text/event-stream")
+            handler.end_headers()
+            sse(handler, {"error": {"code": "unknown-secret", "message": "private-message"}})
+            return
+        if len(calls) == 3 or (exhausted and len(calls) > 1):
             handler.send_response(429); handler.end_headers()
             return
         handler.send_response(200); handler.send_header("Content-Type", "text/event-stream"); handler.end_headers()
@@ -522,6 +528,8 @@ def test_durable_agent_retries_only_failed_model_round_and_reconnect_does_not_ex
         assert len(uses) == count
         assert [item["thinking_diagnostic"]["upstream"]["attempts"] for item in uses] == [1, *range(1, count)]
         failed = uses[1:] if exhausted else uses[1:-1]
+        assert failed[0]["thinking_diagnostic"]["upstream"]["error_code"]
+        assert "unknown-secret" not in str(failed) and "private-message" not in str(failed)
         assert all(item["retry_failure"] and item["source"] == "unavailable" for item in failed)
         expected = (8, 2) if exhausted else (18, 5)
         assert tuple(sum(item[key] or 0 for item in uses) for key in ("prompt_tokens", "completion_tokens")) == expected

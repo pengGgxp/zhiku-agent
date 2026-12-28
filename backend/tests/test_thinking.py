@@ -258,6 +258,7 @@ def test_invalid_request_choices_do_not_call_or_charge(accounts, monkeypatch):
 
 
 def test_single_answer_and_retry_use_current_thinking(accounts, monkeypatch):
+    monkeypatch.setattr("app.model_runtime.sampling.wait", lambda _, check: check())
     from app.conversations import execution as conversations
     from app.models import SiteModelProvider, KnowledgeBase
     from app.model_runtime.client import ToolResponse, LLMUsage, LLMProviderError
@@ -296,4 +297,4 @@ def test_single_answer_and_retry_use_current_thinking(accounts, monkeypatch):
     retried, _ = send(client, conversation, chosen["model_id"], query=None, retry_message_id=failed[-1].json()["id"],
                      thinking_option_id="quick", thinking_config_version=1)
     assert retried[-1].json()["thinking"]["option_id"] == "quick"
-    assert seen == ["quick", "strong", "quick"]
+    assert seen == ["quick"] + ["strong"] * 6 + ["quick"]

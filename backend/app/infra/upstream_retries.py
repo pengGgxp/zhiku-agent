@@ -166,11 +166,11 @@ def retry_activity(check_active, emit, activity, *, finish=True):
 
 
 def model_failure(*, status=None, uncertain=False):
-    from app.model_runtime.client import LLMProviderError
+    from app.model_runtime.client import LLMPermanentError, LLMProviderError
     if status == 400:
         message = "模型请求失败（HTTP 400），请调整输入或联系管理员检查模型调用配置"
     elif status in (401, 403):
-        message = f"模型请求失败（HTTP {status}），请联系管理员检查模型访问权限"
+        return LLMPermanentError(f"模型请求失败（HTTP {status}），请联系管理员检查模型访问权限")
     elif status == 429:
         message = "模型请求失败（HTTP 429），服务繁忙，请稍后重试"
     elif status is not None:

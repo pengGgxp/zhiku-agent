@@ -197,8 +197,8 @@ def test_send_history_retry_and_no_extra_attachment_charge(client, objects, monk
         def complete_with_tools(self, messages, tools, *, tool_choice):
             calls.append(messages)
             if fail:
-                from app.model_runtime.client import LLMProviderError
-                raise LLMProviderError("test interruption")
+                from app.model_runtime.client import LLMPermanentError
+                raise LLMPermanentError("test rejection")
             return ToolResponse(content="附件中的内容", tool_calls=[])
     monkeypatch.setattr(chat, "OpenAICompatibleChatProvider", lambda **_: Provider())
     image = upload(http, "image.png", PNG)

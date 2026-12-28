@@ -100,8 +100,13 @@ def usage(raw):
 
 
 def result(provider, body):
-    from .client import LLMProviderError, ToolCall, ToolResponse
+    from .client import LLMPermanentError, LLMProviderError, ToolCall, ToolResponse
+    from .sampling import incomplete_response, upstream_error
     provider.last_usage = usage(body.get("usage")) or provider.last_usage
+    if body.get("error") is not None or body.get("status") == "failed":
+        raise upstream_error(body.get("error"))
+    if body.get("status") == "incomplete":
+        raise incomplete_response((body.get("incomplete_details") or {}).get("reason"))
     if body.get("status") != "completed" or not isinstance(body.get("output"), list):
         raise LLMProviderError("模型响应未完整生成，请重试")
     texts, calls, continuation = [], [], []
@@ -116,7 +121,7 @@ def result(provider, body):
                 content = []
                 for part in item["content"]:
                     if part["type"] == "refusal":
-                        raise LLMProviderError("模型未能回答此请求，请调整问题")
+                        raise LLMPermanentError("模型未能回答此请求，请调整问题")
                     if part["type"] != "output_text" or not isinstance(part.get("text"), str):
                         raise ValueError
                     texts.append(part["text"])

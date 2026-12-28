@@ -2,17 +2,19 @@
 import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
+from hashlib import sha256
 import time
 
 import httpx
 from httpx_sse import EventSource
 
-from .client import LLMContextCapacityError, LLMNotExecutedError, LLMProviderError
+from .client import LLMContextCapacityError, LLMNotExecutedError, LLMPermanentError, LLMProviderError
 from app.infra.upstream_retries import context_capacity_failure, model_failure, retry_after, task_deadline
 
 SAMPLING_RETRIES = 5
 EVENT_IDLE_SECONDS = 300
 _check_active = ContextVar("chat_sampling_check_active", default=None)
+_diagnostic = ContextVar("chat_sampling_diagnostic", default=None)
 
 
 class SamplingError(LLMProviderError):
@@ -25,8 +27,16 @@ class RetryableRejection(SamplingError, LLMNotExecutedError):
     """明确未执行，可切换等价线路，也可原地重试。"""
 
 
-class AuthenticationError(LLMProviderError):
+class AuthenticationError(LLMPermanentError):
     pass
+
+
+def retry_failure(error):
+    """采样和计量共用判断，不重试本地业务异常或明确拒绝。"""
+    if isinstance(error, SamplingError):
+        return True
+    return (active_check() is not None and isinstance(error, LLMProviderError)
+            and not isinstance(error, (LLMPermanentError, LLMContextCapacityError, LLMNotExecutedError)))
 
 
 def stream_closed():
@@ -44,9 +54,9 @@ def stream_error(error):
 def incomplete_response(reason):
     if reason in {"content_filter", "content_policy_violation", "SAFETY", "RECITATION",
                   "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "refusal"}:
-        return LLMProviderError("模型无法生成部分内容，请调整请求后继续")
+        return LLMPermanentError("模型无法生成部分内容，请调整请求后继续")
     if reason in {"length", "max_output_tokens", "max_tokens", "MAX_TOKENS"}:
-        return LLMProviderError("本次回答达到输出长度上限，可以要求继续或缩小任务范围")
+        return LLMPermanentError("本次回答达到输出长度上限，可以要求继续或缩小任务范围")
     return LLMProviderError("模型响应未完成，请继续提交")
 
 
@@ -55,20 +65,28 @@ def upstream_error(error, *, status=None, after=None):
         return model_failure(status=status) if status else LLMProviderError("模型流式调用失败")
     error = error if isinstance(error, dict) else {}
     codes = {str(error.get(key) or "").lower() for key in ("code", "type", "status")}
-    if codes & {"context_length_exceeded", "context_window_exceeded", "prompt_too_long"}:
+    diagnostic = _diagnostic.get()
+    if diagnostic is not None:
+        # 非标准字段可能含请求内容，只保留可聚类的指纹或状态码。
+        code = str(error.get("code") or error.get("status") or error.get("type") or "").lower()
+        diagnostic["error_code"] = (code if len(code) == 3 and code.isascii() and code.isdigit()
+                                    else sha256(code.encode("utf-8", "replace")).hexdigest()[:12] if code else "missing")
+        if status is not None:
+            diagnostic["http_status"] = status
+    if codes & {"context_length_exceeded", "context_window_exceeded", "prompt_too_long", "input_too_long"}:
         return LLMContextCapacityError("请求超出模型上下文容量")
     if codes & {"usage_accounting_failed", "usage_not_available"}:
-        return LLMProviderError("暂时无法确认本次模型用量，请联系管理员核对")
+        return LLMPermanentError("暂时无法确认本次模型用量，请联系管理员核对")
     if codes & {"content_filter", "content_policy_violation"}:
         return incomplete_response("content_filter")
-    if status == 401 or codes & {"invalid_api_key", "authentication_error", "unauthenticated"}:
+    if status == 401 or codes & {"401", "invalid_api_key", "authentication_error", "unauthenticated"}:
         return AuthenticationError("当前模型的凭据不可用，请切换模型或联系管理员")
-    if status == 403 or codes & {"permission_error", "permission_denied"}:
-        return LLMProviderError("当前模型的授权不可用，请切换模型或联系管理员")
+    if status == 403 or codes & {"403", "permission_error", "permission_denied"}:
+        return LLMPermanentError("当前模型的授权不可用，请切换模型或联系管理员")
     if codes & {"websocket_message_too_large", "websocket_upgrade_required", "websocket_connection_limit_reached"}:
         return SamplingError("模型连接需要切换传输方式", "http_fallback", after)
     if codes & {"insufficient_quota", "billing_hard_limit_reached", "usage_limit_reached"}:
-        return LLMProviderError("当前模型额度已用尽，请切换模型或联系管理员")
+        return LLMPermanentError("当前模型额度已用尽，请切换模型或联系管理员")
     if status == 429:
         return RetryableRejection("模型服务繁忙，可以稍后继续提交", "busy", after)
     if codes & {"rate_limit_exceeded", "rate_limit_error", "resource_exhausted",
@@ -76,7 +94,7 @@ def upstream_error(error, *, status=None, after=None):
         return SamplingError("模型服务繁忙，可以稍后继续提交", "busy", after)
     if (status is not None and 500 <= status < 600) or codes & {"server_error", "internal_server_error"}:
         return SamplingError("模型服务暂不可用，可以稍后继续提交", "busy", after)
-    return model_failure(status=status) if status else LLMProviderError("模型流式调用失败")
+    return SamplingError("模型调用异常，请稍后重试", "upstream", after)
 
 
 def wait(seconds, check_active):
@@ -96,9 +114,10 @@ def sample(invoke, check_active, notify, *, provider=None, wait_for=None):
         check_active()
         if deadline is not None and time.monotonic() >= deadline:
             diagnostic["exit_reason"] = "deadline"
-            raise LLMProviderError("任务已超时，请发送“继续”接着处理")
+            raise LLMPermanentError("任务已超时，请发送“继续”接着处理")
 
     token = _check_active.set(check)
+    diagnostic_token = _diagnostic.set(diagnostic)
     if provider is not None:
         provider.sampling_diagnostic = diagnostic
     try:
@@ -106,6 +125,8 @@ def sample(invoke, check_active, notify, *, provider=None, wait_for=None):
         for attempt in range(SAMPLING_RETRIES + 1):
             check()
             diagnostic["attempts"] = attempt + 1
+            diagnostic.pop("error_code", None)
+            diagnostic.pop("http_status", None)
             try:
                 result = invoke(attempt)
                 diagnostic["exit_reason"] = "completed"
@@ -123,11 +144,16 @@ def sample(invoke, check_active, notify, *, provider=None, wait_for=None):
                 if socket:
                     socket.close()
                     socket.routing_token = None
-            except SamplingError as error:
+            except LLMProviderError as failure:
+                if not retry_failure(failure):
+                    if diagnostic["exit_reason"] != "deadline":
+                        diagnostic["exit_reason"] = "not_retryable"
+                    raise
+                error = failure if isinstance(failure, SamplingError) else SamplingError("模型响应异常", "response")
                 diagnostic["category"] = error.category
                 if attempt == SAMPLING_RETRIES:
                     diagnostic["exit_reason"] = "exhausted"
-                    raise SamplingError("已重试 5 次，仍无法连接模型。请稍后发送“继续”接着处理", error.category) from None
+                    raise SamplingError("已重试 5 次，仍未获得完整回答。请稍后发送“继续”接着处理", error.category) from None
                 socket = getattr(provider, "responses_socket", None)
                 if socket and not socket.fallback and error.category == "http_fallback":
                     socket.switch_to_http()
@@ -139,15 +165,12 @@ def sample(invoke, check_active, notify, *, provider=None, wait_for=None):
                 notify({"category": error.category, "attempt": attempt + 1,
                         "max_attempts": SAMPLING_RETRIES, "wait_seconds": delay})
                 wait_for(delay, check)
-            except LLMProviderError:
-                if diagnostic["exit_reason"] != "deadline":
-                    diagnostic["exit_reason"] = "not_retryable"
-                raise
     except BaseException:
         if diagnostic["exit_reason"] == "running":
             diagnostic["exit_reason"] = "cancelled"
         raise
     finally:
+        _diagnostic.reset(diagnostic_token)
         _check_active.reset(token)
 
 

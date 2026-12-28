@@ -265,7 +265,7 @@ class NativeStream:
 
     def feed(self, event):
         from .sampling import upstream_error
-        if event.get("error"):
+        if event.get("error") is not None:
             raise upstream_error(event["error"])
         if self.provider.config.api_protocol == "gemini":
             if "promptFeedback" in event:
@@ -287,7 +287,7 @@ class NativeStream:
             return
         kind = event.get("type")
         if kind == "error":
-            raise LLMProviderError("模型流式返回错误，请重试")
+            raise upstream_error(event)
         if kind == "message_start":
             self.body.update(event["message"])
             if not isinstance(self.body.get("usage"), dict):
@@ -359,7 +359,7 @@ def stream(provider, messages, tools=None, tool_choice="auto"):
                 if state.finished and provider.config.api_protocol == "anthropic":
                     break
         yield "complete", state.finish()
-    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
         raise stream_error(exc) from exc
 
 

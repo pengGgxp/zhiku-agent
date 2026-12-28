@@ -276,7 +276,7 @@ def test_api_sse_reaches_client_before_actual_upstream_closes(
             main.app.dependency_overrides[main.get_db] = lambda: db
 
 
-@pytest.mark.parametrize("recover", [False, True])
+@pytest.mark.parametrize("recover", [False, True, "invalid_response"])
 def test_each_tool_is_interleaved_persisted_and_has_a_unique_public_id(client, monkeypatch, recover):
     from app.model_runtime import sampling
     monkeypatch.setattr(sampling, "wait", lambda _, check: check())
@@ -294,6 +294,8 @@ def test_each_tool_is_interleaved_persisted_and_has_a_unique_public_id(client, m
             if recover and round == 3:
                 yield "delta", {"text": "核对"}
                 self.last_usage = LLMUsage(prompt_tokens=900, completion_tokens=20)
+                if recover == "invalid_response":
+                    raise LLMProviderError("invalid response")
                 raise sampling.stream_closed()
             if recover and round == 4:
                 round = 3
@@ -719,7 +721,8 @@ def test_confirmed_failed_stream_is_charged_and_insufficient_balance_becomes_pen
             calls.append(1)
             yield "delta", {"text": "保留部分回答"}
             self.last_usage = LLMUsage(prompt_tokens=10000, completion_tokens=10000)
-            raise LLMProviderError("controlled partial failure")
+            from app.model_runtime.client import LLMPermanentError
+            raise LLMPermanentError("controlled partial failure")
     monkeypatch.setattr(chat, "OpenAICompatibleChatProvider", Provider)
     conversation = create(http, [])
     events, payload = turn(http, conversation["id"])
