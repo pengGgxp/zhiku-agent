@@ -18,6 +18,7 @@ import { useAdminChanges } from "../../admin/admin-changes";
 import { capabilityLabels, compactDecimal } from "../unified-types";
 import {
   orderLines,
+  linePublicationLabel,
   reasonText,
   readinessLabel,
   type ModelLine,
@@ -150,7 +151,7 @@ function LineRow({ line, modelId }: { line: ModelLine; modelId: string }) {
     <div role="cell" className="unified-status">
       <span className="unified-cell-label">启用与发布</span>
       <span className="unified-readiness" data-ready={blocked ? "false" : "true"}>
-        {line.enabled ? "已启用" : "已停用"} · {line.connection_enabled ? "供应商启用" : "供应商停用"} · {line.published ? "已发布" : "未发布"}
+        {line.enabled ? "已启用" : "已停用"} · {line.connection_enabled ? "供应商启用" : "供应商停用"} · {linePublicationLabel(line)}
       </span>
     </div>
     <div role="cell" className="unified-status">

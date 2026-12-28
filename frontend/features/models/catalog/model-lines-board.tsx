@@ -16,6 +16,7 @@ import { useAdminChanges } from "../../admin/admin-changes";
 import { capabilityLabels } from "../unified-types";
 import {
   lineHasBlock,
+  linePublicationLabel,
   orderLines,
   reasonText,
   type ModelLine,
@@ -117,8 +118,8 @@ function LineRow({ line }: { line: ModelLine }) {
     </div>
     <div role="cell" className="unified-status">
       <span className="unified-cell-label">启用与发布</span>
-      <span className="unified-readiness" data-ready={line.enabled && line.connection_enabled && line.published ? "true" : "false"}>
-        {line.enabled ? "已启用" : "已停用"} · {line.connection_enabled ? "供应商启用" : "供应商停用"} · {line.published ? "已发布" : "未发布"}
+      <span className="unified-readiness" data-ready={!blocked && line.capabilities.length > 0}>
+        {line.enabled ? "已启用" : "已停用"} · {line.connection_enabled ? "供应商启用" : "供应商停用"} · {linePublicationLabel(line)}
       </span>
     </div>
     <div role="cell" className="unified-status">
