@@ -1,7 +1,6 @@
 import httpx
 import pytest
 
-from app.infra.config import Settings
 from app.knowledge.ingestion.embedding import (
     EmbeddingConfigurationError,
     EmbeddingProviderError,
@@ -9,13 +8,8 @@ from app.knowledge.ingestion.embedding import (
 )
 
 
-def configured_settings() -> Settings:
-    return Settings(
-        embedding_base_url="https://provider.example/v1",
-        embedding_api_key="secret",
-        embedding_model="embedding-model",
-        embedding_dimension=3,
-    )
+def configured_settings():
+    return dict(base_url="https://provider.example/v1", api_key="secret", provider_model="embedding-model", dimension=3)
 
 
 def test_embedding_provider_uses_openai_compatible_shape(monkeypatch):
@@ -45,14 +39,7 @@ def test_embedding_provider_uses_openai_compatible_shape(monkeypatch):
 
 
 def test_embedding_provider_requires_credentials():
-    provider = OpenAICompatibleEmbeddingProvider(
-        Settings(
-            _env_file=None,
-            embedding_base_url=None,
-            embedding_api_key=None,
-            embedding_model=None,
-        )
-    )
+    provider = OpenAICompatibleEmbeddingProvider({})
 
     with pytest.raises(EmbeddingConfigurationError):
         provider.embed_texts(["text"])

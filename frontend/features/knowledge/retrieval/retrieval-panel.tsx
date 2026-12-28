@@ -34,6 +34,7 @@ type QueryTrace = {
   knowledge_base_id: string;
   query: string;
   retrieval_mode: string;
+  search_models?: { rerank?: { status: string } | null; embedding?: { status: string }[] };
   embedding_provider: string | null;
   embedding_model: string | null;
   embedding_dimension: number | null;
@@ -52,6 +53,7 @@ type RetrievedChunk = {
   char_end: number;
   heading_path: string | null;
   page_number?: number | null;
+  source_locations?: { block_type: string }[];
 };
 type Retrieval = {
   trace: QueryTrace;
@@ -392,7 +394,7 @@ export function RetrievalPanel({
       r.chunk.heading_path,
       r.chunk.page_number && `第 ${r.chunk.page_number} 页`,
       r.chunk.version_number && `v${r.chunk.version_number}`,
-      `片段 ${r.chunk.ordinal + 1}`,
+      ({ visual_page: "原页", visual_crop: "局部图", visual_image: "图片" } as Record<string, string>)[r.chunk.source_locations?.[0]?.block_type ?? ""] ?? `片段 ${r.chunk.ordinal + 1}`,
     ]
       .filter(Boolean)
       .join(" · ");
@@ -506,6 +508,8 @@ export function RetrievalPanel({
                 <ChevronRight size={14} />
               </button>
             </div>
+            {retrieval.trace.search_models?.rerank?.status === "unavailable" && <p>本次未能重排，已保留检索顺序。</p>}
+            {retrieval.trace.retrieval_mode === "hybrid" && retrieval.trace.search_models?.embedding?.some(e => ["incompatible", "unavailable"].includes(e.status)) && <p>部分文档仅按关键词检索。</p>}
             {retrieval.trace.retrieval_mode.endsWith("_fallback") && <p>本次仅使用关键词检索。</p>}
             {!results.length && (
               <p className="kb-empty">没有匹配的片段，试试其他关键词{ids.length ? "或扩大检索范围" : ""}。</p>
@@ -524,7 +528,7 @@ export function RetrievalPanel({
                         {r.filename}
                       </b>
                       <small>{location(r)}</small>
-                      <span>{r.chunk.text}</span>
+                      <span>{r.chunk.text || "查看原图"}</span>
                     </span>
                   </button>
                   <div className="kb-line">
@@ -556,7 +560,7 @@ export function RetrievalPanel({
             <>
               <h3>{item.filename}</h3>
               <small>{location(item)}</small>
-              <p>{item.chunk.text}</p>
+              <p>{item.chunk.text || "查看原图"}</p>
               <button id="kb-read" onClick={() => original(item, "kb-read")}>
                 查看完整原文
                 <ArrowUpRight size={15} />

@@ -179,8 +179,8 @@ def test_docx_recovers_dispatch_and_keeps_retrieval_offsets(direct, monkeypatch)
     from app import main
 
     owner, outsider, db, identity, kb, storage, _, _ = direct
-    db.add(UsagePolicy(account_id=UUID(identity["user"]["id"]), capability="embedding_tokens",
-                       unit="tokens", unit_size=1000, credits_per_unit=1))
+    from app.models import KnowledgeBase
+    db.get(KnowledgeBase, kb).search_mode = "economy"
     db.commit()
     word = WordDocument()
     word.add_heading("Reference section", level=1)
@@ -207,19 +207,10 @@ def test_docx_recovers_dispatch_and_keeps_retrieval_offsets(direct, monkeypatch)
     with Session(db.get_bind()) as worker:
         pipeline._process_document(tasks.process_document, worker, UUID(scheduled[0]), None)
 
-    def fake_embed(texts, *, batch_start, batch_success, **_):
-        batch_start()
-        result = [[1.0] + [0.0] * 1023 for _ in texts]
-        batch_success(0, result)
-        return result
-
-    monkeypatch.setattr(pipeline, "OpenAICompatibleEmbeddingProvider", lambda: SimpleNamespace(embed_texts=fake_embed))
-    monkeypatch.setattr("app.knowledge.retrieval.OpenAICompatibleEmbeddingProvider",
-                        lambda: SimpleNamespace(status=SimpleNamespace(configured=False, provider=None, model=None)))
-    tasks.embed_document.run(*vectors[0])
+    assert not vectors
     status = owner.get(f"/uploads/{identifier}").json()
     assert status["document_status"] == "ready"
-    assert status["job_id"] == vectors[0][1]
+    assert status["job_id"] == scheduled[0]
 
     response = owner.post(f"/knowledge-bases/{kb}/retrieval", json={"query": "orchid"})
     assert response.status_code == 200, response.text
@@ -229,15 +220,14 @@ def test_docx_recovers_dispatch_and_keeps_retrieval_offsets(direct, monkeypatch)
     assert preview["parsed_text"][chunk["char_start"]:chunk["char_end"]] == chunk["text"]
     assert "Orchid checkpoint phrase." in chunk["text"]
     assert outsider.post(f"/knowledge-bases/{kb}/retrieval", json={"query": "orchid"}).status_code == 404
-    assert db.scalar(select(func.count()).select_from(UsageEvent)) == 1
+    assert db.scalar(select(func.count()).select_from(UsageEvent)) == 0
 
 
 @pytest.mark.parametrize("outcome", ["recover", "exhaust", "cancel", "delete", "settlement_error"])
 def test_upload_embedding_retry_progress_and_billing(direct, monkeypatch, outcome):
     from decimal import Decimal
     import httpx
-    from app.infra.config import Settings
-    from app.knowledge.ingestion.embedding import EmbeddingProviderError, OpenAICompatibleEmbeddingProvider
+    from app.knowledge.ingestion.embedding import EmbeddingProviderError
     from app.infra.upstream_retries import RetryBudget
 
     owner, outsider, db, identity, kb, storage, _, _ = direct
@@ -265,9 +255,10 @@ def test_upload_embedding_retry_progress_and_billing(direct, monkeypatch, outcom
     job_id = job.id
     balance = db.get(UserCreditAccount, account_id).balance
 
-    settings = Settings(embedding_base_url="https://embedding.invalid", embedding_api_key="test",
-                        embedding_model="test-model")
-    monkeypatch.setattr(pipeline, "OpenAICompatibleEmbeddingProvider", lambda: OpenAICompatibleEmbeddingProvider(settings))
+    from test_unified_retrieval import configure, select_default
+    model, _ = configure(db, monkeypatch, "embedding", dimension=1024)
+    model.prices = {"embedding": {"unit": "tokens", "unit_size": 1000, "credits_per_unit": "1", "enabled": True}}
+    select_default(db, "embedding", model.id)
     monkeypatch.setattr(pipeline, "SessionLocal", lambda: Session(db.get_bind()))
     dispatched = []
     monkeypatch.setattr(tasks.embed_document, "delay", lambda *args: dispatched.append(args))
@@ -300,7 +291,7 @@ def test_upload_embedding_retry_progress_and_billing(direct, monkeypatch, outcom
             outcome == "recover" and len(calls) <= 4
         ):
             return httpx.Response(429, json={"error": "private provider response"})
-        return httpx.Response(200, json={"data": [
+        return httpx.Response(200, json={"usage": {"input_tokens": len(inputs)*10}, "data": [
             {"index": i, "embedding": [float(text)] + [0.0] * 1023}
             for i, text in reversed(list(enumerate(inputs)))
         ]})
@@ -308,13 +299,14 @@ def test_upload_embedding_retry_progress_and_billing(direct, monkeypatch, outcom
     monkeypatch.setattr(httpx, "post", post)
     monkeypatch.setattr(RetryBudget, "wait", wait)
     if outcome == "settlement_error":
-        settle_usage = pipeline.settle_usage
+        from app.knowledge import search_usage
+        settle_usage = search_usage.settle_measured
         def fail_settlement(*_, **__):
             raise RuntimeError("database write failed")
-        monkeypatch.setattr(pipeline, "settle_usage", fail_settlement)
+        monkeypatch.setattr(search_usage, "settle_measured", fail_settlement)
         with pytest.raises(RuntimeError, match="database write failed"):
             tasks.embed_document.run(doc_id, job_id)
-        monkeypatch.setattr(pipeline, "settle_usage", settle_usage)
+        monkeypatch.setattr(search_usage, "settle_measured", settle_usage)
     elif outcome == "exhaust":
         with pytest.raises(EmbeddingProviderError):
             tasks.embed_document.run(doc_id, job_id)
@@ -322,6 +314,12 @@ def test_upload_embedding_retry_progress_and_billing(direct, monkeypatch, outcom
         tasks.embed_document.run(doc_id, job_id)
     tasks.embed_document.run(doc_id, job_id)
 
+    if outcome == "settlement_error":
+        assert calls == ["0"]
+        assert owner.post(f"/jobs/{job_id}/retry").status_code == 409
+        assert db.get(UserCreditAccount, account_id).balance == balance
+        assert not list(db.scalars(select(UsageEvent).where(UsageEvent.request_id == job_id)))
+        return
     assert calls == ["0"] + ["20"] * (4 if outcome in ("recover", "exhaust") else 1)
     retries = {"recover": 3, "exhaust": 3, "cancel": 1, "delete": 1}.get(outcome, 0)
     assert seen == [{"number": n, "maximum": 3} for n in range(1, retries + 1)]
@@ -337,17 +335,13 @@ def test_upload_embedding_retry_progress_and_billing(direct, monkeypatch, outcom
         assert listed["job"]["id"] == str(job_id)
     assert db.get(IngestionJob, job_id).retry_progress is None
     assert db.get(UserCreditAccount, account_id).balance == balance - (
-        Decimal("0.2100") if outcome == "recover" else 0)
-    keys = list(db.scalars(select(CreditLedgerEntry.idempotency_key).where(
-        CreditLedgerEntry.idempotency_key.like(f"usage:{job_id}:%"))))
-    expected_keys = [f"usage:{job_id}:{suffix}" for suffix in ("hold", "release")]
-    if outcome == "recover":
-        expected_keys.append(f"usage:{job_id}:embedding:charge")
-    assert sorted(keys) == sorted(expected_keys)
-    assert len(list(db.scalars(select(UsageEvent).where(UsageEvent.request_id == job_id)))) == (outcome == "recover")
+        Decimal("0.2100") if outcome == "recover" else Decimal("0.2000"))
+    events = list(db.scalars(select(UsageEvent).where(UsageEvent.request_id == job_id)))
+    assert sorted(e.units for e in events) == ([10, 200] if outcome == "recover" else [200])
     chunks = db.scalars(select(Chunk).where(Chunk.document_id == doc_id).order_by(Chunk.ordinal)).all()
-    persisted_count = 21 if outcome in ("recover", "settlement_error") else 20
-    assert [c.embedding[0] if c.embedding is not None else None for c in chunks] == (
+    persisted_count = 21 if outcome == "recover" else 20
+    vectors = [c.catalog_embedding if outcome == "recover" else c.pending_embedding for c in chunks]
+    assert [v[0] if v is not None else None for v in vectors] == (
         list(range(persisted_count)) + [None] * (21 - persisted_count))
     assert [c.embedding_status for c in chunks] == (
         [EmbeddingStatus.READY] * persisted_count + [EmbeddingStatus.FAILED] * (21 - persisted_count))
@@ -365,15 +359,6 @@ def test_upload_embedding_retry_progress_and_billing(direct, monkeypatch, outcom
         assert db.get(UserCreditAccount, account_id).balance == balance - Decimal("0.2100")
     elif outcome == "delete":
         assert owner.post(f"/jobs/{job_id}/retry").status_code == 409
-    elif outcome == "settlement_error":
-        manual = owner.post(f"/jobs/{job_id}/retry")
-        assert manual.status_code == 202
-        tasks.embed_document.run(doc_id, manual.json()["id"])
-        assert calls == ["0", "20"]
-        assert owner.get(f"/uploads/{upload_id}").json()["document_status"] == "ready"
-        db.expire_all()
-        assert db.get(UserCreditAccount, account_id).balance == balance - Decimal("0.2100")
-        assert len(list(db.scalars(select(UsageEvent).where(UsageEvent.request_id == job_id)))) == 1
 
 
 def test_encrypted_pdf_replacement_keeps_current_bytes_and_document_id(direct):

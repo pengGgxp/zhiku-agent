@@ -1,6 +1,7 @@
 """只为已确认的原件版本补建向量，沿用入库任务的检查点和结算。"""
 import hashlib
 import json
+from pathlib import Path
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -9,13 +10,14 @@ from sqlalchemy import func, select
 from app.billing.amounts import amount, decimal_string, exact_charge
 from app.billing.catalog_prices import resolve_model_quote
 from app.billing.credits import CreditError, authorization_hold_amount, ensure_account
-from app.billing.workspace import context_for_workspace, multiplier, resolve_prices
+from app.billing.workspace import context_for_workspace, multiplier
 from app.model_catalog.providers import lock_model_admission
 from app.models import Chunk, Document, DocumentStatus, IngestionJob, JobState, KnowledgeBase
 from app.operations.audit_log import record_audit
 from app.tasks import embed_document
+from ..visual import PAGED, original_pdf, page_chunks, visual_kind, visual_model
 from .embedding import EmbeddingConfigurationError, OpenAICompatibleEmbeddingProvider
-from .embedding_space import legacy_space, managed_route, space_key
+from .embedding_space import managed_route, space_key
 from .failures import safe_job_failure
 from .jobs import dispatch_pending, job_matches_original
 
@@ -30,13 +32,9 @@ def quote_space(db, account_id, target):
             price = resolve_model_quote(db, account_id, UUID(target["model_id"]), "embedding",
                 mapping_id=UUID(target["mapping_id"]), context=context)
         else:
-            legacy = legacy_space(OpenAICompatibleEmbeddingProvider())
-            if target and legacy != target:
-                raise EmbeddingConfigurationError("索引空间已变更")
-            target = legacy
-            price = resolve_prices(db, account_id, ("embedding_tokens",), context=context)["embedding_tokens"]
+            raise EmbeddingConfigurationError("请在后台配置向量模型")
     except EmbeddingConfigurationError as exc:
-        raise HTTPException(503, "智能检索暂不可用，请联系管理员") from exc
+        raise HTTPException(503, "高级检索暂不可用，请联系管理员") from exc
     return target, price, multiplier(context)
 
 
@@ -93,12 +91,27 @@ def upgrade(db, access, library_id, payload, request):
             quotes[key] = quote_space(db, library.account_id, target)
         descriptor, price, factor = quotes[key]
         total, missing, pending = counts[doc.id]
-        units = (missing or 0) if descriptor["type"] == "managed" else total
+        multimodal = visual_model(descriptor["upstream_model"])
+        if Path(doc.filename).suffix.lower() in PAGED:
+            if not multimodal:
+                raise HTTPException(503, "图文检索暂不可用，请联系管理员")
+            pages = [c for c in doc.chunks if visual_kind(c)]
+            if not pages:
+                try:
+                    _, pages = page_chunks(original_pdf(doc), doc.filename)
+                except Exception as exc:
+                    raise HTTPException(409, "原件暂时无法分页，请核对文件后重试") from exc
+            remaining = [c for c in pages if c.pending_embedding is None]
+            pending = len(remaining)
+            # 用两种模型实测的平均图片用量估算；结算以响应中的实际用量为准。
+            image_tokens = 945 if descriptor["upstream_model"].startswith("qwen3-vl-embedding") else 402
+            missing = sum(image_tokens + (min(len(c.text), 1700)+2)//3 for c in remaining)
+        units = missing or 0
         if price["unit"] == "requests":
-            size = OpenAICompatibleEmbeddingProvider.MAX_BATCH_SIZE
+            size = 1 if multimodal else OpenAICompatibleEmbeddingProvider.MAX_BATCH_SIZE
             units = (pending + size - 1) // size
         estimate += amount(exact_charge(units, price) * factor)
-        if descriptor["type"] == "legacy" or (units and exact_charge(1, price)):
+        if (units and exact_charge(1, price)):
             hold = authorization_hold_amount()
         versions.append((doc.id, doc.original_revision, doc.content_hash, old.id if old else None,
                          space_key(descriptor), units, price, factor))

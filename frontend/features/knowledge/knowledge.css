@@ -86,6 +86,9 @@
   box-shadow: 0 2px var(--ink);
   border-radius: 0;
 }
+.kb-colors {
+  margin-bottom: 12px;
+}
 .kb-colors button {
   width: 19px;
   height: 19px;
@@ -199,9 +202,107 @@
 .kb-field > form {
   grid-column: 2/-1;
 }
-.kb-config details summary.kb-field {
-  display: grid;
-  justify-content: normal;
+.kb-config .kb-search-setting p, .kb-search-setting > span:first-child {
+  font-size: 13px;
+}
+.kb-config .kb-search-setting p {
+  margin-top: 4px;
+}
+.kb-mode-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+.kb-config .kb-search-setting button.secondary {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--ink);
+  padding: 8px 14px;
+  font-size: 14px;
+}
+.kb-mode {
+  border: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+.kb-mode legend, .kb-mode label, .kb-upgrade strong, .kb-upgrade dd {
+  font-size: 14px;
+  font-weight: 600;
+}
+.kb-mode label {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+.kb-mode label:hover {
+  background: var(--surface-muted);
+}
+.modal-form .kb-mode input[type="radio"] {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  margin: 2px 0 0;
+  accent-color: var(--ink);
+}
+.kb-mode small, .kb-mode p, .kb-upgrade p:not(.form-error), .kb-optional summary {
+  display: block;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 400;
+  margin: 12px 0 0;
+}
+.kb-mode small {
+  margin-top: 4px;
+}
+.kb-optional summary {
+  display: list-item;
+  cursor: pointer;
+  padding: 10px 0;
+  margin: 4px 0 8px;
+}
+.kb-optional label {
+  display: block;
+  font-size: 13px;
+  margin-bottom: 16px;
+}
+.kb-upgrade {
+  overflow-wrap: anywhere;
+}
+.kb-upgrade dl {
+  margin: 4px 0 0;
+}
+.kb-upgrade dl > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.kb-upgrade dt {
+  flex: none;
+  color: var(--muted);
+}
+.kb-upgrade dd {
+  margin: 0;
+  text-align: right;
+}
+.kb-upgrade .kb-cost {
+  font-size: 19px;
+  font-variant-numeric: tabular-nums;
+}
+.kb-upgrade p.kb-irreversible:not(.form-error) {
+  color: var(--ink);
+  font-size: 14px;
+}
+.kb-upgrade .modal-footer {
+  margin-top: 16px;
 }
 .kb-field footer {
   justify-content: flex-end;
@@ -520,6 +621,15 @@
   .kb-config .kb-field {
     grid-template-columns: 62px minmax(0, 1fr) auto;
     gap: 6px;
+  }
+  .kb-config .kb-search-setting {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .kb-search-setting > span {
+    grid-column: 1/-1;
+  }
+  .kb-config .kb-search-setting :is(button.secondary, a), .kb-optional summary {
+    min-height: 44px;
   }
   .kb-reader header.kb-line {
     padding: 6px;

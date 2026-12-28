@@ -19,6 +19,7 @@ from app.files.image_reading import model_image_message
 from app.infra.upstream_retries import retry_activity
 from app.integrations.mcp_connection_tool import NAME as MCP_CONNECTION_TOOL
 from app.integrations.plugins.authoring import NAME as PLUGIN_PREVIEW_TOOL
+from ..knowledge.page_reading import PAGE_TOOL, read_page
 from ..knowledge.tools import LABELS as KNOWLEDGE_TOOL_LABELS
 from .tool_errors import tool_outcome
 
@@ -137,6 +138,8 @@ def stream_retrieval_agent(
             extension_tools = (extensions.model_tools(state["messages"]) if extensions and hasattr(extensions, "model_tools")
                 else extensions.tools if extensions else [])
             tools = [DISCOVER_TOOL, SEARCH_TOOL] + extension_tools + (search.tools if search else [])
+            if any(item.get("page_number") for item in state.get("citations", [])):
+                tools.append(PAGE_TOOL)
         if context_manager and context_manager.config.thinking.supports_tools:
             from .conversation_context import HISTORY_TOOL
             from .tools import PLAN_TOOL, RESULT_TOOL
@@ -340,9 +343,9 @@ def stream_retrieval_agent(
                          "更新任务计划" if call.name == "update_plan" else
                          "读取工具结果" if call.name == "read_tool_result" else
                          "回查早期对话" if call.name == "read_conversation_history" else
-                         "知识库检索" if call.name == "search_knowledge_base"
+                         "查看知识库原页" if call.name == "read_knowledge_page" else "知识库检索" if call.name == "search_knowledge_base"
                          else extensions.label(call.name, call.arguments) if extensions else "工具")
-                kind = ("knowledge" if call.name in ("discover_knowledge_bases", "search_knowledge_base", *KNOWLEDGE_TOOL_LABELS) else
+                kind = ("knowledge" if call.name in ("discover_knowledge_bases", "search_knowledge_base", "read_knowledge_page", *KNOWLEDGE_TOOL_LABELS) else
                         "skill" if call.name in ("load_skill", "read_skill_resource", "read_skill_file")
                          else "tool" if call.name in FILE_TOOL_NAMES or call.name in (MCP_CONNECTION_TOOL, PLUGIN_PREVIEW_TOOL) else "mcp")
                 activity = {"call_id": f"tool-{state['steps']}-{call.id}", "name": call.name, "label": label,
@@ -418,6 +421,9 @@ def stream_retrieval_agent(
                     with retry_activity(check_active, write, activity, finish=False):
                         from .tools import update_plan
                         executable = invoke_tool(lambda: (
+                            read_page(db, access, context_manager.config if context_manager else getattr(provider, "config", None),
+                                      citations, call.arguments)
+                            if call.name == "read_knowledge_page" else
                             update_plan(call.arguments) if call.name == "update_plan" else
                             context_manager.read_result(call.arguments)
                             if context_manager and call.name == "read_tool_result" else
@@ -447,6 +453,11 @@ def stream_retrieval_agent(
                             if extensions:
                                 extensions.verified_citations = list(citations.values())
                             write(("sources", {"citations": list(citations.values()), "traces": traces}))
+                    if call.name == "read_knowledge_page" and image_result:
+                        citations.update({item["chunk_id"]: item for item in result["evidence"]})
+                        if extensions:
+                            extensions.verified_citations = list(citations.values())
+                        write(("sources", {"citations": list(citations.values()), "traces": traces}))
                     record, event = build_tool_result(call, result, label=label, kind=kind, activity=activity)
                     tool_results.append(record)
                     emit_tool_result(event, result)
@@ -535,6 +546,7 @@ def stream_retrieval_agent(
                 found: list[tuple[float, dict[str, Any]]] = []
                 retrieval_errors = []
                 retrieval_modes = {}
+                limitations = set()
                 for knowledge_base_id in search_ids:
                     check_active()
                     try:
@@ -560,6 +572,11 @@ def stream_retrieval_agent(
                         continue
                     check_active()
                     retrieval_modes[str(knowledge_base_id)] = getattr(retrieval.trace, "retrieval_mode", None)
+                    models = getattr(retrieval.trace, "search_models", None) or {}
+                    if any(item["status"] not in ("complete", "usage_missing") for item in models.get("embedding", [])):
+                        limitations.add("部分语义索引不可用，不能据此排除其他相关页面。")
+                    if models.get("rerank") and models["rerank"]["status"] not in ("complete", "usage_missing"):
+                        limitations.add("模型重排不可用，已保留召回顺序。")
                     traces.append({
                         "id": str(retrieval.trace.id),
                         "knowledge_base_id": str(knowledge_base_id),
@@ -598,7 +615,8 @@ def stream_retrieval_agent(
                     "knowledge_base_ids": [str(identifier) for identifier in search_ids],
                     "evidence": all_evidence,
                     "retrieval_modes": retrieval_modes,
-                    "search_hint": "经济文档只匹配关键词，即使在混合检索中也是如此。可换用原文关键词或读取原件，不要自行升级。",
+                    **({"limitations": sorted(limitations)} if limitations else {}),
+                    "search_hint": "经济文档只匹配关键词，即使在混合检索中也是如此。可换用原文关键词或读取原件，不要自行升级。图表和扫描件请用 read_knowledge_page 查看原页后回答，未核对时不要猜测。",
                     "result_count": len(all_evidence),
                     "notice": "保留原排序的 top_k 候选，按模型预算分页展示，未改写原文位置",
                     **({"errors": retrieval_errors} if retrieval_errors else {}),
@@ -668,8 +686,8 @@ def stream_retrieval_agent(
                     for call in result.get("tool_calls", []):
                         yield "tool_call", {
                             "call_id": f"tool-{result['steps']}-{call.id}", "name": call.name, "status": "waiting",
-                             "kind": "web" if call.name in ("web_search", "web_fetch") else "knowledge" if call.name in ("discover_knowledge_bases", "search_knowledge_base", *KNOWLEDGE_TOOL_LABELS) else "skill" if call.name in ("load_skill", "read_skill_resource", "read_skill_file") else "tool" if call.name in FILE_TOOL_NAMES or call.name in (MCP_CONNECTION_TOOL, PLUGIN_PREVIEW_TOOL) else "mcp",
-                            "label": "搜索网页" if call.name == "web_search" else "阅读网页" if call.name == "web_fetch" else "发现知识库" if call.name == "discover_knowledge_bases" else "回查早期对话" if call.name == "read_conversation_history" else "知识库检索" if call.name == "search_knowledge_base" else extensions.label(call.name, call.arguments) if extensions else call.name,
+                             "kind": "web" if call.name in ("web_search", "web_fetch") else "knowledge" if call.name in ("discover_knowledge_bases", "search_knowledge_base", "read_knowledge_page", *KNOWLEDGE_TOOL_LABELS) else "skill" if call.name in ("load_skill", "read_skill_resource", "read_skill_file") else "tool" if call.name in FILE_TOOL_NAMES or call.name in (MCP_CONNECTION_TOOL, PLUGIN_PREVIEW_TOOL) else "mcp",
+                            "label": "搜索网页" if call.name == "web_search" else "阅读网页" if call.name == "web_fetch" else "发现知识库" if call.name == "discover_knowledge_bases" else "回查早期对话" if call.name == "read_conversation_history" else "查看知识库原页" if call.name == "read_knowledge_page" else "知识库检索" if call.name == "search_knowledge_base" else extensions.label(call.name, call.arguments) if extensions else call.name,
                         }
         if not result.get("tool_calls") and not result.get("steering_pending"):
             break

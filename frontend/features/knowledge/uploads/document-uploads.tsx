@@ -632,7 +632,7 @@ export function DocumentUploadProvider({ children }: { children: ReactNode }) {
             <strong>{dialog.destination.name}</strong>
           </div>
           <small>{dialog.destination.search_mode === "smart"
-            ? "智能模式 · 向量化和模型重排按用量计费"
+            ? "高级模式 · 向量化和模型重排按用量计费"
             : "经济模式 · 仅关键词检索，解析、存储和问答仍按用量计费"}</small>
           <label className={`dropzone ${selected.length ? "has-file" : ""}`} onDragOver={e => e.preventDefault()} onDrop={e => {
             e.preventDefault(); if (preparing) return;
@@ -644,7 +644,7 @@ export function DocumentUploadProvider({ children }: { children: ReactNode }) {
               onChange={e => { void choose(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
             <span className="upload-symbol"><Upload size={22} /></span>
             <strong>{preparing ? "正在整理文件" : selected.length ? `待上传 ${selected.length} 个文档` : "选择文件或拖拽到此处"}</strong>
-            <span className="dropzone-formats">PDF、DOCX、MD、TXT、HTML、CSV、XLSX{!dialog.destination.replacement && "、ZIP"}</span>
+            <span className="dropzone-formats">PDF、PPT、PPTX、DOCX、图片、MD、TXT、HTML、CSV、XLSX{!dialog.destination.replacement && "、ZIP"}</span>
             <small>单文件最大 200 MiB{!dialog.destination.replacement && " · 每批最多 200 个文档、500 MiB"}</small>
           </label>
           {preparing && <p className="upload-preparing" role="status"><Loader2 size={16} className="spin" />正在检查文档和压缩包</p>}

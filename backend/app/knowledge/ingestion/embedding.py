@@ -1,12 +1,12 @@
 import math
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import quote as url_quote
 
 import httpx
 
-from app.infra.config import Settings, get_settings
+from ..visual import measured_input, visual_model, native_url
 from app.infra.upstream_retries import RetryBudget, RetryPolicy, TRANSIENT_STATUS, retry_after
 
 
@@ -54,10 +54,7 @@ class OpenAICompatibleEmbeddingProvider:
     # A conservative limit also accepted by the configured DashScope endpoint.
     MAX_BATCH_SIZE = 20
 
-    def __init__(self, settings: Settings | None = None, quote: Any | None = None):
-        self.settings = settings or get_settings()
-        # route-sol 的 RoutingQuote 只在本次调用内存中携带密钥；旧环境调用
-        # 仍完全沿用 Settings，不把供应商凭据写入文档或任务。
+    def __init__(self, quote: Any):
         self.quote = quote
         self.last_input_tokens: int | None = None
 
@@ -70,26 +67,24 @@ class OpenAICompatibleEmbeddingProvider:
 
     @property
     def _base_url(self) -> str | None:
-        return self.settings.embedding_base_url if self.quote is None else self._quote_value("base_url")
+        return self._quote_value("base_url")
 
     @property
     def _api_key(self) -> str | None:
         value = self._quote_value("api_key")
-        if self.quote is not None:
-            return value.get_secret_value() if hasattr(value, "get_secret_value") else str(value) if value else None
-        return self.settings.embedding_api_key.get_secret_value() if self.settings.embedding_api_key else None
+        return value.get_secret_value() if hasattr(value, "get_secret_value") else value
 
     @property
     def _model(self) -> str | None:
-        return self.settings.embedding_model if self.quote is None else self._quote_value("provider_model")
+        return self._quote_value("provider_model")
 
     @property
     def _dimension(self) -> int:
-        return self.settings.embedding_dimension if self.quote is None else self._quote_value("dimension")
+        return self._quote_value("dimension")
 
     @property
     def _timeout(self) -> float:
-        return self._quote_value("timeout_seconds", self.settings.embedding_timeout_seconds)
+        return self._quote_value("timeout_seconds", 30.0)
 
     @property
     def status(self) -> EmbeddingStatus:
@@ -100,21 +95,23 @@ class OpenAICompatibleEmbeddingProvider:
             dimension=self._dimension,
         )
 
-    def embed_texts(self, texts: list[str], *, retry_policy: RetryPolicy | None = None,
+    def embed_texts(self, texts: list[str | Callable[[], dict]], *, retry_policy: RetryPolicy | None = None,
                     retry_progress=None, batch_start=None, batch_rejected=None,
                     batch_success=None) -> list[list[float]]:
         if not texts:
             return []
         if not self.status.configured:
             raise EmbeddingConfigurationError(
-                "Embedding is not configured. Set EMBEDDING_BASE_URL, "
-                "EMBEDDING_API_KEY, and EMBEDDING_MODEL."
+                "请在后台配置向量模型"
             )
 
+        size = 1 if visual_model(self._model) else self.MAX_BATCH_SIZE
         vectors = []
         wait_remaining = INGESTION_WAIT_SECONDS
-        for offset in range(0, len(texts), self.MAX_BATCH_SIZE):
-            batch = texts[offset:offset + self.MAX_BATCH_SIZE]
+        for offset in range(0, len(texts), size):
+            batch = texts[offset:offset + size]
+            if callable(batch[0]):
+                batch = [batch[0]()]
             if retry_policy is None:
                 result = self._embed_batch(batch)
             else:
@@ -130,8 +127,7 @@ class OpenAICompatibleEmbeddingProvider:
         """Embed one provider-sized batch without layering another retry policy."""
         if not self.status.configured:
             raise EmbeddingConfigurationError(
-                "Embedding is not configured. Set EMBEDDING_BASE_URL, "
-                "EMBEDDING_API_KEY, and EMBEDDING_MODEL."
+                "请在后台配置向量模型"
             )
         if not texts:
             return []
@@ -179,7 +175,7 @@ class OpenAICompatibleEmbeddingProvider:
             waited += time.monotonic() - started
         raise failure
 
-    def _embed_batch(self, texts: list[str], *, timeout: float | None = None) -> list[list[float]]:
+    def _embed_batch(self, texts: list[str | dict], *, timeout: float | None = None) -> list[list[float]]:
         self.last_input_tokens = None
         base_url = self._base_url or ""
         url = self._embeddings_url(base_url)
@@ -189,7 +185,16 @@ class OpenAICompatibleEmbeddingProvider:
         }
         payload = {"model": self._model, "input": texts}
         gemini = self._quote_value("api_protocol") in {"gemini", "gemini_embeddings"}
-        if gemini:
+        visual = visual_model(self._model)
+        if visual:
+            url = native_url(base_url, "embeddings/multimodal-embedding/multimodal-embedding")
+            contents = [value if isinstance(value, dict) else {"text": value} for value in texts]
+            params = {}
+            if self._model.startswith("qwen3-vl-embedding") and len(contents[0]) == 2:
+                contents = [{key: value} for key, value in contents[0].items()]
+                params["enable_fusion"] = True
+            payload = {"model": self._model, "input": {"contents": contents}, "parameters": params}
+        elif gemini:
             model = "models/" + url_quote(self._model.removeprefix("models/"), safe="")
             root = base_url.rstrip("/")
             if "/models/" in root:
@@ -241,15 +246,14 @@ class OpenAICompatibleEmbeddingProvider:
         except ValueError as exc:
             raise EmbeddingProviderError("Embedding provider returned invalid JSON", uncertain=True) from exc
         try:
+            if visual and isinstance(body, dict) and isinstance(body.get("output"), dict):
+                body["data"] = body["output"].get("embeddings")
             if gemini and isinstance(body, dict) and isinstance(body.get("embeddings"), list):
                 body = {**body, "data": [{"index": index, "embedding": row.get("values")}
                     for index, row in enumerate(body["embeddings"]) if isinstance(row, dict)]}
             vectors = self._parse_embeddings(body, expected_count=len(texts))
             usage = body.get("usage") or body.get("usageMetadata")
-            if isinstance(usage, dict):
-                self.last_input_tokens = next((usage[key] for key in (
-                    "input_tokens", "prompt_tokens", "total_tokens", "promptTokenCount", "totalTokenCount")
-                    if type(usage.get(key)) is int and 0 <= usage[key] <= 2_147_483_647), None)
+            self.last_input_tokens = measured_input(usage)
             return vectors
         except EmbeddingProviderError as exc:
             exc.uncertain = True
