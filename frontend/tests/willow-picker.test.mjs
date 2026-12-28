@@ -26,24 +26,15 @@ test("聊天选择弹窗和独立资源页挂载同一个 ResourceLibrary", () =
     "聊天弹窗不再挂载旧浏览器或其样式");
 });
 
-test("选择模式保留目录浏览、搜索和列表/网格切换", () => {
-  assert.match(library, /export function ResourceLibrary\(\{ select \}/);
-  assert.match(library, /const grid = view === "grid"/, "选择模式与资源页共用列表/网格布局状态");
-  assert.match(library, /<div className="resource-view-switch" role="group" aria-label="浏览方式">/,
-    "选择模式可切换网格和列表");
-  assert.match(library, /\{search\}\{sourceFilter\}/, "选择模式保留搜索和来源筛选");
-  assert.match(library, /if \(item\.kind === "directory"\) \{ navigateTo\(item\.path\); return; \}/,
-    "目录通过共用导航逻辑打开");
-  assert.match(library, /select && <div className="workspace-address-bar resource-picker-address">/,
-    "选择模式保留返回上级和面包屑导航");
-  assert.match(library, /aria-label="当前路径"/, "选择模式路径可以读出并逐级返回");
-  assert.match(library, /\(select \|\| query \|\| source\) && <div className="resource-browser-summary"/,
-    "选择模式显示真实筛选状态和数量");
+test("两个入口共用实际浏览布局，不分叉路径栏和文件行", () => {
+  assert.match(library, /className="resource-library workspace-explorer"/);
+  assert.equal(library.match(/className=\{`workspace-address-bar/g)?.length, 1);
+  assert.doesNotMatch(library, /resource-picker-v2|resource-picker-address/);
 });
 
 test("选择前为直列资源登记 ID；管理操作只在独立资源页显示", () => {
   const open = block("async function open(item: Item)");
-  assert.match(open, /if \(select\)[\s\S]*await select\(await ensureLinked\(item\)\)/,
+  assert.match(open, /if \(select\)[\s\S]*await ensureLinked\(item\)[\s\S]*activeBrowse.current === browseKey\) await select\(file\)/,
     "选择回调拿到已登记资源");
   assert.match(library, /const value = await linkResourceByPath\(item\.path\)/);
   assert.match(library, /\{!select && <>\s*<div className="workspace-file-commands">/,

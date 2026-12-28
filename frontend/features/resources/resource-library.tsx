@@ -21,7 +21,7 @@ import { StoragePanel } from "./storage-panel";
 import { SpaceFiles } from "./space-files";
 import { useResourceFilePreview } from "./resource-file-link";
 import { FilterMenu } from "../../components/ui/filter-menu";
-import { Motion, springChoice } from "../../components/ui/motion";
+
 import { workspaceFileId } from "./workspace-file-link";
 import { ResourceGridSkeleton, ResourceListSkeleton } from "./resource-skeletons";
 import { directDownload, linkResourceByPath } from "./direct-file";
@@ -43,16 +43,12 @@ type FileItem = DirectResourceFile & { kind: "file"; name: string };
 type Item = FileItem | { kind: "directory"; name: string; path: string; revision?: string; updated_at?: string; size_bytes?: number; content_type?: string };
 type DeletePreview = { paths: string[]; files: number; directories: number; confirmation: string };
 type BrowseResponse = {
-  mode?: PageMode; items: (Item | ResourceFile)[]; has_more: boolean; total?: number;
+  mode?: PageMode; items: Item[]; has_more: boolean; total?: number;
   next_cursor?: string | null; breadcrumbs?: { name: string; path: string }[];
 };
 type FileConflict = { path: string; kind: string; revision?: string; replaceable?: boolean };
 type ConflictChoice = "keep_both" | "replace";
 const sources: Record<string, string> = { chat_upload: "对话上传", resource_upload: "文件上传", model_output: "模型生成", platform: "平台 Skill" };
-function normalizePickerRows(items: (Item | ResourceFile)[]): Item[] {
-  return items.map(item => "kind" in item && item.kind === "directory" ? item as Item
-    : ({ ...item, kind: "file" as const, name: item.path.split("/").pop() || item.path } as Item));
-}
 function itemType(item: Item) {
   if (item.kind === "directory") return "文件夹";
   const extension = item.name.includes(".") ? item.name.split(".").pop()?.toLowerCase() : "";
@@ -166,12 +162,12 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
       return;
     }
     touchPress.current = null;
-    if (!select && !selectionMode && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+    if (!selectionMode && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
         (event.target as HTMLElement).closest(".resource-item-name")) { void open(item); return; }
     selectItem(item, selectionMode ? { ctrlKey: true, metaKey: false, shiftKey: event.shiftKey } : event);
   }
   useEffect(() => () => cancelLongPress(), []);
-  const canWrite = true, scope = session?.user.id ?? "";
+  const picker = Boolean(select), canWrite = !picker, scope = session?.user.id ?? "";
   const uploads = useResourceTransfers(scope, () => load(undefined, false, false));
   const linkedFile = useResourceFilePreview(scope);
   const openLinkedFile = linkedFile.open;
@@ -181,8 +177,8 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
     if (id) void openLinkedFile(id);
   }, [select, session?.user.id, openLinkedFile]);
   // 默认排序读取 OSS 当前层完整列表；按名称浏览仍支持按原游标逐页加载。
-  const direct = !select && !query.trim() && !source && sort !== "updated_at";
-  const browseTarget = (): BrowseTarget => ({ direct, path, query, source, sort, select: Boolean(select) });
+  const direct = !query.trim() && !source && sort !== "updated_at";
+  const browseTarget = (): BrowseTarget => ({ direct, path, query, source, sort, select: picker });
   const browseKey = browseGroup(browseTarget(), scope);
   useLayoutEffect(() => {
     activeBrowse.current = browseKey;
@@ -247,7 +243,7 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
     try {
       // 类型排序不能逐页执行，否则下一页的文件夹或类型可能出现在错误的位置。
       const sorted = !resuming && direct && sort === "type" ? await sortDirectoryListing<Item>(target,
-        (endpoint, signal) => request<Omit<BrowseResponse, "items"> & { items: Item[] }>(endpoint, { signal }),
+        (endpoint, signal) => request<BrowseResponse>(endpoint, { signal }),
         requestSignal) : null;
       if (!isCurrent()) return;
       const value: BrowseResponse = sorted?.mode === "oss"
@@ -262,7 +258,7 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
           setPaginationError(BROWSE_REFRESH_NEEDED);
           return;
         }
-        const rows = select ? normalizePickerRows(value.items) : value.items as Item[];
+        const rows = value.items;
         const previousItems = resuming ? itemsRef.current : [];
         // 游标分页可能因对象变动重复返回同一条路径，按路径去重避免重复行与重复选中。
         // 直列直接沿用服务端顺序：客户端按名称重排会破坏 OSS 键序翻页的单调性，
@@ -311,7 +307,6 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
   useEffect(() => {
     const controller = new AbortController();
     const cached = browseCache.current.get(browseKey);
-    const picker = Boolean(select);
     const accountChanged = lastScope.current !== scope;
     const targetChanged = accountChanged || lastPath.current !== path || lastSelect.current !== picker;
     lastScope.current = scope;
@@ -363,7 +358,7 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
       query ? 180 : 0,
     );
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [session?.user.id, path, query, source, sort, select]);
+  }, [session?.user.id, path, query, source, sort, picker]);
   useEffect(() => { try { setView(localStorage.getItem(`resource-view:${session?.user.id}`) === "grid" ? "grid" : "list"); } catch {} }, [session?.user.id]);
   useEffect(() => {
     if (select || !session) return;
@@ -424,6 +419,7 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
 
   function selectItem(item: Item, event: Pick<React.MouseEvent, "ctrlKey" | "metaKey" | "shiftKey">) {
     setMenu(null);
+    if (select) { setSelected(new Set([item.path])); return; }
     setSelected(previous => {
       const next = new Set(event.ctrlKey || event.metaKey || event.shiftKey ? previous : []);
       if (event.shiftKey && anchorRef.current) {
@@ -444,7 +440,10 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
     // 直列文件没有台账 ID：选择器里按路径登记后再交给调用方，其他地方直接按路径预览。
     if (select) {
       setBusy(true);
-      try { await select(await ensureLinked(item)); }
+      try {
+        const file = await ensureLinked(item);
+        if (activeBrowse.current === browseKey) await select(file);
+      }
       catch (cause) { setError(cause instanceof Error ? cause.message : "选择失败，请重试"); }
       finally { setBusy(false); }
       return;
@@ -696,10 +695,7 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
       const result = await collectBrowseRows(target, {
         rows: mode === null ? [] : items, mode, hasMore, cursor: cursorRef.current,
         track: trackCursors(cursorTrack.current, browseKey),
-      }, async (endpoint, signal) => {
-        const page = await request<BrowseResponse>(endpoint, { signal });
-        return { ...page, items: target.select ? normalizePickerRows(page.items) : page.items as Item[] };
-      }, signal);
+      }, (endpoint, signal) => request<BrowseResponse>(endpoint, { signal }), signal);
       // 刷新、切换结果集合或卸载后，不得写回旧目录的列表、缓存或选择。
       if (signal.aborted) return;
       const { rows, mode: actual, track } = result;
@@ -766,7 +762,7 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
   const askLabel = selected.size > 1 ? `问 Agent（${picked.length} 个文件）` : "问 Agent";
   const search = <SearchInput className="resource-search" label="搜索资源" placeholder="搜索全部资源" value={query} onChange={event => updateQuery(event.target.value)} onClear={() => updateQuery("")} />;
   const atRoot = !path && !editingAddress;
-  const sourceFilter = <FilterMenu label="来源" icon={!select && <ListFilter size={17}/>} value={source} onChange={setSource} width={180}
+  const sourceFilter = <FilterMenu label="来源" icon={<ListFilter size={17}/>} value={source} onChange={setSource} width={180}
     options={[{ value: "", label: "全部来源" }, ...Object.entries(sources).map(([value, label]) => ({ value, label }))]} />;
   // 新建时的待命名行是界面草稿而不是后端数据：不进入 items、不参与多选/删除/骨架。
   const draft = inlineEdit?.creating ? inlineEdit : null;
@@ -798,22 +794,9 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
       </div>
     </div>
   </div> : null;
-  return <div className={`resource-library ${select ? "resource-picker-v2" : "workspace-explorer"}`} onClick={() => setMenu(null)}>
-    <div className={select ? undefined : "resource-controls"}>
-    {select && <div className="workspace-address-bar resource-picker-address">
-      <Tooltip content="返回上级文件夹"><button type="button" className="icon-button" aria-label="返回上级文件夹" disabled={!path || busy}
-        onClick={() => navigateTo(path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "")}><ArrowUp size={18} /></button></Tooltip>
-      <div className="workspace-address">
-        <div className="workspace-breadcrumbs" role="group" aria-label="当前路径">
-          {(crumbs.length ? crumbs : [{ name: "我的资源", path: "" }]).map((crumb, index, entries) => <span key={crumb.path}>
-            <button type="button" aria-current={crumb.path === path ? "location" : undefined}
-              onClick={() => { if (crumb.path !== path) navigateTo(crumb.path); }}>{crumb.name}</button>
-            {index < entries.length - 1 && <ChevronRight size={14} />}
-          </span>)}
-        </div>
-      </div>
-    </div>}
-    {!select && <div className={`workspace-address-bar ${atRoot ? "resource-root" : ""}`}>
+  return <div className="resource-library workspace-explorer" onClick={() => setMenu(null)}>
+    <div className="resource-controls">
+    <div className={`workspace-address-bar ${atRoot ? "resource-root" : ""}`}>
       <Tooltip content={tree ? "收起目录树" : "展开目录树"}><button className="icon-button" aria-label="目录树" aria-expanded={tree} onClick={() => setTree(!tree)}><FolderTree size={18}/></button></Tooltip>
       <Tooltip content="返回上级（Alt + ↑）"><button type="button" className="icon-button" aria-label="返回上级" disabled={!path || busy} onClick={() => navigateTo(path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "")}><ArrowUp size={18} /></button></Tooltip>
       <div className={`workspace-address ${editingAddress ? "workspace-address-editing" : ""}`}>
@@ -828,12 +811,12 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
           else if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) { event.preventDefault(); event.stopPropagation(); selectAddress.current = false; setAddressDraft(event.key); setEditingAddress(true); }
         }}>{(crumbs.length ? crumbs : [{ name: "资源库", path: "" }]).map((crumb, index, entries) => <span key={crumb.path}><button type="button" aria-current={crumb.path === path ? "location" : undefined} onClick={event => { if (event.detail > 1 || crumb.path === path) return; navigateTo(crumb.path); }}>{crumb.name}</button>{index < entries.length - 1 && <ChevronRight size={14} />}</span>)}</div>}
       </div>
-      <Tooltip content="复制文件夹地址"><button type="button" className="icon-button" aria-label="复制文件夹地址" onClick={() => void copyFolderAddress()}><Link2 size={17} /></button></Tooltip>
+      {!select && <Tooltip content="复制文件夹地址"><button type="button" className="icon-button" aria-label="复制文件夹地址" onClick={() => void copyFolderAddress()}><Link2 size={17} /></button></Tooltip>}
       {atRoot && search}
-    </div>}
-    {!select && !atRoot && search}
+    </div>
+    {!atRoot && search}
     <div className="resource-browser-toolbar" role="group" aria-label={select ? "筛选文件" : "文件操作"}>
-      {select ? <>{search}{sourceFilter}</> : <>
+      {!select && <>
         <div className="resource-clipboard">
           <Tooltip content="复制（Ctrl + C）"><button type="button" className="icon-button" disabled={!selected.size || busy} aria-label="复制" onClick={() => copySelection("copy")}><Copy size={17} /></button></Tooltip>
           <Tooltip content="剪切（Ctrl + X）"><button type="button" className="icon-button" disabled={!canWrite || !selected.size || busy} aria-label="剪切" onClick={() => copySelection("cut")}><Scissors size={17} /></button></Tooltip>
@@ -842,8 +825,9 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
         </div>
       </>}
       <div className="resource-toolbar-tail">
-        {!select && <>{sourceFilter}<FilterMenu label="排序" icon={<ArrowDownWideNarrow size={17}/>} value={sort} onChange={value => setSort(value as typeof sort)} width={160}
-          options={[{ value: "type", label: "按类型和名称" }, { value: "name", label: "按名称" }, { value: "updated_at", label: "按修改时间" }]} /></>}
+        {sourceFilter}
+        <FilterMenu label="排序" icon={<ArrowDownWideNarrow size={17}/>} value={sort} onChange={value => setSort(value as typeof sort)} width={160}
+          options={[{ value: "type", label: "按类型和名称" }, { value: "name", label: "按名称" }, { value: "updated_at", label: "按修改时间" }]} />
         <div className="resource-view-switch" role="group" aria-label="浏览方式">{(["grid", "list"] as const).map(mode => <Tooltip content={mode === "grid" ? "卡片" : "列表"} key={mode}><button type="button" aria-label={mode === "grid" ? "卡片" : "列表"} aria-pressed={view === mode} onClick={() => { setView(mode); try { if (session?.user.id) localStorage.setItem(`resource-view:${session.user.id}`, mode); } catch {} }}>{mode === "grid" ? <LayoutGrid size={17} /> : <List size={18} />}</button></Tooltip>)}</div>
         <Tooltip content="刷新"><button type="button" className="icon-button" aria-label="刷新资源" aria-disabled={loading || revalidating || busy} onClick={() => { if (loading || revalidating || busy) return; void load(undefined, false, false); }}><RefreshCw size={17} className={loading || revalidating ? "spin" : undefined} /></button></Tooltip>
       </div>
@@ -858,8 +842,8 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
     </div>
     </div>
     {!select && <ResourceNotice />}
-    {uploads.panel}
-    {(select || query || source) && <div className="resource-browser-summary"><span>{select ? "选择文件" : query ? "搜索结果" : sources[source]}<small>{loading ? "正在加载" : `${countText(total, items.length)}${query ? " · 全部资源" : ""}`}</small></span>{!select && <button type="button" className="workspace-command" onClick={() => { updateQuery(""); setSource(""); }}>清除筛选</button>}</div>}
+    {!select && uploads.panel}
+    {(query || source) && <div className="resource-browser-summary"><span>{query ? "搜索结果" : sources[source]}<small>{loading ? "正在加载" : `${countText(total, items.length)}${query ? " · 全部资源" : ""}`}</small></span><button type="button" className="workspace-command" onClick={() => { updateQuery(""); setSource(""); }}>清除筛选</button></div>}
     {!select && notice && <div className="resource-operation-notice"><span role="status">{notice.text}</span>{notice.destination !== undefined && <button type="button" className="workspace-command" onClick={() => navigateTo(notice.destination!)}>前往目标目录</button>}<button type="button" className="icon-button" aria-label="关闭提示" onClick={() => setNotice(null)}><X size={16} /></button></div>}
     {!select && (selectionMode || selected.size > 0) && <div className="resource-selection-bar" role="group" aria-label="所选项目操作">
       <span role="status">已选中 {selected.size} 项</span>
@@ -873,7 +857,7 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
     {(error || paginationError) && <div className="resource-browser-alert" role="alert"><span>{error || paginationError}</span><button type="button" className="secondary" disabled={busy || loading || revalidating} onClick={() => void load(undefined, false, itemsRef.current.length === 0)}>{paginationError ? "刷新" : "重试"}</button></div>}
     <div className="resource-panes">
     {tree && <nav className="resource-tree" aria-label="文件夹目录"><ResourceTree key={scope} path="" current={path} navigate={navigateTo} refresh={treeRevision}/></nav>}
-    <section ref={resultsRef} className={`resource-browser-results ${grid ? "resource-masonry" : "resource-rows"}`} aria-label="资源内容" role="listbox" aria-multiselectable="true" aria-busy={loading || revalidating || loadingMore} tabIndex={0}
+    <section ref={resultsRef} className={`resource-browser-results ${grid ? "resource-masonry" : "resource-rows"}`} aria-label="资源内容" role="listbox" aria-multiselectable={!select} aria-busy={loading || revalidating || loadingMore} tabIndex={0}
       {...(!select && !busy && !inlineEdit ? marquee.handlers : {})}
       onContextMenu={event => {
         if (select || busy || (event.target as HTMLElement).closest("article,input")) return;
@@ -890,7 +874,7 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
       }}>
       <span className="resource-blank-anchor" />
       {marquee.box && <div className="resource-marquee" style={marquee.box}/>}
-      {!grid && !select && <div className="workspace-list-heading" aria-hidden="true"><span>名称</span><span>类型</span><span>完整路径</span><span>大小</span><span>修改时间</span><span /></div>}
+      {!grid && <div className="workspace-list-heading" aria-hidden="true"><span>名称</span><span>类型</span><span>完整路径</span><span>大小</span><span>修改时间</span><span /></div>}
       {loading ? (grid ? <ResourceGridSkeleton /> : <ResourceListSkeleton />) : !items.length && !inlineEdit?.creating && !hasMore && !paginationError ? <div className="resource-browser-empty"><FolderOpen size={36} strokeWidth={1.3} /><h2>{query || source ? "没有找到内容" : "此文件夹为空"}</h2><p>{query || source ? "试试其他关键词或清除筛选" : canWrite ? "新建文件夹或上传文件开始整理" : "此文件夹还没有内容"}</p></div> : <>{creatingDraft}{items.map(item => {
         const active = selected.has(item.path), editing = !inlineEdit?.creating && inlineEdit?.path === item.path;
         const updated = item.updated_at ? new Date(item.updated_at).toLocaleDateString("zh-CN", { month: "short", day: "numeric" }) : "—";
@@ -909,22 +893,19 @@ export function ResourceLibrary({ select }: { select?: (item: ResourceFile) => P
           <div className="resource-item-open"><span className="workspace-file-icon" aria-hidden="true">{item.kind === "directory" ? <Folder size={grid ? 44 : 20} strokeWidth={1.4} /> : grid ? <ResourceThumbnail item={item} scope={scope} /> : <ListIcon name={item.name}/>}</span>
             <div className="resource-item-copy"><span className="resource-item-name" title={item.path}>{editing ? <input ref={inlineInput} className="resource-inline-input" aria-label={`重命名 ${item.name}`} autoFocus value={inlineEdit.value} onChange={event => setInlineEdit({ ...inlineEdit, value: event.target.value })} onClick={event => event.stopPropagation()} onKeyDown={event => { event.stopPropagation(); if (event.nativeEvent.isComposing) return; if (event.key === "Enter") { event.preventDefault(); void saveInlineEdit(); } if (event.key === "Escape") { event.preventDefault(); void cancelInlineEdit(); } }} /> : item.name}</span>
               <span className="resource-item-meta">{itemType(item)}{item.kind === "file" && ` · ${bytes(item.size_bytes)}`}</span>
-              {(select || query) && <span className="resource-item-path" title={item.path}>{item.path}</span>}
+              {query && <span className="resource-item-path" title={item.path}>{item.path}</span>}
             </div>
           </div>
-          {!grid && !select && <><span className="resource-list-type">{itemType(item)}</span><span className="resource-list-path" title={item.path}>{item.path}</span><span className="resource-list-size">{item.kind === "directory" ? "—" : bytes(item.size_bytes)}</span><time className="resource-list-date" dateTime={item.updated_at}>{updated}</time></>}
-          {!select && <div className="resource-item-bottom">{grid && <time dateTime={item.updated_at}>{updated}</time>}<div className="resource-item-actions"><Tooltip content="更多操作"><button type="button" className="icon-button" aria-label={`更多操作 ${item.name}`} onClick={event => { event.stopPropagation(); if (!active) setSelected(new Set([item.path])); setMenu({ x: event.clientX, y: event.clientY, item }); }}><MoreVertical size={16} /></button></Tooltip></div></div>}
+          {!grid && <><span className="resource-list-type">{itemType(item)}</span><span className="resource-list-path" title={item.path}>{item.path}</span><span className="resource-list-size">{item.kind === "directory" ? "—" : bytes(item.size_bytes)}</span><time className="resource-list-date" dateTime={item.updated_at}>{updated}</time></>}
+          <div className="resource-item-bottom">{grid && <time dateTime={item.updated_at}>{updated}</time>}{!select && <div className="resource-item-actions"><Tooltip content="更多操作"><button type="button" className="icon-button" aria-label={`更多操作 ${item.name}`} onClick={event => { event.stopPropagation(); if (!active) setSelected(new Set([item.path])); setMenu({ x: event.clientX, y: event.clientY, item }); }}><MoreVertical size={16} /></button></Tooltip></div>}</div>
         </>;
-        return select
-          ? <Motion.div key={item.path} role="option" aria-selected={active} tabIndex={0} aria-label={item.name}
-              className={rowClass} {...rowHandlers} {...springChoice}>{content}</Motion.div>
-          : <article key={item.path} data-resource-path={item.path} role="option" aria-selected={active} tabIndex={0} aria-label={item.name} draggable={canWrite && !editing && active}
+        return <article key={item.path} data-resource-path={item.path} role="option" aria-selected={active} tabIndex={0} aria-label={item.name} draggable={canWrite && !editing && active}
               className={rowClass} {...rowHandlers}
-              onContextMenu={event => { event.preventDefault(); if (!active) setSelected(new Set([item.path])); anchorRef.current = item.path; setMenu({ x: event.clientX, y: event.clientY, item }); }}
-              onPointerDown={event => itemPointerDown(item, event)} onPointerMove={itemPointerMove} onPointerUp={cancelLongPress} onPointerCancel={cancelLongPress}
+              onContextMenu={event => { if (select) return; event.preventDefault(); if (!active) setSelected(new Set([item.path])); anchorRef.current = item.path; setMenu({ x: event.clientX, y: event.clientY, item }); }}
+              onPointerDown={select ? undefined : event => itemPointerDown(item, event)} onPointerMove={itemPointerMove} onPointerUp={cancelLongPress} onPointerCancel={cancelLongPress}
               onDragStart={event => { event.dataTransfer.setData("application/x-rag-paths", JSON.stringify(active ? [...selected] : [item.path])); event.dataTransfer.effectAllowed = "move"; }}
               onDragOver={event => item.kind === "directory" && event.preventDefault()}
-              onDrop={event => { if (item.kind === "directory") { event.preventDefault(); try { const paths: string[] = JSON.parse(event.dataTransfer.getData("application/x-rag-paths") || "[]"); if (paths.length) void transfer(paths, item.path, "cut", Object.fromEntries(items.filter(value => paths.includes(value.path) && value.revision).map(value => [value.path, value.revision!]))); } catch { setError("请选择资源后拖动"); } } }}>{content}</article>;
+              onDrop={event => { if (canWrite && item.kind === "directory") { event.preventDefault(); try { const paths: string[] = JSON.parse(event.dataTransfer.getData("application/x-rag-paths") || "[]"); if (paths.length) void transfer(paths, item.path, "cut", Object.fromEntries(items.filter(value => paths.includes(value.path) && value.revision).map(value => [value.path, value.revision!]))); } catch { setError("请选择资源后拖动"); } } }}>{content}</article>;
         })}</>}
     </section>
     </div>

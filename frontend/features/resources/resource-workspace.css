@@ -107,6 +107,8 @@
 .workspace-explorer .resource-selection-bar { position: sticky; bottom: 12px; z-index: 3; order: 2; background: var(--surface); border: 1px solid var(--line); padding: 6px 12px; border-radius: 8px; box-shadow: var(--shadow-soft); }
 .workspace-files-page .workspace-explorer { display: flex; flex-direction: column; min-height: 100%; }
 .workspace-explorer .resource-panes { flex: 1; }
+.modal .workspace-explorer { padding: 16px; }
+.modal .workspace-explorer .resource-panes { height: min(55dvh, 520px); overflow: auto; padding-inline: 3px; margin-inline: -3px; }
 .resource-space-tabs, .resource-space-summary, .resource-space-files label { display: flex; gap: 10px; align-items: center; padding-block: 8px; font-size: 13px; }
 .resource-space-tabs [aria-pressed=true] { background: var(--brand-soft); color: var(--brand); }
 .resource-space-files { max-height: 50dvh; overflow: auto; }
