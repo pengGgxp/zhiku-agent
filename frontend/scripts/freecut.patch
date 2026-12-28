@@ -97,6 +97,26 @@ index b8c0a89..d59d8c5 100644
      const existingIds = await getProjectMediaIds(projectId)
 +    for (const id of existingIds) syncOriginal(projectId, id)
      const project = await getProject(projectId)
+diff --git a/src/infrastructure/storage/workspace-fs/projects.ts b/src/infrastructure/storage/workspace-fs/projects.ts
+index 45c9de6..f9283d2 100644
+--- a/src/infrastructure/storage/workspace-fs/projects.ts
++++ b/src/infrastructure/storage/workspace-fs/projects.ts
+@@ -223,2 +223,7 @@ export async function getProject(id: string): Promise<Project | undefined> {
+     if (!serialized) return undefined
++    const remote = await window.parent.videoHost.open(serialized)
++    if (remote !== serialized) {
++      await writeJsonAtomic(root, projectJsonPath(id), remote)
++      return restoreRootFolderHandle(remote)
++    }
+     return restoreRootFolderHandle(serialized)
+@@ -239,2 +244,3 @@ export async function createProject(project: Project): Promise<Project> {
+     await writeJsonAtomic(root, projectJsonPath(project.id), serialized)
++    window.parent.videoHost.save(serialized)
+     await upsertIndexEntry(root, {
+@@ -290,2 +296,3 @@ export async function updateProject(id: string, updates: Partial<Project>): Prom
+     await writeJsonAtomic(root, projectJsonPath(id), nextSerialized)
++    window.parent.videoHost.save(nextSerialized)
+     await upsertIndexEntry(root, { id, name: nextSerialized.name, updatedAt })
 diff --git a/src/main.tsx b/src/main.tsx
 index d72ab65..0b28089 100644
 --- a/src/main.tsx

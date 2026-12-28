@@ -3,10 +3,10 @@
 import { useEffect, useState } from "react";
 import { directUpload } from "../resources/direct-upload";
 import { WorkspaceHeader } from "../workspace/workspace-header";
+import { projectSync, type Receipt } from "./project-sync";
 
-type Job = { media: string; read: () => Promise<File> };
-type Receipt = { id: string; revision: string };
-type Host = { account: string; imported: (project: string, media: string, read: Job["read"]) => void };
+type Job = { project: string; media: string; read: () => Promise<File> };
+type Host = ReturnType<typeof projectSync> & { account: string; imported: (project: string, media: string, read: Job["read"]) => void };
 declare global {
   interface Window { videoHost?: Host }
 }
@@ -14,10 +14,12 @@ declare global {
 export function VideoStudio({ account }: { account: string }) {
   const [ready, setReady] = useState(false);
   const [status, setStatus] = useState("");
+  const [syncError, setSyncError] = useState("");
   const [failed, setFailed] = useState<{ message: string; retry: () => void }>();
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
+    const sync = projectSync(account, signal, setSyncError);
     const jobs = new Map<string, Job>();
     const failures = new Map<string, { job: Job; message: string }>();
     const key = (media: string) => `video-original:${account}:${media}`;
@@ -25,8 +27,8 @@ export function VideoStudio({ account }: { account: string }) {
     function showFailure() {
       const first = failures.values().next().value;
       setFailed(first && { message: first.message, retry() {
-        failures.delete(first.job.media);
-        jobs.set(first.job.media, first.job);
+        failures.delete(`${first.job.project}:${first.job.media}`);
+        jobs.set(`${first.job.project}:${first.job.media}`, first.job);
         showFailure();
         void drain();
       }});
@@ -34,11 +36,16 @@ export function VideoStudio({ account }: { account: string }) {
     async function drain() {
       if (running) return;
       running = true;
-      for (const [media, job] of jobs) {
+      for (const [token, job] of jobs) {
+        const {project, media} = job;
         if (signal.aborted) break;
         let name = "素材";
         try {
-          if (localStorage.getItem(key(media))) continue;
+          const previous = localStorage.getItem(key(media));
+          if (previous) {
+            await sync.link(project, media, JSON.parse(previous));
+            continue;
+          }
           const file = await job.read();
           signal.throwIfAborted();
           name = file.name;
@@ -48,22 +55,25 @@ export function VideoStudio({ account }: { account: string }) {
           }, signal, bytes => {
             if (!signal.aborted) setStatus(`${name} · ${Math.floor(bytes * 100 / file.size)}%`);
           }, () => setStatus(`正在确认 ${name}`));
-          localStorage.setItem(key(media), JSON.stringify({ id: receipt.id, revision: receipt.revision }));
+          const ref = { id: receipt.id, revision: receipt.revision };
+          localStorage.setItem(key(media), JSON.stringify(ref));
+          await sync.link(project, media, ref);
           setStatus("素材已存入我的资源");
         } catch (error) {
           if (signal.aborted) break;
-          failures.set(media, { job, message: `${name}：${error instanceof Error ? error.message : "上传失败"}` });
+          failures.set(token, { job, message: `${name}：${error instanceof Error ? error.message : "上传失败"}` });
           setStatus("");
           showFailure();
         } finally {
-          jobs.delete(media);
+          jobs.delete(token);
         }
       }
       running = false;
     }
-    window.videoHost = { account, imported(_project, media, read) {
-      if (signal.aborted || jobs.has(media) || failures.has(media)) return;
-      jobs.set(media, { media, read });
+    window.videoHost = { ...sync, account, imported(project, media, read) {
+      const token = `${project}:${media}`;
+      if (signal.aborted || jobs.has(token) || failures.has(token)) return;
+      jobs.set(token, { project, media, read });
       void drain();
     }};
     setReady(true);
@@ -73,7 +83,7 @@ export function VideoStudio({ account }: { account: string }) {
     };
   }, [account]);
   return <>
-    <WorkspaceHeader title="视频工作台" context={<span role="status">{failed?.message ?? status}</span>}
+    <WorkspaceHeader title="视频工作台" context={<span role="status">{syncError || (failed?.message ?? status)}</span>}
       actions={failed && <button onClick={failed.retry}>重试上传</button>} />
     {ready && <iframe title="视频剪辑" src="/video-engine/projects"
       style={{ flex: 1, width: "100%", minHeight: 0, border: 0 }} allow="fullscreen" />}
