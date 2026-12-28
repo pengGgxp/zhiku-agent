@@ -50,11 +50,6 @@ def measured_input(usage):
     return tokens
 
 
-def native_url(base, service):
-    root = base.rstrip("/").removesuffix("/compatible-mode/v1").removesuffix("/api/v1").removesuffix("/v1")
-    return f"{root}/api/v1/services/{service}"
-
-
 def page_pdf(suffix, content):
     if suffix in OFFICE:
         with TemporaryDirectory() as folder:

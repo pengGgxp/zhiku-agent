@@ -53,6 +53,7 @@ def test_page_upgrade_resumes_after_confirmed_rejection(isolated_retrieval_clien
     library = add_library(db, account)
     model, mapping = configure(db, monkeypatch, "embedding", unit="requests")
     mapping.model = "qwen3-vl-embedding"
+    mapping.embedding_protocol = "bailian_embeddings"
     select_default(db, "embedding", model.id)
     file = io.BytesIO()
     Image.new("RGB", (200, 200), "blue").save(file, "PDF", save_all=True,
@@ -108,6 +109,10 @@ def test_scan_to_neighbor_and_revocation(isolated_retrieval_client, monkeypatch)
                              ("rerank", "qwen3-vl-rerank")):
         model, mapping = configure(db, monkeypatch, capability, capability, unit="requests")
         mapping.model = name
+        if capability == "embedding":
+            mapping.embedding_protocol = "bailian_embeddings"
+        else:
+            mapping.rerank_protocol = "bailian_rerank"
         select_default(db, capability, model.id)
     calls = []
 

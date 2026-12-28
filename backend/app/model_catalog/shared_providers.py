@@ -65,6 +65,8 @@ class SiteProviderInput(BaseModel):
     capabilities: list[Capability] | None = Field(default=None, max_length=5)
     priority: int | None = Field(default=None, strict=True, ge=-100000, le=100000)
     multiplier_override: ModelMultiplier | None = None
+    embedding_protocol: Literal["openai_embeddings", "gemini_embeddings", "bailian_embeddings"] | None = None
+    rerank_protocol: Literal["openai_rerank", "cohere_rerank", "bailian_rerank"] | None = None
     embedding_revision: str | None = Field(default=None, min_length=1, max_length=120)
     embedding_dimension: int | None = Field(default=None, strict=True, ge=1, le=65536)
     supports_images: bool = Field(default=False, strict=True)
@@ -117,6 +119,31 @@ def legacy_capabilities(supports_chat, image_config):
     return result
 
 
+def effective_protocol(row, connection, capability):
+    """检索协议按能力覆盖；旧线路继续读取当前连接。"""
+    if capability == "chat":
+        return row.chat_protocol
+    if capability in ("embedding", "rerank"):
+        override = getattr(row, f"{capability}_protocol", None)
+        if override:
+            return override
+    return connection.api_protocol if connection else None
+
+
+def configuration_error(row, connection, capability):
+    if capability not in mapping_capabilities(row):
+        return "请先为标准模型和线路选择对应能力"
+    protocol = effective_protocol(row, connection, capability)
+    if capability == "embedding":
+        if protocol not in {"openai_embeddings", "gemini_embeddings", "bailian_embeddings", "chat_completions", "gemini", "custom"}:
+            return "当前协议不支持向量化，请在线路中选择向量协议"
+        if not (row.embedding_revision or "").strip() or not row.embedding_dimension:
+            return "请填写向量空间版本和向量维度"
+    if capability == "rerank" and protocol not in {"openai_rerank", "cohere_rerank", "bailian_rerank", "chat_completions", "custom"}:
+        return "当前协议不支持重排，请在线路中选择重排协议"
+    return None
+
+
 def configured_capabilities(row, connection):
     """返回模型与映射都声明、且具有对应协议配置的能力。"""
     from app.model_catalog.runtime_parameters import accepts_text, effective_chat_parameters
@@ -129,12 +156,9 @@ def configured_capabilities(row, connection):
     for operation, capability in (("generate", "image_generation"), ("edit", "image_edit")):
         if not image.get(operation):
             values.discard(capability)
-    if connection.api_protocol not in {"openai_embeddings", "gemini_embeddings", "chat_completions", "gemini", "custom"} or not (
-        row.embedding_revision and row.embedding_dimension
-    ):
-        values.discard("embedding")
-    if connection.api_protocol not in {"openai_rerank", "cohere_rerank", "chat_completions", "custom"}:
-        values.discard("rerank")
+    for capability in values & {"embedding", "rerank"}:
+        if configuration_error(row, connection, capability):
+            values.discard(capability)
     return values
 
 
@@ -207,6 +231,9 @@ def read_provider(db, row):
         "connection_id": str(row.connection_id), "connection_name": connection.name if connection else "",
         "connection_version": connection.version if connection else 0,
         "api_protocol": row.chat_protocol,
+        "embedding_protocol": row.embedding_protocol, "rerank_protocol": row.rerank_protocol,
+        "effective_embedding_protocol": effective_protocol(row, connection, "embedding"),
+        "effective_rerank_protocol": effective_protocol(row, connection, "rerank"),
         "chat_protocol": row.chat_protocol, "supports_chat": row.supports_chat,
         "image_config": {**ImageConfig().model_dump(mode="json"), **(row.image_config or {})},
         "image_operations": [op for op in ("generate", "edit") if image.get(op)],
@@ -266,7 +293,7 @@ def apply_provider(db, row, payload):
         validate_mapping_capabilities(row.catalog_model, row.capabilities)
     if row.catalog_model.capabilities and ("capabilities" in fields or new and "supports_chat" not in fields):
         row.supports_chat = "chat" in mapping_capabilities(row)
-    for field in ("multiplier_override", "embedding_revision", "embedding_dimension"):
+    for field in ("multiplier_override", "embedding_revision", "embedding_dimension", "embedding_protocol", "rerank_protocol"):
         if field in fields:
             setattr(row, field, getattr(payload, field))
     if payload.priority is not None:
@@ -323,12 +350,16 @@ def check_mapping_enable(row, connection):
     if not row.enabled:
         return
     reason = mapping_availability(row, connection)
+    if reason == "capability_unconfigured":
+        for capability in mapping_capabilities(row):
+            if error := configuration_error(row, connection, capability):
+                raise HTTPException(422, error)
     if reason:
         raise HTTPException(422, {
             "connection_disabled": "请先启用并完善供应商连接",
             "service_not_ready": "请先启用并完善供应商连接",
             "pricing_unconfigured": "启用前请配置至少一项可用能力的价格，免费须明确填写 0",
-            "capability_unconfigured": "请至少配置一项可用的模型能力",
+            "capability_unconfigured": "请先为标准模型和线路选择能力，并完善对应的对话或图片配置",
         }[reason])
 
 
