@@ -12,6 +12,7 @@ from sqlalchemy.orm import contains_eager
 
 from app.billing.amounts import amount, decimal_string, effective_multiplier, exact_charge
 from app.billing.catalog_prices import CHAT, context_band, cost_basis, inherited_price, margin_fields, price_for, rate, sale_basis
+from app.model_catalog.audio import AUDIO, METERS
 from app.model_catalog.capabilities import ImageConfig
 from app.model_catalog.providers import connection_ready
 from app.model_catalog.shared_providers import configured_capabilities
@@ -53,6 +54,8 @@ def _quote(price, factor=Decimal(1), *, spec_key=None, inheritance=None):
         value = rate(price, factor, spec_key=spec_key)
     except RATE_ERRORS:
         return None
+    if value is not None and spec_key in METERS:
+        value["unit"] = "tokens" if spec_key == "input:audio_tokens" else spec_key.split(":")[1]
     if value is None or value["credits_per_unit"] is None:
         return None
     return {**{key: value[key] for key in ("unit", "unit_size", "credits_per_unit", "context_tiers") if key in value},
@@ -114,7 +117,9 @@ def describe_lines(model, pairs, *, credentials=None):
                 reason = "connection_disabled"
             elif not mapping.model.strip() or not _connected(connection, credentials):
                 reason = "service_not_ready"
-            elif not all(_sale(model, mapping, key, image_defaults.get(cap))[0]
+            elif cap in AUDIO and not (rate(sale_basis(model.prices, mapping.legacy_prices, cap)[0]) or {}).get("specs"):
+                reason = "pricing_unconfigured"
+            elif cap not in AUDIO and not all(_sale(model, mapping, key, image_defaults.get(cap))[0]
                          for key in (CHAT if cap == "chat" else (cap,))):
                 reason = "pricing_unconfigured"
             # 知识库按平台身份调用检索能力，不要求向用户发布线路。
@@ -249,7 +254,7 @@ def pricing_comparison(model, lines, *, proposed_prices=None, proposed_multiplie
                 sale = _quote(draft, factor, spec_key=spec_key, inheritance=inherited_price(key, basis))
                 comparisons = []
                 for line, (current_base, source, cost_factor, factor_source, cost_inheritance) in zip(relevant, costs):
-                    unsupported = spec_key is not None and spec_key not in line.image_specs.get(cap, ())
+                    unsupported = cap in IMAGE_OPERATIONS and spec_key is not None and spec_key not in line.image_specs.get(cap, ())
                     current_sale, sale_source = _sale(model, line.mapping, key, spec_key)
                     cost = _quote(current_base, cost_factor, spec_key=spec_key, inheritance=cost_inheritance)
                     comparison, normalized_cost, margin = _margin(sale, cost, unsupported=unsupported)

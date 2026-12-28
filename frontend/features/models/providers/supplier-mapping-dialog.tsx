@@ -3,6 +3,7 @@ import { Loader2 } from "lucide-react";
 import { Dialog } from "../../../components/ui/dialog";
 import { createMapping, updateMapping, type CatalogModel } from "../../../lib/unified-models";
 import { capabilityLabel, protocolLabel, protocolOptions, type SupplierConnection, type SupplierMapping } from "./supplier-types";
+import { audioLabels } from "../unified-types";
 import { duplicateUpstream } from "./supplier-binding";
 import {
   draftError,
@@ -135,7 +136,7 @@ export function MappingDialog({ connection, mapping, catalog, existingAliases, r
               setModelId(value);
               setInheritImage(true);
               setDraft((current) => ({ ...current, capabilities: [], thinking: automaticThinking, image_config: emptyImageConfig,
-                embedding_protocol: "", rerank_protocol: "" }));
+                embedding_protocol: "", rerank_protocol: "", audio: undefined }));
               setError("");
             }} />}
             <label className="supplier-field" data-invalid={duplicateAlias}>
@@ -192,6 +193,26 @@ export function MappingDialog({ connection, mapping, catalog, existingAliases, r
 
         <div className="supplier-dialog-section">
           <h3>路由与启停</h3>
+          {effective.some(key => audioLabels[key]) && <div className="supplier-grid">
+            <label className="supplier-field">音频协议
+              <select value={draft.audio?.protocol ?? ""} onChange={event => setDraft({ ...draft,
+                audio: event.target.value ? { protocol: event.target.value } : undefined })}>
+                <option value="">请选择</option>
+                <option value="bailian_audio">百炼原生音频</option>
+                <option value="volcengine_audio">火山原生音频</option>
+              </select>
+            </label>
+            {draft.audio && <>
+              {(["max_references", "max_seconds"] as const).map(key => <label key={key} className="supplier-field">
+                {key === "max_seconds" ? "最长时长（秒）" : "最多参考音频（条）"}
+                <input type="number" min={key === "max_seconds" ? 1 : 0} placeholder="未知" value={draft.audio?.[key] ?? ""}
+                  onChange={event => setDraft({ ...draft, audio: { ...draft.audio!,
+                    [key]: event.target.value === "" ? undefined : Number(event.target.value) } })} />
+              </label>)}
+              <label><input type="checkbox" checked={!!draft.audio.streaming}
+                onChange={event => setDraft({ ...draft, audio: { ...draft.audio!, streaming: event.target.checked } })} />流式传输</label>
+            </>}
+          </div>}
           {(needsEmbedding || effective.includes("rerank")) && <div className="supplier-grid">
             {(["embedding", "rerank"] as const).filter((key) => effective.includes(key)).map((key) => {
               const field = `${key}_protocol` as const;

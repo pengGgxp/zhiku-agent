@@ -1,7 +1,7 @@
 import { MODEL_CAPABILITIES, type CatalogModel, type ChatPrices, type ContextPriceTier, type ModelPrice, type ModelPrices, type PriceUnit } from "../../../lib/unified-models/types";
 import {
   capabilityLabels, chatPriceParent, chatPriceWithInheritance, chatSegments, defaultPriceUnit, defaultUnitSize,
-  contextTierLabel, unitLabel, type ImageCapability, type ModelCapability,
+  audioLabels, audioMeters, audioUnit, contextTierLabel, unitLabel, type ImageCapability, type ModelCapability,
 } from "../../models/unified-types";
 
 export type ImagePriceMode = "images" | "spec";
@@ -154,13 +154,15 @@ export function pricingPayload(draft: ModelPrices, side: PricingSide): PricePayl
     prices.chat = tokens;
   }
 
-  for (const key of ["image_generation", "image_edit", "embedding", "rerank"] as const) {
+  for (const key of MODEL_CAPABILITIES) {
+    if (key === "chat") continue;
     const entry = others[key];
     if (!entry) continue;
     const label = capabilityLabels[key];
     const price = key === "image_generation" || key === "image_edit" ? cleanImagePrice(entry) : entry;
     if (price.unit === "spec") {
       const specs = price.specs ?? [];
+      if (audioLabels[key] && !specs.length) continue;
       if (specs.length < 1 || specs.length > 100) return { error: `${label}须填写 1–100 个规格价格。` };
       const keys = new Set<string>();
       const sanitized = [];
@@ -204,7 +206,8 @@ export function describePrice(prices: unknown): string {
   }
   const price = prices as ModelPrice;
   if (price.unit === "spec" && price.specs?.length) {
-    return price.specs.map((spec) => `${spec.key} ${spec.credits_per_unit ?? "待配置"} / ${unitLabel("images", spec.unit_size)}`).join("；");
+    return price.specs.map((spec) => `${audioMeters[spec.key] ?? spec.key} ${spec.credits_per_unit ?? "待配置"} / ${
+      unitLabel(audioMeters[spec.key] ? audioUnit(spec.key) : "images", spec.unit_size)}`).join("；");
   }
   return `${price.credits_per_unit ?? "待配置"} / ${unitLabel(price.unit, price.unit_size)}`;
 }

@@ -42,6 +42,7 @@ import { AdminLoad } from "../../admin/admin-ui";
 import { useAdminChanges } from "../../admin/admin-changes";
 import {
   capabilityHints,
+  audioLabels, audioMeters, audioUnit,
   capabilityLabels,
   capabilityUnits,
   chatPriceParent,
@@ -313,6 +314,46 @@ export function UnifiedPricingBoard({ id }: { id: string }) {
   }
 
   function renderCapability(side: PricingSide, prices: ModelPrices, capability: Exclude<ModelCapability, "chat">) {
+    if (audioLabels[capability]) {
+      const specs = prices[capability]?.specs ?? [];
+      const options = Object.keys(audioMeters).filter(key => {
+        if (key.endsWith(":songs")) return capability === "music_generation";
+        if (key === "created:voices") return capability === "voice_design" || capability === "voice_cloning";
+        if (key === "tracks:ms") return capability === "audio_separation";
+        if (key === "output:ms") return capability !== "audio_separation";
+        return true;
+      });
+      const update = (next: typeof specs) => patchNonChat(side, capability, {
+        unit: "spec", unit_size: 1, credits_per_unit: null, enabled: true, specs: next });
+      return <section className="unified-chat-prices" key={capability}>
+        <h3>{capabilityLabels[capability]}</h3>
+        {specs.map((spec, index) => <div className="unified-price-row" key={spec.key}>
+          <strong>{audioMeters[spec.key]}</strong>
+          <label className="unified-field">单位数量（{unitLabel(audioUnit(spec.key), 1).slice(1)}）
+            <input type="number" min={1} disabled={!!busy} value={spec.unit_size || ""}
+              onChange={event => update(specs.map(item => item === spec ? { ...item, unit_size: Number(event.target.value) } : item))} />
+          </label>
+          <span>{unitLabel(audioUnit(spec.key), spec.unit_size)}</span>
+          <label className="unified-field">{side === "sale" ? "基准积分" : "成本积分"}
+            <input inputMode="decimal" disabled={!!busy} placeholder="免费填 0" value={spec.credits_per_unit ?? ""}
+              onChange={event => update(specs.map(item => item === spec ? { ...item, credits_per_unit: event.target.value } : item))} />
+          </label>
+          <button type="button" className="secondary" disabled={!!busy} aria-label={`移除${audioMeters[spec.key]}`}
+            onClick={() => update(specs.filter((_, i) => i !== index))}>移除</button>
+        </div>)}
+        <label className="unified-field">添加计量项
+          <select disabled={!!busy} value="" onChange={event => {
+            const key = event.target.value;
+            if (key) update([...specs, { key, label: audioMeters[key], credits_per_unit: null,
+              unit_size: key.endsWith(":ms") ? 60000 : key.endsWith("tokens") ? 1000000 : key.endsWith(":characters") ? 10000 : 1 }]);
+          }}>
+            <option value="">{side === "cost" && !specs.length ? "未配置时按售价基准回退" : "选择计量项"}</option>
+            {options.filter(key => !specs.some(item => item.key === key)).map(key =>
+              <option key={key} value={key}>{audioMeters[key]}</option>)}
+          </select>
+        </label>
+      </section>;
+    }
     return <PriceRow key={capability} capability={capability} priceKey={capability} side={side} label={capabilityLabels[capability]}
       standard={model?.technical_parameters.image_config}
       price={prices[capability]} busy={Boolean(busy)} units={capabilityUnits[capability]}

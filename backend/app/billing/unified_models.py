@@ -22,10 +22,10 @@ from app.identity.site_auth import site_admin
 from app.infra.db import get_db
 from app.model_catalog.parameters import CatalogParameters
 from app.models import CatalogModel, CatalogModelSource, ModelConnection, SearchModelSettings, SiteModelProvider
+from app.model_catalog.audio import AUDIO, Capability, validate_meters
 from app.operations.site_audit import record
 
 router = APIRouter(prefix="/site/admin/unified-models", tags=["site-admin"])
-Capability = Literal["chat", "image_generation", "image_edit", "embedding", "rerank"]
 Rate = Annotated[Decimal, BeforeValidator(parse_decimal), Field(ge=0, le=2_147_483_647, decimal_places=4)]
 UnitSize = Annotated[int, Field(ge=1, le=2_147_483_647, strict=True)]
 TOKEN_UNIT_SIZE = 1_000_000
@@ -112,6 +112,14 @@ class ChatPrices(Input):
 
 
 class Prices(Input):
+    speech_synthesis: Price | None = None
+    speech_recognition: Price | None = None
+    voice_cloning: Price | None = None
+    voice_design: Price | None = None
+    music_generation: Price | None = None
+    sound_generation: Price | None = None
+    audio_edit: Price | None = None
+    audio_separation: Price | None = None
     chat: ChatPrices | None = None
     image_generation: Price | None = None
     image_edit: Price | None = None
@@ -131,6 +139,12 @@ class Prices(Input):
 
     @model_validator(mode="after")
     def check_units(self):
+        for key in AUDIO:
+            value = getattr(self, key)
+            if value:
+                if value.unit != "spec":
+                    raise ValueError("音频须按计量项填写价格，免费请输入 0")
+                validate_meters(key, value.specs)
         for key in ("image_generation", "image_edit", "embedding", "rerank"):
             value = getattr(self, key)
             allowed = {"images", "spec"} if key.startswith("image_") else {"tokens", "requests", "free"}
@@ -179,13 +193,13 @@ class ModelChanges(Input):
 class ModelInput(ModelChanges):
     model_key: ModelKey
     name: str = Field(min_length=1, max_length=120)
-    capabilities: list[Capability] = Field(default_factory=list, max_length=5)
+    capabilities: list[Capability] = Field(default_factory=list, max_length=5 + len(AUDIO))
 
 
 class ModelUpdate(ModelChanges):
     model_key: ModelKey | None = None
     name: str | None = Field(default=None, min_length=1, max_length=120)
-    capabilities: list[Capability] | None = Field(default=None, max_length=5)
+    capabilities: list[Capability] | None = Field(default=None, max_length=5 + len(AUDIO))
     version: int = Field(ge=1, strict=True)
 
 
@@ -209,7 +223,7 @@ def wire_prices(prices, multiplier=Decimal(1)):
         return result
 
     result = {}
-    for key in ("image_generation", "image_edit", "embedding", "rerank"):
+    for key in ("image_generation", "image_edit", "embedding", "rerank", *AUDIO):
         value = prices.get(key)
         if value:
             result[key] = {**scalar(value), "specs": [{"key": item["key"], "label": item.get("label", ""),

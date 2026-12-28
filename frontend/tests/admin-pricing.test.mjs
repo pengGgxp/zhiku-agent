@@ -16,6 +16,20 @@ const hooks = registerHooks({ resolve(specifier, context, next) {
   return next(specifier, context);
 } });
 
+test("音频混合计量保留免费项、区分未配置并按实际单位预览", async () => {
+  const { pricingPayload, describePrice } = await import("../features/billing/pricing/pricing-draft.ts");
+  const price = { unit: "spec", enabled: true, unit_size: 1, credits_per_unit: null, specs: [
+    { key: "input:characters", unit_size: 10000, credits_per_unit: "1.25" },
+    { key: "output:ms", unit_size: 60000, credits_per_unit: "0" },
+  ] };
+  const result = pricingPayload({ speech_synthesis: price, audio_edit: { ...price, specs: [] } }, "sale");
+  assert.deepEqual(result.prices, { speech_synthesis: price });
+  const preview = describePrice(result.prices.speech_synthesis);
+  assert.match(preview, /输入字符 1\.25/);
+  assert.match(preview, /输出时长 0.*分钟/);
+  assert.doesNotMatch(preview, /张/);
+});
+
 test("按成本计算只回填对话各段草稿，不直接保存", async () => {
   const {
     CHAT_CALCULATOR_CAPABILITY,

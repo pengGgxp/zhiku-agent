@@ -35,10 +35,11 @@ from app.operations.site_audit import record
 from app.model_catalog.thinking import ThinkingConfig
 from app.model_catalog.capabilities import ChatProtocol, ImageConfig, effective_image_config
 
+from app.model_catalog.audio import AUDIO, AudioProtocol, Capability
+
 router = APIRouter(prefix="/site/admin/llm-providers", tags=["site-admin"])
 mapping_router = APIRouter(prefix="/site/admin/model-mappings", tags=["site-admin"])
 selection_router = APIRouter(tags=["models"])
-Capability = Literal["chat", "image_generation", "image_edit", "embedding", "rerank"]
 IMAGE_PROTOCOLS = {"openai_images": "openai_images", "openai_responses_images": "responses", "gemini_images": "gemini"}
 
 
@@ -53,6 +54,10 @@ def provider_writer(request: Request, db=Depends(get_db), actor=Depends(site_adm
         raise
 
 
+class MappingParameters(TechnicalParameters):
+    audio: AudioProtocol | None = None
+
+
 class SiteProviderInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=120)
@@ -62,7 +67,7 @@ class SiteProviderInput(BaseModel):
     model_id: UUID | None = None
     enabled: bool = False
     published: bool | None = None
-    capabilities: list[Capability] | None = Field(default=None, max_length=5)
+    capabilities: list[Capability] | None = Field(default=None, max_length=5 + len(AUDIO))
     priority: int | None = Field(default=None, strict=True, ge=-100000, le=100000)
     multiplier_override: ModelMultiplier | None = None
     embedding_protocol: Literal["openai_embeddings", "gemini_embeddings", "bailian_embeddings"] | None = None
@@ -77,7 +82,7 @@ class SiteProviderInput(BaseModel):
     thinking: ThinkingConfig | None = None
     context_capacity: int | None = Field(default=None, ge=1024, le=100_000_000, strict=True)
     max_output_tokens: int | None = Field(default=None, ge=1, le=10_000_000, strict=True)
-    technical_parameters: TechnicalParameters | None = None
+    technical_parameters: MappingParameters | None = None
 
 class VersionInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -121,6 +126,8 @@ def legacy_capabilities(supports_chat, image_config):
 
 def effective_protocol(row, connection, capability):
     """检索协议按能力覆盖；旧线路继续读取当前连接。"""
+    if capability in AUDIO:
+        return ((row.technical_parameters or {}).get("audio") or {}).get("protocol")
     if capability == "chat":
         return row.chat_protocol
     if capability in ("embedding", "rerank"):
@@ -134,6 +141,8 @@ def configuration_error(row, connection, capability):
     if capability not in mapping_capabilities(row):
         return "请先为标准模型和线路选择对应能力"
     protocol = effective_protocol(row, connection, capability)
+    if capability in AUDIO and protocol not in {"bailian_audio", "volcengine_audio"}:
+        return "请选择音频原生协议"
     if capability == "embedding":
         if protocol not in {"openai_embeddings", "gemini_embeddings", "bailian_embeddings", "chat_completions", "gemini", "custom"}:
             return "当前协议不支持向量化，请在线路中选择向量协议"
@@ -156,7 +165,7 @@ def configured_capabilities(row, connection):
     for operation, capability in (("generate", "image_generation"), ("edit", "image_edit")):
         if not image.get(operation):
             values.discard(capability)
-    for capability in values & {"embedding", "rerank"}:
+    for capability in values & {"embedding", "rerank", *AUDIO}:
         if configuration_error(row, connection, capability):
             values.discard(capability)
     return values

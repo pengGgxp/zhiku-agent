@@ -172,7 +172,9 @@ export function UnifiedModelCatalog() {
 
 function ModelRow({ model, list }: { model: CatalogModel; list: string }) {
   const state = model.readiness;
-  const Icon = { chat: Sparkles, image_generation: Image, image_edit: Image, embedding: Database, rerank: ScanLine }[model.capabilities[0]] ?? Sparkles;
+  const icons: Partial<Record<ModelCapability, typeof Sparkles>> = {
+    chat: Sparkles, image_generation: Image, image_edit: Image, embedding: Database, rerank: ScanLine };
+  const Icon = icons[model.capabilities[0]] ?? Sparkles;
   const Status = state?.status === "ready" ? CircleCheck : state?.status === "partial" ? CircleAlert : CircleMinus;
   const base = `/admin/unified-models/${model.id}`;
   const suffix = `?list=${encodeURIComponent(list)}`;

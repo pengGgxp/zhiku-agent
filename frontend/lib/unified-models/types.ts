@@ -1,15 +1,18 @@
 /** 统一模型目录的公共能力与 API 数据结构。金额、倍率均以十进制字符串传输。 */
+export const AUDIO_CAPABILITIES = ["speech_synthesis", "speech_recognition", "voice_cloning", "voice_design",
+  "music_generation", "sound_generation", "audio_edit", "audio_separation"] as const;
 export const MODEL_CAPABILITIES = [
   "chat",
   "image_generation",
   "image_edit",
   "embedding",
   "rerank",
+  ...AUDIO_CAPABILITIES,
 ] as const;
 
 export type ModelCapability = (typeof MODEL_CAPABILITIES)[number];
 export type DecimalString = string;
-export type PriceUnit = "tokens" | "requests" | "free" | "images" | "spec";
+export type PriceUnit = "tokens" | "requests" | "free" | "images" | "spec" | "ms" | "characters" | "voices" | "songs";
 
 /** 单次总输入严格超过此门槛后，采用本档单价和该报价的单位量。 */
 export type ContextPriceTier = { above_tokens: number; credits_per_unit: DecimalString };
@@ -19,7 +22,7 @@ export type ModelPrice = {
   unit_size: number;
   credits_per_unit: DecimalString | null;
   enabled: boolean;
-  /** 图片按规格收费时存在；生成/编辑按能力独立配置，规格键为 size:quality。 */
+  /** 图片按规格收费，音频按输入、输出等计量项收费。 */
   specs?: ImagePriceSpec[];
   /** 仅对话 Token 单价可分档；缺省保留原配置，显式空数组清除。 */
   context_tiers?: ContextPriceTier[];
@@ -38,6 +41,7 @@ export type ImagePriceSpec = {
 };
 
 export type ModelTechnicalParameters = {
+  audio?: { protocol: string; max_seconds?: number; max_references?: number; streaming?: boolean };
   context_window?: number | null;
   max_input_tokens?: number | null;
   max_output_tokens?: number | null;
@@ -395,6 +399,9 @@ export type ChatThinkingCapability = import("../../features/models/model-types")
 };
 
 export type PublicModel = {
+  audio?: Partial<Record<typeof AUDIO_CAPABILITIES[number], {
+    max_seconds?: number | null; max_references?: number | null; streaming?: boolean;
+  }>>;
   id: string;
   name: string;
   version: number;
