@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import type { FormEvent } from "react";
 import { Archive, Loader2 } from "lucide-react";
 import { Modal } from "../../components/ui/modal";
 import {colors} from "./library-preferences";
@@ -40,8 +40,19 @@ export function LibraryFormDialog({ mode, busy, name, description, tagsInput, mo
   close: () => void;
   submit: (event: FormEvent) => void;
 }) {
-  const [smart, setSmart] = useState(false);
   const editing = mode === "edit";
+  const optionalFields = <>
+    <label>
+      描述<span className="optional">选填</span>
+      <textarea rows={3} value={description} onChange={(event) => setDescription(event.target.value)}
+        maxLength={editing ? 2000 : undefined} placeholder={editing ? undefined : "知识库描述"} />
+    </label>
+    <label>
+      标签<span className="optional">选填，用逗号分隔</span>
+      <input maxLength={500} value={tagsInput} onChange={(event) => setTagsInput(event.target.value)}
+        placeholder="例如：产品、技术、内部" />
+    </label>
+  </>;
   return (
     <Modal title={editing ? "编辑知识库" : "新建知识库"} onClose={close} busy={busy}>
       <form className="modal-form" onSubmit={submit}>
@@ -57,33 +68,24 @@ export function LibraryFormDialog({ mode, busy, name, description, tagsInput, mo
             placeholder={editing ? undefined : "例如：产品文档"}
           />
         </label>
-        <label>
-          描述<span className="optional">选填</span>
-          <textarea
-            rows={3}
-            value={description}
-            onChange={(event) => setDescription(event.target.value)}
-            maxLength={editing ? 2000 : undefined}
-            placeholder={editing ? undefined : "知识库描述"}
-          />
-        </label>
-        <label>
-          标签<span className="optional">选填，用逗号分隔</span>
-          <input
-            maxLength={500}
-            value={tagsInput}
-            onChange={(event) => setTagsInput(event.target.value)}
-            placeholder="例如：产品、技术、内部"
-          />
-        </label>
-        {!editing && <div className="kb-mode">
-          <div role="group" aria-label="新文档检索模式" className="kb-line">
-            <button type="button" aria-pressed={!smart} onClick={() => setSmart(false)}>经济模式</button>
-            <button type="button" aria-pressed={smart} onClick={() => setSmart(true)}>智能模式</button>
-          </div>
-          <input type="hidden" name="search_mode" value={smart ? "smart" : "economy"} />
-          <p className="confirm-copy">{smart ? "关键词和语义检索。向量化和模型重排按实际用量计费。" : "关键词检索，可按篇升级。解析、存储和问答仍按用量计费。"}</p>
-        </div>}
+        {editing ? optionalFields : <>
+          <fieldset className="kb-mode" disabled={busy}>
+            <legend>新文档的检索模式</legend>
+            <label>
+              <input type="radio" name="search_mode" value="economy" defaultChecked />
+              <span>经济模式<small>用原文中的关键词查找。以后可按篇或整库升级。</small></span>
+            </label>
+            <label>
+              <input type="radio" name="search_mode" value="smart" />
+              <span>高级模式<small>也能换个说法查找，或查找图表和扫描页。创建后不能降级。</small></span>
+            </label>
+            <p>两种模式的解析、存储和问答均按用量计费。高级模式另计图文索引、重排和看图问答费用。</p>
+          </fieldset>
+          <details className="kb-optional">
+            <summary>描述和标签（选填）</summary>
+            {optionalFields}
+          </details>
+        </>}
         {modalError && (
           <p className="form-error" role="alert">
             {modalError}

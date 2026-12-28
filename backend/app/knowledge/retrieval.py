@@ -9,7 +9,8 @@ from sqlalchemy.orm import Session
 from app.model_catalog.providers import lock_model_admission
 from ..identity.auth import Access
 from .ingestion.embedding import EmbeddingConfigurationError, EmbeddingProviderError, OpenAICompatibleEmbeddingProvider
-from .ingestion.embedding_space import legacy_space, managed_route, space_key
+from .ingestion.embedding_space import managed_route, space_key
+from .visual import visual_kind, original_pdf, picture, visual_model
 from ..models import Chunk, Document, DocumentStatus, EmbeddingStatus, KnowledgeBaseStatus, QueryTrace
 from .schemas import ChunkRead, QueryTraceRead, RetrievalRead, SearchResult
 from .rerank import RerankProviderError, rerank_candidates
@@ -62,7 +63,7 @@ def _vector_candidates(db, scope, column, keys, vector, limit):
         .join(Document).where(*filters).order_by(distance).limit(limit)).all()
 
 
-def _scoped_vectors(db, scope, library, access, trace_id, query, limit, legacy):
+def _scoped_vectors(db, scope, library, access, trace_id, query, limit):
     # 只从本次授权作用域内确实有向量的 READY 文档收集空间；同空间一次请求。
     # PostgreSQL JSON 没有等号运算符；按索引键分组后读取一条文档描述。
     keyed = select(Document.embedding_space_key, func.min(Document.id.cast(String)).label("sample_id"))
@@ -76,36 +77,32 @@ def _scoped_vectors(db, scope, library, access, trace_id, query, limit, legacy):
     actor_id = access.user_id
     library_id, account_id = library.id, library.account_id
     lists, diagnostics = [], []
-    legacy_keys = []
     for key, descriptor in spaces:
-        if not key and descriptor is None:
-            legacy_keys.append(None)
-        elif descriptor and space_key(descriptor) == key:
-            if descriptor.get("type") == "legacy":
-                try:
-                    if space_key(legacy_space(legacy)) == key:
-                        legacy_keys.append(key)
-                    else:
-                        diagnostics.append({"space_key": key, "status": "incompatible"})
-                except EmbeddingConfigurationError:
-                    diagnostics.append({"space_key": key, "status": "unavailable"})
-                continue
-            if descriptor.get("type") != "managed":
-                continue
-            receipt = {"space_key": key, "model_id": descriptor["model_id"],
+        if not descriptor or space_key(descriptor) != key:
+            diagnostics.append({"space_key": key, "status": "incompatible"})
+            continue
+        if descriptor.get("type") in ("managed", "legacy"):
+            legacy = descriptor["type"] == "legacy"
+            receipt = {"space_key": key, "model_id": descriptor.get("model_id"),
+                       "model": descriptor.get("upstream_model"),
                        "dimension": descriptor["dimension"], "status": "unavailable"}
             diagnostics.append(receipt)
             event_key = f"embedding:{key}"
             _check_library(db, access, library_id)
             try:
                 lock_model_admission(db)
-                quote, _ = managed_route(db, account_id, descriptor)
+                quote, route = managed_route(db, account_id, None if legacy else descriptor)
+                if legacy and route and (route["protocol"] not in ("openai_embeddings", "openai-compatible") or
+                        any(route[field] != descriptor.get(field) for field in ("upstream_model", "endpoint_digest", "dimension"))):
+                    receipt["status"] = "incompatible"
+                    db.rollback()
+                    continue
                 if not quote:
                     db.rollback()
                     continue
                 provider = OpenAICompatibleEmbeddingProvider(quote=quote)
                 reservation = reserve_call(db, account_id, actor_id, trace_id, "embedding", event_key,
-                    model_id=UUID(descriptor["model_id"]), mapping_id=UUID(descriptor["mapping_id"]))
+                    model_id=UUID(route["model_id"]), mapping_id=UUID(route["mapping_id"]))
                 db.commit()
             except (HTTPException, EmbeddingConfigurationError):
                 db.rollback()
@@ -120,19 +117,13 @@ def _scoped_vectors(db, scope, library, access, trace_id, query, limit, legacy):
                 reservation, provider.last_input_tokens, event_key, metadata={"embedding_space_key": key})
             db.commit()
             receipt["status"] = "complete" if measured else "usage_missing"
-            lists.append(_vector_candidates(db, scope, Chunk.catalog_embedding, [key], vector, limit))
-    if legacy_keys:
-        receipt = {"provider": legacy.status.provider, "model": legacy.status.model,
-                   "dimension": 1024, "status": "unavailable"}
-        diagnostics.append(receipt)
-        if legacy.status.configured and legacy.status.dimension == 1024:
-            _check_library(db, access, library_id)
-            try:
-                vector = legacy.embed_texts([query])[0]
-                lists.append(_vector_candidates(db, scope, Chunk.embedding, legacy_keys, vector, limit))
-                receipt["status"] = "complete"
-            except (EmbeddingProviderError, EmbeddingConfigurationError, IndexError):
-                pass
+            column = Chunk.embedding if legacy else Chunk.catalog_embedding
+            if visual_model(route["upstream_model"]):
+                crop = Chunk.source_locations[0]["block_type"].as_string() == "visual_crop"
+                for condition in (crop.is_not(True), crop.is_(True)):
+                    lists.append(_vector_candidates(db, (*scope, condition), column, [key], vector, limit))
+            else:
+                lists.append(_vector_candidates(db, scope, column, [key], vector, limit))
     return lists, diagnostics
 
 
@@ -153,6 +144,9 @@ def retrieve_knowledge_base(
     )
     if document_ids is not None:
         lexical_scope += (Document.id.in_(document_ids),)
+    document_scope = lexical_scope
+    # 升级或重建中的暂存页不能改变已发布的关键词结果。
+    lexical_scope += (Chunk.embedding_status != EmbeddingStatus.PENDING,)
     chinese_terms = {term for term in terms if re.search(r"[一-鿿]", term)}
     if terms:
         corpus_rows = db.execute(
@@ -214,20 +208,29 @@ def retrieve_knowledge_base(
             lexical_rows.append((chunk, filename, score))
     lexical_rows.sort(key=lambda item: item[2], reverse=True)
 
-    provider = OpenAICompatibleEmbeddingProvider()
     # 每个空间独立分配向量排名，不能直接比较不同模型的向量距离。
     candidate_limit = max(result_limit, 40)
-    smart_scope = (*lexical_scope, Document.search_mode == "smart")
+    smart_scope = (*document_scope, Document.search_mode == "smart")
     vector_lists, embedding_diagnostics = _scoped_vectors(
-        db, smart_scope, knowledge_base, access, trace_id, query, candidate_limit, provider,
+        db, smart_scope, knowledge_base, access, trace_id, query, candidate_limit,
     ) if terms else ([], [])
     retrieval_mode = "hybrid" if vector_lists else "bm25_fallback" if embedding_diagnostics else "bm25"
 
-    # Reciprocal rank fusion keeps lexical search useful for exact terms while
-    # allowing semantic matches to rise when embeddings are available.
+    # 每条召回路径每页只投一次票，避免多图页靠重复切图挤掉其他页。
+    def distinct_pages(rows):
+        seen = set()
+        for row in rows:
+            chunk = row[0]
+            if chunk.page_number and chunk.document.search_mode == "smart":
+                key = (chunk.document_id, chunk.page_number)
+                if key in seen:
+                    continue
+                seen.add(key)
+            yield row
+
     fused: dict[UUID, dict] = {}
     lexical_ranks: dict[UUID, int] = {}
-    for rank, (chunk, filename, _lexical_score) in enumerate(lexical_rows[:candidate_limit], start=1):
+    for rank, (chunk, filename, _lexical_score) in enumerate(distinct_pages(lexical_rows[:candidate_limit]), start=1):
         lexical_ranks[chunk.id] = rank
         fused[chunk.id] = {
             "chunk": chunk,
@@ -238,7 +241,7 @@ def retrieve_knowledge_base(
     vector_ranks: dict[UUID, int] = {}
     vector_distances: dict[UUID, float] = {}
     for vector_rows in vector_lists:
-        for rank, (chunk, filename, vector_distance) in enumerate(vector_rows, start=1):
+        for rank, (chunk, filename, vector_distance) in enumerate(distinct_pages(vector_rows), start=1):
             if not math.isfinite(vector_distance):
                 continue
             vector_ranks[chunk.id] = rank
@@ -249,6 +252,30 @@ def retrieve_knowledge_base(
             )
             entry["score"] += 1.0 / (60 + rank)
 
+    # 各通路分别排名后按文档版本和页码归并；保留局部图供精排与放大阅读。
+    pages = {}
+    for identifier, entry in list(fused.items()):
+        chunk = entry["chunk"]
+        if chunk.page_number is None or chunk.document.search_mode != "smart":
+            continue
+        key = (chunk.document_id, chunk.page_number)
+        previous = pages.get(key)
+        if previous is None:
+            pages[key] = identifier
+            continue
+        winner, other = previous, identifier
+        if (visual_kind(chunk) and not visual_kind(fused[previous]["chunk"])) or (
+                previous not in lexical_ranks and vector_ranks.get(identifier, candidate_limit+1)
+                <= vector_ranks.get(previous, candidate_limit+1)):
+            winner, other = identifier, previous
+        pages[key] = winner
+        left, right = fused[winner], fused.pop(other)
+        left["score"] += right["score"]
+        if other in lexical_ranks:
+            lexical_ranks[winner] = min(lexical_ranks.get(winner, candidate_limit+1), lexical_ranks[other])
+            left["bm25_score"] = max(left.get("bm25_score") or 0, right["bm25_score"] or 0)
+        if other in vector_ranks and winner not in vector_ranks:
+            vector_ranks[winner], vector_distances[winner] = vector_ranks[other], vector_distances[other]
     ordered_results = sorted(
         fused.items(), key=lambda item: item[1]["score"], reverse=True,
     )
@@ -275,6 +302,8 @@ def retrieve_knowledge_base(
         try:
             quotes = _rerank_quotes(db, account_id)
             reservation, eligible, costs = reserve_rerank(db, account_id, access.user_id, trace_id, quotes) if quotes else (None, [], {})
+            if not quotes:
+                rerank_diagnostics = {"status": "unavailable"}
             if reservation:
                 db.commit()
         except HTTPException:
@@ -293,6 +322,22 @@ def retrieve_knowledge_base(
                     *smart_scope, Chunk.id.in_(candidate_ids))).all())
                 if len(texts) != candidate_count:
                     raise RerankProviderError("重排候选已不再可检索")
+                pages = {}
+                for identifier, entry in candidates:
+                    chunk = entry["chunk"]
+                    if visual_kind(chunk):
+                        if not quote.provider_model.startswith("qwen3-vl-rerank"):
+                            raise RerankProviderError("当前重排模型无法查看图片", retry_safe=True)
+                        pages.setdefault(chunk.document_id, []).append(chunk)
+                # 同一原件只取一次，逐文档释放，避免同时保留几十份大文件。
+                for group in pages.values():
+                    try:
+                        data = original_pdf(group[0].document)
+                        for chunk in group:
+                            texts[chunk.id] = picture(data, chunk)
+                        del data
+                    except Exception as exc:
+                        raise RerankProviderError("无法读取原页") from exc
                 attempt = {"mapping_id": str(quote.mapping_id), "mapping_version": quote.mapping_version,
                            "connection_id": str(quote.connection_id), "connection_version": quote.connection_version}
                 try:
@@ -361,9 +406,9 @@ def retrieve_knowledge_base(
         knowledge_base_id=knowledge_base_id,
         query=query,
         retrieval_mode=retrieval_mode,
-        embedding_provider=provider.status.provider if embedding_diagnostics else None,
-        embedding_model=provider.status.model if embedding_diagnostics else None,
-        embedding_dimension=provider.status.dimension if embedding_diagnostics and provider.status.configured else None,
+        embedding_provider="catalog" if embedding_diagnostics else None,
+        embedding_model=embedding_diagnostics[0].get("model") if len(embedding_diagnostics) == 1 else None,
+        embedding_dimension=embedding_diagnostics[0].get("dimension") if len(embedding_diagnostics) == 1 else None,
         result_count=len(trace_results),
         results=trace_results,
         search_models={"embedding": embedding_diagnostics, "rerank": rerank_diagnostics},

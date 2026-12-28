@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any, Sequence
 
 import httpx
+from .visual import measured_input
 
 from app.model_catalog.routing import ProviderCallError
 from app.model_runtime import bailian
@@ -52,6 +53,10 @@ def rerank_request(query, documents, quote, top_n):
     params = {"top_n": top_n or len(documents), "return_documents": False}
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     if _quote_value(quote, "api_protocol") == "bailian_rerank":
+        if any(isinstance(item, dict) for item in documents):
+            inputs = {"query": {"text": query}, "documents": [
+                item if isinstance(item, dict) else {"text": item} for item in documents]}
+            params.pop("return_documents")
         return bailian.endpoint(str(base_url), "rerank"), headers, {"model": model, "input": inputs, "parameters": params}
     url = api_root(str(base_url))
     return url if url.endswith("/rerank") else url + "/rerank", headers, {"model": model, **inputs, **params}
@@ -59,7 +64,7 @@ def rerank_request(query, documents, quote, top_n):
 
 def rerank_candidates(
     query: str,
-    documents: Sequence[str],
+    documents: Sequence[str | dict],
     quote: Any,
     *,
     top_n: int | None = None,
@@ -130,6 +135,5 @@ def parse_rerank(body, count, quote):
     usage = body.get("usage")
     if not usage and isinstance(body.get("meta"), dict):
         usage = body["meta"].get("tokens") or body["meta"].get("billed_units")
-    tokens = next((usage[key] for key in ("input_tokens", "prompt_tokens", "total_tokens")
-                   if isinstance(usage, dict) and type(usage.get(key)) is int and 0 <= usage[key] <= 2_147_483_647), None)
+    tokens = measured_input(usage)
     return RerankOutcome([index for index, _ in parsed], dict(parsed), model, tokens)

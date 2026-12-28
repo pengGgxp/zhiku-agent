@@ -28,7 +28,7 @@ export function KnowledgeReader({
   const [doc, setDoc] = useState(entry.document);
   const [previous, setPrevious] = useState<{doc:SourceDocument; match?:Passage; parsed:boolean}>();
   const [match, setMatch] = useState(entry.match);
-  const [parsed, setParsed] = useState(!!match);
+  const [parsed, setParsed] = useState(!!match && !match.source_locations?.[0]?.block_type.startsWith("visual_"));
   const [downloadTarget, setDownloadTarget] = useState<HTMLDivElement | null>(null);
   const [mounted, setMounted] = useState(!!entry.ask);
   const [open, setOpen] = useState(!!entry.ask);
@@ -96,7 +96,7 @@ export function KnowledgeReader({
       setPrevious({doc,match,parsed});
       setDoc(target);
       setMatch({ ...citation });
-      setParsed(true);
+      setParsed(!citation.source_locations?.[0]?.block_type.startsWith("visual_"));
       setExpanded(false);
       if (window.matchMedia("(max-width: 900px)").matches) setOpen(false);
     } catch {

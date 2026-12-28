@@ -5,15 +5,15 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import select
 
 from app.operations.audit_log import record_audit
 from ...models import Document, DocumentStatus, IngestionJob, JobState, KnowledgeBase, KnowledgeBaseStatus
 
+from ..visual import PAGED
 from .jobs import latest_document_job, stop_ingestion_job
 
 MAX_DOCUMENT_BYTES = 200 * 1024 * 1024
-SUFFIXES = {".pdf", ".docx", ".md", ".txt", ".html", ".htm", ".csv", ".xlsx"}
+SUFFIXES = PAGED | {".md", ".txt", ".html", ".htm", ".csv", ".xlsx"}
 
 
 def inspect_file(stream):
@@ -35,7 +35,7 @@ def check_format(stream, filename):
     header = stream.read(5)
     stream.seek(0)
     if suffix not in SUFFIXES or (suffix == ".pdf" and header != b"%PDF-") or (
-            suffix in (".docx", ".xlsx") and not header.startswith(b"PK")):
+            suffix in (".docx", ".pptx", ".xlsx") and not header.startswith(b"PK")):
         raise HTTPException(415, "文件内容与文档格式不符")
 
 

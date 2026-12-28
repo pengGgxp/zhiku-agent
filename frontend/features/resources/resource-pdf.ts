@@ -9,7 +9,9 @@ export async function loadPdf(reader: FileReaderSession, onFailure?: () => void)
     error.name = "InvalidPDFException";
     throw error;
   }
-  const first = new Uint8Array(await (await reader.read([0, Math.min(size, 65536)])).arrayBuffer());
+  // 分页预览的大小与原始 Office 文件不同，不能按原件字节范围请求。
+  const rendered = reader.access.rendered_pdf;
+  const first = new Uint8Array(await (await reader.read(rendered ? undefined : [0, Math.min(size, 65536)])).arrayBuffer());
   reader.signal.throwIfAborted();
   let loading: ReturnType<typeof pdf.getDocument>;
   class Transport extends pdf.PDFDataRangeTransport {
@@ -19,7 +21,8 @@ export async function loadPdf(reader: FileReaderSession, onFailure?: () => void)
       }).catch(() => { if (!reader.signal.aborted) onFailure?.(); void loading.destroy(); });
     }
   }
-  loading = pdf.getDocument({ range: new Transport(size, first, true), length: size, password: "", rangeChunkSize: 65536,
+  loading = rendered ? pdf.getDocument({ data: first, password: "", isEvalSupported: false })
+    : pdf.getDocument({ range: new Transport(size, first, true), length: size, password: "", rangeChunkSize: 65536,
     disableAutoFetch: true, disableStream: true, isEvalSupported: false });
   const abort = () => { void loading.destroy(); };
   reader.signal.addEventListener("abort", abort, { once: true });

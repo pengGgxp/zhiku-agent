@@ -13,11 +13,6 @@ class Settings(BaseSettings):
     s3_secret_key: str = "minioadmin"
     s3_bucket: str = "rag-documents"
     s3_region: str = "us-east-1"
-    embedding_base_url: str | None = None
-    embedding_api_key: SecretStr | None = None
-    embedding_model: str | None = None
-    embedding_dimension: int = 1024
-    embedding_timeout_seconds: float = 30.0
     llm_base_url: str | None = None
     llm_api_key: SecretStr | None = None
     llm_model: str | None = None
@@ -100,10 +95,6 @@ class Settings(BaseSettings):
     @property
     def mail_configured(self) -> bool:
         return bool(self.smtp_host and self.smtp_from)
-
-    @property
-    def embedding_configured(self) -> bool:
-        return bool(self.embedding_base_url and self.embedding_api_key and self.embedding_model)
 
     @property
     def llm_configured(self) -> bool:

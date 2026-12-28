@@ -12,6 +12,7 @@ export type Citation = {
   char_end: number;
   heading_path?: string | null;
   page_number?: number | null;
+  source_locations?: { block_type: string }[];
   version_number?: number | null;
   knowledge_base_name: string;
   knowledge_base_id: string;

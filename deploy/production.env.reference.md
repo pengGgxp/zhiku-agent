@@ -52,11 +52,6 @@
 | `CONFIG_CONTRACT` | 发布器生成 | 发布配置契约版本。 |
 | `DEPLOYMENT_ROLLBACK` | 发布器生成 | 数据库迁移失败时的回滚策略，来自发布清单。 |
 | `AUTH_SESSION_HOURS` | 可选 | 登录会话时长，默认 168 小时。 |
-| `EMBEDDING_BASE_URL` | 按功能启用 | Embedding 服务接口地址；填入后还需要 API Key 和模型名，三项组成有效配置。 |
-| `EMBEDDING_API_KEY` | 按功能启用 | Embedding 服务凭据。 |
-| `EMBEDDING_MODEL` | 按功能启用 | Embedding 模型 ID；维度须与数据库向量列匹配。 |
-| `EMBEDDING_DIMENSION` | 可选 | Embedding 向量维度，默认 1024；只有更换模型维度并完成索引兼容时才调整。 |
-| `EMBEDDING_TIMEOUT_SECONDS` | 可选 | Embedding 请求超时秒数，默认 30。 |
 | `LLM_BASE_URL` | 历史兼容 | 单一 LLM 备用连接；标准模型连接现由站点后台管理，不是多供应商配置入口。 |
 | `LLM_API_KEY` | 历史兼容 | 上述备用 LLM 的凭据。 |
 | `LLM_MODEL` | 历史兼容 | 上述备用 LLM 的模型 ID。 |
@@ -152,6 +147,10 @@ Web 镜像构建时的值匹配。该变量在这里用于发布一致性校验�
 已在构建时编入镜像。
 
 ## 不属于环境变量的后台配置
+
+向量与重排只使用后台模型配置。移除旧的 EMBEDDING_* 变量前，先在后台配置连接、映射、维度、价格及默认模型。旧索引须匹配原有端点、模型和维度；无法核实空间的索引只保留关键词检索，需明确发起重建。
+
+高级分页资料可使用百炼 tongyi-embedding-vision-flash-2026-03-06（实测 768 维）或 qwen3-vl-embedding，视觉重排使用 qwen3-vl-rerank。回答模型须支持图片输入及工具调用。Word 和演示稿分页依赖后端镜像中的 LibreOffice，字体影响版面。
 
 这些配置保存在 PostgreSQL 的站点管理配置中，不应在本表填第二份：
 
