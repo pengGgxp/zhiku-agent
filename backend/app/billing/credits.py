@@ -579,6 +579,7 @@ def build_router(get_db):
         usage_query = (
             select(measurement, func.sum(UsageEvent.units), func.sum(UsageEvent.credits), func.count())
             .where(UsageEvent.account_id == access.user_id)
+            .where(UsageEvent.policy_snapshot["cost_only"].as_boolean().is_not(True))
             .group_by(measurement)
         )
         if day:

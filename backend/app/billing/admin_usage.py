@@ -239,8 +239,10 @@ def valid_debt(row, event, charge, total):
     if charge.formula == CATALOG_FORMULA:
         usage = obj(obj(row.billing_context).get("usage"))
         if event.capability in AUDIO:
+            meters = (obj(row.billing_context).get("cost_meters") if event.policy_snapshot.get("cost_only")
+                      else usage.get("meters"))
             return (as_uuid(usage.get("request_id")) == event.request_id and usage.get("capability") == event.capability
-                    and obj(usage.get("meters")).get(event.policy_snapshot["unit"]) == event.units)
+                    and obj(meters).get(event.policy_snapshot["unit"]) == event.units)
         return (as_uuid(usage.get("request_id")) == event.request_id and usage.get("usage_key") == event.idempotency_key
                 and usage.get("capability") == event.capability)
     return True
@@ -342,7 +344,7 @@ def call_identity(event):
         return None
     if event.capability not in CHAT:
         if event.capability in AUDIO:
-            return event.request_id
+            return (event.account_id, event.request_id, "audio") if event.request_id else None
         # 老 embedding_tokens 混有多种文档处理流程，不能当独立模型调用计数。
         return event.id if event.capability in CAPABILITIES[1:] else None
     if event.request_id is None:

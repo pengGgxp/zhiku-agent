@@ -35,7 +35,8 @@ def _parts(context, usage):
     if not usage.keys() <= prices.keys() or any(
             type(value) is not int or not 0 <= value <= 2_147_483_647 for value in usage.values()):
         raise ValueError("音频用量无效或缺少对应计量项的报价")
-    return [exact_charge(count, prices[key]) * multiplier(context) for key, count in usage.items()]
+    return [0 if prices[key].get("cost_only") else exact_charge(count, prices[key]) * multiplier(context)
+            for key, count in usage.items()]
 
 
 def _snapshot(db, account_id, request_id):
@@ -57,18 +58,24 @@ def reserve_audio(db, account_id, actor_id, request_id, model_id, capability, es
         return existing
     route = resolve_candidates(db, account_id=account_id, model_id=model_id, capability=capability)[0]
     sale = route.sale_quote
+    cost = resolve_mapping_cost(db, route.mapping_id, capability)
+    sales = {spec["key"]: spec for spec in sale["specs"]}
+    costs = {spec["key"]: spec for spec in cost.get("specs", [])}
+    common = {name: value for name, value in sale.items() if name != "specs"}
+    common.update({name: value for name, value in cost.items()
+                   if name.startswith(("cost_", "mapping_", "connection_"))})
     prices = {}
-    for spec in sale["specs"]:
-        key = spec["key"]
-        cost = resolve_mapping_cost(db, route.mapping_id, capability, spec_key=key)
-        prices[key] = {**{name: value for name, value in sale.items() if name != "specs"},
-            **{name: value for name, value in cost.items() if name.startswith(("cost_", "mapping_", "connection_"))},
-            "unit": key, "spec_key": key, "unit_size": spec["unit_size"],
-            "credits_per_unit": spec["credits_per_unit"], "sale_credits_per_unit": spec["credits_per_unit"],
-            "cost_unit": key}
+    for key in sorted(sales.keys() | costs.keys()):
+        spec, expense = sales.get(key, {}), costs.get(key, {})
+        prices[key] = {**common, "unit": key, "spec_key": key, "cost_only": key not in sales,
+            "unit_size": spec.get("unit_size", expense.get("unit_size")),
+            "credits_per_unit": spec.get("credits_per_unit"), "sale_credits_per_unit": spec.get("credits_per_unit"),
+            "cost_unit": key, "cost_unit_size": expense.get("unit_size"),
+            "cost_credits_per_unit": expense.get("credits_per_unit")}
     context = {"identity": identity, "prices": prices, "multiplier_percent": sale["account_multiplier_percent"]}
-    hold = amount(sum(_parts(context, estimate or {})))
-    if not estimate and any(Decimal(price["credits_per_unit"]) > 0 for price in prices.values()):
+    estimate = estimate or {}
+    hold = amount(sum(_parts(context, estimate)))
+    if sales.keys().isdisjoint(estimate) and any(Decimal(spec["credits_per_unit"]) > 0 for spec in sales.values()):
         hold = authorization_hold_amount()
     settle_pending(db, account_id, hold)
     operation_id = uuid5(request_id, f"audio:{account_id}")
@@ -101,21 +108,28 @@ def settle_audio(db, account_id, request_id, usage):
     if hold:
         release_hold(db, account_id, actor_id, operation_id, hold)
     pending = total > account.balance
+    prices = context["prices"]
+    cost_only = {key: count for key, count in usage.items() if prices[key].get("cost_only")}
     metadata = {"capability": identity["capability"], "model_id": identity["model_id"],
-                "request_id": str(request_id), "meters": usage}
+                "request_id": str(request_id), "meters": {k: v for k, v in usage.items() if k not in cost_only}}
     if pending:
         db.add(ModelUsageRequest(request_id=operation_id, account_id=account_id, actor_user_id=actor_id,
             hold=0, credits=total, status="pending", formula_version="catalog_usage_v1",
-            billing_context={"usage": metadata}))
+            billing_context={"usage": metadata, "cost_meters": cost_only}))
     elif total:
         _entry(db, account, actor_user_id=actor_id, amount=-total, kind="usage_settlement",
                idempotency_key=f"catalog:{operation_id}:charge", metadata=metadata)
+    cost_reported = any(prices[key]["cost_credits_per_unit"] is not None for key in usage)
     for (key, units), credits in zip(usage.items(), allocations):
-        price = context["prices"][key]
+        price = prices[key]
+        # 独立成本已单列时，销售项不再分摊成本；缺少成本回执时保留未知。
+        margin = margin_fields(price, units, credits)
+        if cost_reported and price["cost_credits_per_unit"] is None:
+            margin = {"cost_credits": "0", "gross_margin_credits": str(credits)}
         db.add(UsageEvent(account_id=account_id, actor_user_id=actor_id, request_id=request_id,
             capability=identity["capability"], units=units, credits=credits, policy_version=price["version"],
             policy_snapshot={**price, "formula_version": "catalog_usage_v1",
-                "multiplier_percent": context["multiplier_percent"], **margin_fields(price, units, credits)},
+                "multiplier_percent": context["multiplier_percent"], **margin},
             idempotency_key=f"audio:{operation_id}:{key}",
             metadata_json={"settlement_id": str(operation_id)} if pending else {}))
     snapshot.context = {**context, "usage": usage}
