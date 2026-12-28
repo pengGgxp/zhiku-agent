@@ -128,6 +128,8 @@ jobs:
 
   package:
     needs: [verify, publish]
+    outputs:
+      previous_tag: ${{ steps.bundle.outputs.previous_tag }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -144,6 +146,7 @@ jobs:
           path: digests
           merge-multiple: true
       - name: Build the server release package
+        id: bundle
         run: |
           set -euo pipefail
           tag_matches=()
@@ -160,6 +163,7 @@ jobs:
           git archive "$previous_tag" backend/alembic backend/alembic.ini | tar -x -C "$previous"
           previous_head=$(python deploy/alembic_head.py "$previous/backend")
           echo "Previous release: $previous_tag ($previous_head)"
+          echo "previous_tag=$previous_tag" >> "$GITHUB_OUTPUT"
           python deploy/release_package.py \
             --backend-root backend \
             --digests digests \
@@ -179,3 +183,26 @@ jobs:
           overwrite: true
           if-no-files-found: error
           retention-days: 90
+
+  github-release:
+    needs: [verify, package]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.verify.outputs.version }}
+      PREVIOUS: ${{ needs.package.outputs.previous_tag }}
+    steps:
+      - name: Publish and verify the GitHub Release
+        run: |
+          set -euo pipefail
+          if ! gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null; then
+            gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "$VERSION" --generate-notes --notes-start-tag "$PREVIOUS"
+          fi
+          gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" \
+            --json tagName,isDraft,isPrerelease,body,url |
+            jq -er --arg version "$VERSION" \
+              'select(.tagName == $version and (.isDraft or .isPrerelease | not) and (.body | test("\\S"))) | .url' \
+              >> "$GITHUB_STEP_SUMMARY"
