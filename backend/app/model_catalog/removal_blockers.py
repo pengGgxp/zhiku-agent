@@ -141,6 +141,12 @@ def mapping_removal_blockers(db, mapping_id: UUID, *, viewer_id: UUID | None = N
             add("active_embedding_index", identifier, state=status, active=("READY",), invalid=invalid,
                 library=library, account=account)
 
+    from app.models import AudioTask
+    for identifier, status in db.execute(select(AudioTask.id, AudioTask.status).where(
+            AudioTask.status.in_(("queued", "running", "checking", "uncertain", "saving", "save_failed")),
+            AudioTask.receipt["binding"]["mapping_id"].as_string() == str(mapping_id))):
+        add("billing_snapshot" if status in ("queued", "running", "checking") else "unresolved_dependency", identifier)
+
     image_query = select(ImageTask.id, ImageTask.model_id, ImageTask.status, ImageTask.snapshot,
                          ImageTask.settled, case((ImageTask.status == "saving", ImageTask.outputs))).where(
                              _not_finished(ImageTask.status, FINISHED_IMAGE_TASKS))

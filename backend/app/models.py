@@ -362,6 +362,36 @@ class ImageModelOption(Base):
     user_selectable: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
+class AudioWork(Base):
+    __tablename__ = "audio_works"
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    account_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    title: Mapped[str] = mapped_column(String(120))
+    version: Mapped[int] = mapped_column(default=1)
+    segments: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class AudioTask(Base):
+    """每次导入或生成保留一个不可变候选；保存到资源库是独立任务。"""
+    __tablename__ = "audio_tasks"
+    __table_args__ = (UniqueConstraint("account_id", "request_key", name="uq_audio_request"),)
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    account_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"))
+    work_id: Mapped[UUID | None] = mapped_column(ForeignKey("audio_works.id"), index=True)
+    request_key: Mapped[str] = mapped_column(String(128))
+    digest: Mapped[str] = mapped_column(String(64))
+    request: Mapped[dict] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(24), index=True)
+    error: Mapped[str | None] = mapped_column(Text)
+    receipt: Mapped[dict] = mapped_column(JSON, default=dict)
+    object_key: Mapped[str | None] = mapped_column(Text)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
+    content_type: Mapped[str | None] = mapped_column(String(120))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
 class ImageTask(Base):
     __tablename__ = "image_tasks"
     __table_args__ = (UniqueConstraint("account_id", "actor_user_id", "idempotency_key", name="uq_image_task_request"),)

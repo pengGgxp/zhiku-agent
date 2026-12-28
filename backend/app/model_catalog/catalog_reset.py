@@ -20,6 +20,7 @@ from app.model_catalog.removal_blockers import (
     FINISHED_TITLES, PROBE_RECOVERY_WINDOW,
 )
 from app.models import (
+    AudioTask,
     BillingSnapshot, CatalogModel, CatalogModelSource, ContextOperation, Conversation, ConversationExecution,
     ConversationTitleTask, Document, DocumentStatus, ImageModelSettings, ImageTask, IngestionJob, JobState,
     LLMProviderConfig, ModelBillingSettings, ModelConnection, ModelUsageRequest, SearchModelSettings,
@@ -31,6 +32,7 @@ from app.operations.site_audit import record
 AUDIT_ACTION = "models.catalog_reset"
 RESET_VERSION = 1
 _LOCK_TABLES = sorted({model.__tablename__ for model in (
+    AudioTask,
     BillingSnapshot, CatalogModel, CatalogModelSource, ContextOperation, Conversation, ConversationExecution,
     ConversationTitleTask, Document, ImageModelSettings, ImageTask, IngestionJob, LLMProviderConfig,
     ModelBillingSettings, ModelConnection, ModelUsageRequest, SearchModelSettings, SiteAuditEvent,
@@ -57,6 +59,8 @@ def _blockers(db, now):
             _not_finished(ConversationTitleTask.status, FINISHED_TITLES)),
         "context_operations": select(ContextOperation.request_id).where(
             _not_finished(ContextOperation.status, ("completed", "failed", "interrupted", "cancelled"))),
+        "audio_tasks": select(AudioTask.id).where(AudioTask.request["operation"].as_string() == "generate",
+            AudioTask.status.not_in(("completed", "cancelled", "failed"))),
         "image_tasks": select(ImageTask.id).where(or_(
             _not_finished(ImageTask.status, FINISHED_IMAGE_TASKS), ImageTask.settled.is_not(True))),
         "ingestion_jobs": select(IngestionJob.id).where(_not_finished(

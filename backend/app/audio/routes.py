@@ -1,0 +1,59 @@
+"""用户音频作品与任务。"""
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+
+from app.files.downloads import download_response
+from app.identity.auth import get_access
+from app.infra.db import get_db
+from app.models import AudioTask
+from . import records, tasks
+
+router = APIRouter(prefix="/audio", tags=["audio"])
+
+
+@router.get("/works")
+def history(offset: int = Query(0, ge=0), db=Depends(get_db), access=Depends(get_access)):
+    return records.history(db, access.user_id, offset)
+
+
+@router.get("/works/{identifier}")
+def work(identifier: UUID, db=Depends(get_db), access=Depends(get_access)):
+    return records.detail(db, access.user_id, identifier)
+
+
+@router.put("/segments")
+def edit(payload: records.Edit, db=Depends(get_db), access=Depends(get_access)):
+    return records.edit(db, access.user_id, payload)
+
+
+@router.delete("/works/{identifier}")
+def remove(identifier: UUID, version: int = Query(ge=1), db=Depends(get_db), access=Depends(get_access)):
+    return records.remove(db, access.user_id, identifier, version)
+
+
+@router.post("/tasks", status_code=202)
+def submit(payload: tasks.Submit, idempotency_key: str = Header(min_length=1, max_length=100),
+           db=Depends(get_db), access=Depends(get_access)):
+    return tasks.submit(db, access, payload, f"user:{idempotency_key}")
+
+
+@router.post("/tasks/control")
+def control(payload: tasks.Control, db=Depends(get_db), access=Depends(get_access)):
+    return tasks.control(db, access, payload)
+
+
+@router.get("/tasks/{identifier}")
+def task(identifier: UUID, db=Depends(get_db), access=Depends(get_access)):
+    return records.task_view(records.owned(db, access.user_id, AudioTask, identifier))
+
+
+@router.api_route("/tasks/{identifier}/content", methods=["GET", "HEAD"])
+def content(identifier: UUID, request: Request, inline: bool = False, db=Depends(get_db), access=Depends(get_access)):
+    from mimetypes import guess_extension
+    row = records.owned(db, access.user_id, AudioTask, identifier)
+    if not row.object_key:
+        raise HTTPException(404, "素材不存在")
+    return download_response(db, access, request, object_key=row.object_key, size=row.size_bytes,
+        filename=f"{identifier}{guess_extension(row.content_type) or '.audio'}",
+        content_type=row.content_type, resource=f"audio:{identifier}", inline=inline)

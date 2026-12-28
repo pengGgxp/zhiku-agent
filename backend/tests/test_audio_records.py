@@ -1,0 +1,234 @@
+"""隔离验证用户、Agent 和 Worker 共用的音频记录。"""
+import io
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from types import SimpleNamespace
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import sessionmaker
+
+from app.audio import tasks
+from app.files.quotas import inventory
+from app.infra import storage
+from app.integrations.business_tools import collect
+from app.model_catalog.removal_blockers import mapping_removal_blockers
+from app.models import AgentToolExecution, AudioTask, Conversation, CreditLedgerEntry, User, UserCreditAccount
+from app.operations.migrate_storage import manifest
+from test_audio_catalog import audio
+from test_auth import accounts, register
+from test_auth_postgres import auth_postgres
+from test_resources import access_for, resource_store, upload
+
+
+@pytest.fixture
+def studio(audio, resource_store, monkeypatch):
+    client, db, uid, model = audio
+    objects, _ = resource_store
+    queue = []
+    monkeypatch.setattr(tasks, "dispatch", queue.append)
+    monkeypatch.setattr(storage, "upload_fileobj", lambda stream, key, mime: objects.update({key: stream.read()}))
+    monkeypatch.setattr(storage, "download_fileobj", lambda key: io.BytesIO(objects[key]))
+    factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
+
+    def submit(key, **kwargs):
+        res = client.post("/audio/tasks", json=kwargs, headers={"Idempotency-Key": key})
+        assert res.status_code == 202, res.text
+        return res.json()
+
+    def run(row):
+        db.commit()
+        tasks.run(row["task_id"], factory)
+        db.expire_all()
+        return client.get("/audio/tasks/" + row["task_id"]).json()
+
+    return SimpleNamespace(client=client, db=db, uid=uid, model=str(model), factory=factory, queue=queue,
+                           submit=submit, run=run, objects=objects)
+
+
+def test_independent_material_and_handoff(studio, accounts):
+    s = studio
+    other = accounts[0][1]
+    register(other, "other@example.com")
+    raw = b"audio-source"
+    resource = upload(s.client, "sample.mp3", raw)
+    args = dict(operation="import", resource_id=resource["id"], text="原稿")
+    queued = s.submit("import", **args)
+    assert s.submit("import", **args)["task_id"] == queued["task_id"] and len(s.queue) == 1
+    assert other.post("/audio/tasks", json=args, headers={"Idempotency-Key": "copy"}).status_code == 404
+    result = s.run(queued)
+    assert result["status"] == "completed", result
+    path = result["view_url"]
+    for url in (path, "/audio/tasks/" + result["task_id"], result["download_url"]):
+        assert other.get(url).status_code == 404
+    assert other.get("/audio/works").json()["items"] == []
+    used = lambda: inventory(s.db, s.uid)["used_bytes"]
+    assert used() == len(raw) * 2
+    material_key = s.db.get(AudioTask, UUID(result["task_id"])).object_key
+    assert manifest(s.db)[material_key]["size_bytes"] == len(raw)
+    replacement = s.client.post("/resources", files={"file": ("sample.mp3", b"changed")},
+                                data={"conflict": "replace", "revision": resource["revision"]})
+    assert replacement.status_code == 201, replacement.text
+    assert s.client.get(result["download_url"]).content == raw
+    assert s.client.delete("/resources/" + replacement.json()["id"]).is_success
+    assert used() == len(raw)
+    assert s.client.get(result["download_url"], headers={"Range": "bytes=0-2"}).content == raw[:3]
+    access = access_for(s.client, s.db)
+    tools = collect(s.db, access)
+    runtime = SimpleNamespace(access=access, factory=s.factory, request_id=uuid4())
+    work = tools["inspect_audio"].invoke(runtime, {"work_id": result["work_id"]})
+    assert work["segments"]["1"]["candidate_id"] == result["task_id"]
+    conversation = Conversation(owner_id=s.uid, account_id=s.uid)
+    s.db.add(conversation)
+    s.db.flush()
+    execution = AgentToolExecution(id=uuid4(), conversation_id=conversation.id, request_id=runtime.request_id,
+                                   model_item_id=uuid4(), call_id="1", name="submit_audio")
+    s.db.add(execution)
+    s.db.commit()
+    save = tools["submit_audio"].invoke(runtime, dict(operation="save", work_id=work["work_id"],
+        version=work["version"], candidate_id=result["task_id"]), agent_tool_execution_id=execution.id)
+    assert save["request"]["conversation_id"] == str(conversation.id)
+    exported = s.run(save)
+    assert exported["status"] == "completed", exported
+    assert used() == len(raw) * 2
+    assert s.client.delete(path, params={"version": work["version"]}).is_success
+    assert used() == len(raw)
+    assert s.client.get(result["download_url"]).status_code == 404
+    assert material_key not in manifest(s.db) and material_key not in s.objects
+    assert s.client.get(exported["resource"]["download_url"]).content == raw
+    assert s.client.post("/audio/tasks", json=args, headers={"Idempotency-Key": "import"}).status_code == 409
+
+
+class Provider:
+    calls = 0
+    lookups = 0
+    usage = {"input:tokens": 1000}
+
+    def validate(self, route, request):
+        return self.usage
+
+    def generate(self, route, task_id, request, references):
+        self.calls += 1
+        raise TimeoutError()
+
+    def lookup(self, route, task_id):
+        self.lookups += 1
+        return "receipt", self.usage
+
+    def fetch(self, route, result_id):
+        assert result_id == "receipt"
+        return b"output", "audio/mpeg"
+
+
+def test_recovery_and_version_guard(studio, monkeypatch):
+    s = studio
+    adapter = Provider()
+    monkeypatch.setitem(tasks.adapters, ("bailian_audio", "speech_synthesis"), adapter)
+    args = dict(operation="generate", model_id=s.model, capability="speech_synthesis", text="旧稿", replace=True)
+    balance = s.db.get(UserCreditAccount, s.uid).balance
+    row = s.submit("1", **args)
+    mapping = UUID(s.db.get(AudioTask, UUID(row["task_id"])).receipt["binding"]["mapping_id"])
+    assert mapping_removal_blockers(s.db, mapping)
+    assert s.submit("1", **args)["task_id"] == row["task_id"]
+    assert s.run(row)["status"] == "uncertain"
+    assert s.run(row)["status"] == "uncertain"
+    edit = dict(work_id=row["work_id"], segment="1", version=1, text="用户新稿")
+    assert s.client.put("/audio/segments", json=edit).is_success
+    assert s.client.put("/audio/segments", json=edit).status_code == 409
+    retry = dict(task_id=row["task_id"], action="retry")
+    assert s.client.post("/audio/tasks/control", json=retry).json()["status"] == "checking"
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "upload_fileobj", lambda *_: (_ for _ in ()).throw(OSError()))
+        assert s.run(row)["status"] == "save_failed"
+    assert s.client.post("/audio/tasks/control", json=retry).json()["status"] == "saving"
+    assert s.run(row)["status"] == "completed"
+    assert s.run(row)["status"] == "completed"
+    work = s.client.get(row["view_url"]).json()
+    assert work["segments"]["1"]["text"] == "用户新稿"
+    assert work["segments"]["1"]["candidate_id"] is None
+    edit.update(version=work["version"], candidate_id=row["task_id"])
+    adopted = s.client.put("/audio/segments", json=edit).json()["segments"]["1"]
+    assert adopted["candidate_id"] == row["task_id"] and adopted["history"][0]["candidate_id"] is None
+    cancelled = s.submit("2", **args)
+    assert s.client.post("/audio/tasks/control", json=dict(task_id=cancelled["task_id"], action="cancel")).is_success
+    assert s.run(cancelled)["status"] == "cancelled"
+    assert not mapping_removal_blockers(s.db, mapping)
+    assert adapter.calls == adapter.lookups == 1
+    assert float(balance - s.db.get(UserCreditAccount, s.uid).balance) == 1.5
+    assert len(s.db.scalars(select(CreditLedgerEntry).where(CreditLedgerEntry.kind == "usage_settlement")).all()) == 1
+
+
+def test_retry_rejected_generation(studio, monkeypatch):
+    s = studio
+    adapter = Provider()
+    monkeypatch.setitem(tasks.adapters, ("bailian_audio", "speech_synthesis"), adapter)
+
+    def generate(*args):
+        adapter.calls += 1
+        if adapter.calls == 1:
+            raise tasks.Rejected()
+        return "receipt", adapter.usage
+
+    adapter.generate = generate
+    balance = s.db.get(UserCreditAccount, s.uid).balance
+    row = s.submit("rejected", operation="generate", model_id=s.model, capability="speech_synthesis")
+    assert s.run(row)["status"] == "failed"
+    assert s.db.get(UserCreditAccount, s.uid).balance == balance
+    action = {"task_id": row["task_id"], "action": "retry"}
+    retry = s.client.post("/audio/tasks/control", json=action).json()
+    assert retry["work_id"] == row["work_id"] and retry["request"]["retry_of"] == row["task_id"]
+    assert s.client.post("/audio/tasks/control", json=action).json()["task_id"] == retry["task_id"]
+    result = s.run(retry)
+    assert result["status"] == "completed" and adapter.calls == 2 and adapter.lookups == 0
+    assert s.client.get(result["download_url"]).content == b"output"
+    assert float(balance - s.db.get(UserCreditAccount, s.uid).balance) == 1.5
+
+
+def test_draft_and_capacity_recovery(studio, monkeypatch):
+    s = studio
+    draft = s.submit("draft", operation="draft", title="第一章", text="旁白")
+    work = s.client.get(draft["view_url"]).json()
+    assert work["segments"]["1"]["text"] == "旁白" and not s.queue
+    source = upload(s.client, "voice.mp3", b"original")
+    row = s.submit("take", operation="import", work_id=draft["work_id"], version=work["version"],
+                   resource_id=source["id"], replace=True, text="新版")
+    from app.files import quotas
+    with monkeypatch.context() as patch:
+        patch.setattr(quotas, "storage_limit", lambda *_: 8)
+        failed = s.run(row)
+        assert failed["status"] == "save_failed" and failed["error"] == "存储空间不足"
+        assert inventory(s.db, s.uid)["used_bytes"] == 8
+    assert s.client.post("/audio/tasks/control", json={"task_id": row["task_id"], "action": "retry"}).is_success
+    assert s.run(row)["status"] == "completed"
+    segment = s.client.get(draft["view_url"]).json()["segments"]["1"]
+    assert segment["text"] == "新版" and segment["history"][0]["text"] == "旁白"
+
+
+def test_concurrent_admission(auth_postgres, resource_store, monkeypatch):
+    factory = sessionmaker(bind=auth_postgres, expire_on_commit=False)
+    queued = []
+    monkeypatch.setattr(tasks, "dispatch", queued.append)
+    with factory() as db:
+        user = User(email=f"{uuid4()}@example.com", name="测试", password_hash=None)
+        db.add(user)
+        db.flush()
+        access = tasks.Access(user.id, "")
+        resource = tasks.workspace.stage_generated_file(db, access, "source.mp3", b"audio", "audio/mpeg", uploaded=[])
+        db.commit()
+    payload = tasks.Submit(operation="import", resource_id=resource["id"])
+    barrier = Barrier(2)
+
+    def submit(_):
+        with factory() as db:
+            barrier.wait(timeout=5)
+            return tasks.submit(db, access, payload, "user:concurrent")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.map(submit, range(2))
+    assert first["task_id"] == second["task_id"] and len(queued) == 1
+    tasks.recover(factory)
+    assert queued.count(UUID(first["task_id"])) == 2
+    with factory() as db:
+        row = db.get(AudioTask, UUID(first["task_id"]))
+        assert row.account_id == user.id
