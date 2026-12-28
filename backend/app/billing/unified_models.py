@@ -337,13 +337,12 @@ def _read_search_defaults(row) -> SearchDefaults:
 
 
 def _validate_search_default(db, identifier: UUID, capability: Literal["embedding", "rerank"]):
-    from app.model_catalog.shared_providers import has_search_route
-
     label = "Embedding" if capability == "embedding" else "Rerank"
     model = db.get(CatalogModel, identifier, populate_existing=True)
     if model is None or model.retired_at is not None or capability not in (model.capabilities or []):
         raise HTTPException(422, f"请选择支持 {label} 的标准模型")
-    if not has_search_route(db, identifier, capability):
+    state = load_model_readiness(db, [model])[identifier]
+    if not any(item["capability"] == capability and item["status"] == "ready" for item in state["capabilities"]):
         raise HTTPException(422, f"{label} 模型没有可用的供应商线路和有效价格")
 
 

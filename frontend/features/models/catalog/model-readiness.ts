@@ -96,3 +96,9 @@ export function orderLines(lines: ModelLine[]) {
 export function lineHasBlock(line: ModelLine) {
   return line.capabilities.some((item) => item.reason !== null);
 }
+
+export function linePublicationLabel(line: ModelLine) {
+  if (line.published) return "已发布";
+  return line.capabilities.length && line.capabilities.every(({ capability }) =>
+    capability === "embedding" || capability === "rerank") ? "站点检索" : "未发布";
+}

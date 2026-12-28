@@ -117,7 +117,8 @@ def describe_lines(model, pairs, *, credentials=None):
             elif not all(_sale(model, mapping, key, image_defaults.get(cap))[0]
                          for key in (CHAT if cap == "chat" else (cap,))):
                 reason = "pricing_unconfigured"
-            elif not mapping.published:
+            # 知识库按平台身份调用检索能力，不要求向用户发布线路。
+            elif not mapping.published and cap not in {"embedding", "rerank"}:
                 reason = "not_published"
             else:
                 reason = None

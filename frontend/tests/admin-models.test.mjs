@@ -21,6 +21,7 @@ const hooks = registerHooks({
 });
 
 const {
+  linePublicationLabel,
   orderLines,
   reasonText,
   readinessLabel,
@@ -30,6 +31,15 @@ const {
 const { detailSectionHref, MODEL_DETAIL_SECTIONS } = await import("../features/models/catalog/detail-sections.ts");
 
 test.after(() => hooks.deregister());
+
+test("仅站点检索线路不提示未发布，混合线路保留发布状态", () => {
+  const line = { published: false, capabilities: [{ capability: "embedding" }, { capability: "rerank" }] };
+  assert.equal(linePublicationLabel(line), "站点检索");
+  assert.equal(linePublicationLabel({ ...line, published: true }), "已发布");
+  assert.equal(linePublicationLabel({ ...line, capabilities: [] }), "未发布");
+  line.capabilities.push({ capability: "chat" });
+  assert.equal(linePublicationLabel(line), "未发布");
+});
 
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
 

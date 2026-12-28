@@ -74,6 +74,30 @@ def add_model(db, capability, *, connection_enabled=True, price=True, dimension=
     return catalog.id, conn.id, mapping.id
 
 
+@pytest.mark.parametrize("capability,protocol", [("embedding", "bailian_embeddings"), ("rerank", "bailian_rerank")])
+def test_internal_search_lines_match_catalog_and_defaults(search_site, capability, protocol):
+    app, engine, _ = search_site
+    with Session(engine) as db:
+        identifier, _, mapping = add_model(db, capability, protocol="chat_completions")
+        missing, _, unpriced = add_model(db, capability, protocol="chat_completions", price=False)
+        for line in (mapping, unpriced):
+            setattr(db.get(SiteModelProvider, line), f"{capability}_protocol", protocol)
+        db.commit()
+    catalog = "/site/admin/unified-models"
+    with TestClient(app) as client:
+        page = client.get(catalog, params={"capability": capability, "limit": 200}).json()
+        states = {item["id"]: item["readiness"]["capabilities"][0] for item in page["items"]}
+        assert states[str(identifier)]["status"] == "ready"
+        assert states[str(missing)]["reason"] == "pricing_unconfigured"
+        line = client.get(f"{catalog}/{identifier}").json()["lines"][0]
+        assert not line["published"] and line["capabilities"][0]["status"] == "ready"
+        payload = {**client.get(URL).json(), f"{capability}_model_id": str(identifier)}
+        assert client.put(URL, json=payload).status_code == 200
+        assert client.get(URL).json() == {**payload, "version": 2}
+    with Session(engine) as db:
+        assert not db.get(SiteModelProvider, mapping).published
+
+
 def test_defaults_admin_get_put_clear_and_audit(search_site):
     app, engine, admin = search_site
     with Session(engine) as db:

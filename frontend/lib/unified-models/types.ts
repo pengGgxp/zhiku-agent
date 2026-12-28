@@ -186,7 +186,7 @@ export type ModelListQuery = {
 /** 列表的就绪筛选项；`attention` 匹配 partial 与 blocked（见 docs/admin-model-api.md）。 */
 export type ReadinessFilter = ReadinessStatus | "attention";
 
-/** 站点检索默认项；使用标准模型 ID，两个 null 分别表示环境向量模型与不重排。 */
+/** 站点检索默认项；null 表示未配置对应标准模型。 */
 export type SearchModelDefaults = {
   embedding_model_id: string | null;
   rerank_model_id: string | null;
