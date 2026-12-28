@@ -85,7 +85,7 @@ export type Preview = {
   error?: string | null;
 };
 
-export type WorkspaceScreen = "catalog" | "knowledge" | "chat" | "extensions" | "files" | "billing" | "studio";
+export type WorkspaceScreen = "catalog" | "knowledge" | "chat" | "extensions" | "files" | "billing" | "studio" | "video";
 export type KnowledgeView = "documents" | "retrieval" | "settings";
 
 export function viewFromParams(value: string | null | undefined): KnowledgeView {

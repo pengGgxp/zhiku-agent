@@ -1,4 +1,5 @@
 node_modules
+public/video-engine
 .next
 .next-*
 npm-debug.log

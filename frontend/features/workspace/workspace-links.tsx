@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { BookOpen, ChevronDown, Files, ImagePlus, Puzzle } from "lucide-react";
+import { BookOpen, ChevronDown, Files, Film, ImagePlus, Puzzle } from "lucide-react";
 import { useUiStore } from "./ui-store";
 import type { WorkspaceScreen } from "./workspace-types";
 
@@ -9,6 +9,7 @@ const destinations = [
   { mode: "catalog", href: "/knowledge", label: "知识库", icon: BookOpen },
   { mode: "files", href: "/resources", label: "我的资源", icon: Files },
   { mode: "studio", href: "/image-studio", label: "图片工作台", icon: ImagePlus },
+  { mode: "video", href: "/video-studio", label: "视频工作台", icon: Film },
   { mode: "extensions", href: "/extensions", label: "扩展", icon: Puzzle },
 ] as const;
 
