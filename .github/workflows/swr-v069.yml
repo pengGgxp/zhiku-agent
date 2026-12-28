@@ -7,13 +7,11 @@ permissions:
 jobs:
   mirror:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
         include:
-          - source: backend
-            target: api
           - source: web
             target: web
     steps:
@@ -50,6 +48,6 @@ jobs:
         run: |
           set -euo pipefail
           dst="swr.cn-south-1.myhuaweicloud.com/str1ct/zhiku-${{ matrix.target }}:v0.1.69"
-          timeout 900 skopeo copy --retry-times 2 --preserve-digests "dir:$RUNNER_TEMP/image" "docker://$dst"
+          timeout 3300 skopeo copy --retry-times 2 --preserve-digests "dir:$RUNNER_TEMP/image" "docker://$dst"
           actual=$(skopeo inspect --raw "docker://$dst" | sha256sum | cut -d' ' -f1)
           test "sha256:$actual" = "$DIGEST"
