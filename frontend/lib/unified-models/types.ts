@@ -313,6 +313,10 @@ export type ModelMapping = {
   effective_capabilities: ModelCapability[];
   embedding_revision: string | null;
   embedding_dimension: number | null;
+  embedding_protocol?: string | null;
+  rerank_protocol?: string | null;
+  effective_embedding_protocol?: string | null;
+  effective_rerank_protocol?: string | null;
   available: boolean;
   unavailable_reason: string | null;
   version: number;
@@ -334,6 +338,8 @@ export type MappingWrite = {
   capabilities?: ModelCapability[] | null;
   embedding_revision?: string | null;
   embedding_dimension?: number | null;
+  embedding_protocol?: string | null;
+  rerank_protocol?: string | null;
   chat_protocol?: import("../../features/models/model-types").ChatProtocol | null;
   image_config?: import("../../features/models/model-types").ImageConfig;
   thinking?: import("../../features/models/model-types").ThinkingConfig;

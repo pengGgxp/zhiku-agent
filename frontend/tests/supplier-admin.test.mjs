@@ -216,6 +216,20 @@ const mapping = {
   unavailable_reason: "model_disabled", version: 2,
 };
 
+test("检索协议保留线路覆盖，恢复继承时提交空值而非生效值", () => {
+  const enabled = { ...draftOf(mapping), enabled: true };
+  assert.match(draftError(enabled, []), /至少一项能力/);
+  assert.match(draftError(enabled, ["embedding"]), /向量空间版本和向量维度/);
+  const saved = { ...mapping, embedding_protocol: "bailian_embeddings", rerank_protocol: "bailian_rerank" };
+  const draft = draftOf(saved);
+  const write = mappingPayload(draft, readbackOf(saved), 2);
+  assert.equal(write.embedding_protocol, "bailian_embeddings");
+  assert.equal(write.rerank_protocol, "bailian_rerank");
+  const reset = mappingPayload({ ...draft, rerank_protocol: "" }, readbackOf(saved), 2);
+  assert.equal(reset.rerank_protocol, null);
+  assert.equal(reset.embedding_protocol, "bailian_embeddings");
+});
+
 test("映射草稿保留读回字段，整体覆盖语义不被削弱", () => {
   const draft = draftOf(mapping);
   assert.deepEqual(draft, {
@@ -225,7 +239,7 @@ test("映射草稿保留读回字段，整体覆盖语义不被削弱", () => {
       protocol: "openai_images", generate: false, edit: false, max_count: 1, max_references: 1,
       default_size: "1024x1024", default_quality: "standard", specs: [],
     },
-    embedding_revision: "", embedding_dimension: "",
+    embedding_revision: "", embedding_dimension: "", embedding_protocol: "", rerank_protocol: "",
   });
 
   const readback = readbackOf({ ...mapping, chat_protocol: "responses", supports_images: false });

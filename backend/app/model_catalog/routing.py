@@ -194,7 +194,7 @@ def resolve_candidates(
     mappings = db.scalars(stmt).all()
     candidates = []
     required_input_modalities = frozenset(required_input_modalities)
-    from app.model_catalog.shared_providers import configured_capabilities
+    from app.model_catalog.shared_providers import configured_capabilities, effective_protocol
     from app.model_runtime.responses import validate_thinking
     from .capabilities import effective_image_config
 
@@ -217,7 +217,7 @@ def resolve_candidates(
         if (connection is None or not connection.enabled or not connection.encrypted_api_key
                 or not connection.base_url or not mapping.model):
             continue
-        if not platform and capability not in configured_capabilities(mapping, connection):
+        if capability not in configured_capabilities(mapping, connection):
             continue
         try:
             api_key = providers._decrypt_api_key(connection.encrypted_api_key)
@@ -273,7 +273,7 @@ def resolve_candidates(
             provider_name=mapping.name, provider_model=mapping.model,
             base_url=connection.base_url, api_key=api_key,
             timeout_seconds=connection.timeout_seconds,
-            api_protocol=mapping.chat_protocol if capability == "chat" else connection.api_protocol,
+            api_protocol=effective_protocol(mapping, connection, capability),
             supports_images="image" in params.get("input_modalities", ()),
             thinking=policy.select() if policy else None, thinking_policy=policy,
             input_modalities=tuple(params["input_modalities"]) if capability == "chat" else None,

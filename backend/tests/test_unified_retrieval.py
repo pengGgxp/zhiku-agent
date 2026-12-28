@@ -121,6 +121,74 @@ def with_provider(monkeypatch):
         monkeypatch.setattr(module, "OpenAICompatibleEmbeddingProvider", OpenAICompatibleEmbeddingProvider)
 
 
+def test_platform_skips_incompatible_inherited_protocol(isolated_retrieval_client, monkeypatch):
+    from app.model_catalog.routing import resolve_candidates
+
+    _, db, account_id = isolated_retrieval_client
+    model, rank = configure(db, monkeypatch, "rerank")
+    db.get(ModelConnection, rank.connection_id).api_protocol = "openai_embeddings"
+    db.commit()
+    with pytest.raises(HTTPException) as error:
+        resolve_candidates(db, account_id=account_id, capability="rerank", model_id=model.id, platform=True)
+    assert error.value.status_code == 503
+
+
+def test_bailian_indexes_recalls_and_reorders(isolated_retrieval_client, monkeypatch):
+    client, db, account_id = isolated_retrieval_client
+    with_provider(monkeypatch)
+    library = add_library(db, account_id)
+    embedding, vector = configure(db, monkeypatch, "embedding", "shared", dimension=768)
+    rerank, rank = configure(db, monkeypatch, "rerank", "rank", unit="tokens")
+    connection = db.get(ModelConnection, vector.connection_id)
+    connection.base_url = "https://shared.invalid/compatible-mode/v1"
+    rank.connection_id = connection.id
+    vector.model, rank.model = "tongyi-embedding-vision-flash", "qwen3-vl-rerank"
+    vector.embedding_protocol, rank.rerank_protocol = "bailian_embeddings", "bailian_rerank"
+    select_default(db, "embedding", embedding.id)
+    select_default(db, "rerank", rerank.id)
+    library_id, vector_name, rank_name = library.id, vector.model, rank.model
+    calls = []
+
+    def post(url, json, **kwargs):
+        calls.append(json["model"])
+        if json["model"] == vector_name:
+            assert url == "https://shared.invalid/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding"
+            assert json["parameters"] == {"dimension": 768}
+            text = json["input"]["contents"][0]["text"]
+            values = [0.8, 0.6] if text == "second" else [1, 0]
+            return httpx.Response(200, json={"output": {"embeddings": [{"index": 0, "embedding": values + [0] * 766}]},
+                                             "usage": {"total_tokens": 7}})
+        assert url == "https://shared.invalid/api/v1/services/rerank/text-rerank/text-rerank"
+        assert json["input"] == {"query": "unrelated", "documents": ["first", "second"]}
+        assert json["parameters"]["top_n"] == 2
+        return httpx.Response(200, json={"output": {"results": [
+            {"index": 0, "relevance_score": 0.1}, {"index": 1, "relevance_score": 0.9}]}, "usage": {"total_tokens": 9}})
+
+    monkeypatch.setattr(httpx, "post", post)
+    for text in ("first", "second"):
+        library = db.get(KnowledgeBase, library_id)
+        pending = add_document(db, library, text, status=DocumentStatus.QUEUED)
+        job = IngestionJob(document_id=pending.id, original_revision=pending.original_revision,
+                           original_hash=pending.content_hash, phase="indexing")
+        db.add(job)
+        db.commit()
+        document_id, job_id = pending.id, job.id
+        pipeline._embed_document(db, document_id, job_id)
+        pending = db.get(type(pending), document_id)
+        assert pending.embedding_space["protocol"] == "bailian_embeddings"
+        assert len(pending.chunks[0].catalog_embedding) == 768
+        assert usage_events(db, account_id, job_id)[0].units == 7
+    library = db.get(KnowledgeBase, library_id)
+    response = client.post(f"/knowledge-bases/{library_id}/retrieval", json={"query": "unrelated"})
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert calls == [vector_name] * 3 + [rank_name]
+    assert payload["results"][0]["chunk"]["document_id"] == str(document_id)
+    assert payload["trace"]["search_models"]["rerank"]["status"] == "complete"
+    events = usage_events(db, account_id, trace_id(db, library, payload))
+    assert sorted((row.capability, row.units) for row in events) == [("embedding", 7), ("rerank", 9)]
+
+
 def test_managed_spaces_are_scoped_and_deduplicated_without_cross_space_distances(isolated_retrieval_client, monkeypatch):
     client, db, account_id = isolated_retrieval_client
     with_provider(monkeypatch)

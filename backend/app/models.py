@@ -283,6 +283,8 @@ class SiteModelProvider(SupplierArchive, Base):
     legacy_cost_prices: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     priority: Mapped[int] = mapped_column(Integer, default=100, server_default="100")
     embedding_revision: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    embedding_protocol: Mapped[str | None] = mapped_column(String(30))
+    rerank_protocol: Mapped[str | None] = mapped_column(String(30))
     embedding_dimension: Mapped[int | None] = mapped_column(Integer, nullable=True)
     chat_protocol: Mapped[str] = mapped_column(String(30), default="chat_completions", server_default="chat_completions")
     supports_chat: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")

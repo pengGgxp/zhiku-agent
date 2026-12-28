@@ -18,6 +18,32 @@ def configured_settings() -> Settings:
     )
 
 
+def test_bailian_keeps_batch_order_and_rejects_uncertain_results(monkeypatch):
+    from app.knowledge.ingestion.embedding import INGESTION_RETRY
+
+    endpoint = "https://region.invalid:8443/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding"
+    provider = OpenAICompatibleEmbeddingProvider(quote={"base_url": endpoint + "/", "provider_model": "vision",
+        "api_key": "test", "api_protocol": "bailian_embeddings", "dimension": 2})
+    calls = []
+    rows = [{"index": 1, "embedding": [0, 1]}, {"index": 0, "embedding": [1, 0]}]
+
+    def post(url, json, **kwargs):
+        calls.append(url)
+        assert json["input"] == {"contents": [{"text": "甲"}, {"text": "乙"}]}
+        return httpx.Response(200, json={"output": {"embeddings": rows}, "usage": {"input_tokens": 6}})
+
+    monkeypatch.setattr(httpx, "post", post)
+    assert provider.embed_texts(["甲", "乙"]) == [[1, 0], [0, 1]]
+    assert provider.last_input_tokens == 6
+    for invalid in ({"index": 0, "embedding": [1, 0]}, {"index": 1, "embedding": [1]},
+                    {"index": 1, "embedding": [True, 1]}):
+        rows[0] = invalid
+        with pytest.raises(EmbeddingProviderError) as error:
+            provider.embed_texts(["甲", "乙"], retry_policy=INGESTION_RETRY)
+        assert error.value.uncertain and provider.last_input_tokens is None
+    assert calls == [endpoint] * 4
+
+
 def test_embedding_provider_uses_openai_compatible_shape(monkeypatch):
     captured = {}
 

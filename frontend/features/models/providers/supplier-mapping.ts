@@ -33,6 +33,8 @@ export type MappingDraft = {
   embedding_revision: string;
   /** 向量维度；空串表示未设置。 */
   embedding_dimension: string;
+  embedding_protocol?: string;
+  rerank_protocol?: string;
 };
 
 /** 读回字段，按原样回写，避免被覆盖成默认值。 */
@@ -74,6 +76,8 @@ export function draftOf(mapping: SupplierMapping): MappingDraft {
       })),
     },
     embedding_revision: mapping.embedding_revision ?? "",
+    embedding_protocol: mapping.embedding_protocol ?? "",
+    rerank_protocol: mapping.rerank_protocol ?? "",
     embedding_dimension: mapping.embedding_dimension === null || mapping.embedding_dimension === undefined
       ? "" : String(mapping.embedding_dimension),
   };
@@ -149,6 +153,11 @@ export function draftError(draft: MappingDraft, catalogCapabilities: string[], s
   }
   // 启用了图片能力就必须能真实调用：协议与默认规格必须有确定值。
   const capabilities = effectiveCapabilities(draft, catalogCapabilities);
+  if (draft.enabled && !capabilities.length) return "请先在标准模型中选择至少一项能力";
+  if (draft.enabled && capabilities.length === 1 && capabilities[0] === "embedding"
+    && !draft.embedding_revision.trim() && !draft.embedding_dimension.trim()) {
+    return "请填写向量空间版本和向量维度";
+  }
   if (capabilities.some((capability) => capability.startsWith("image_"))) {
     if (!draft.image_config.generate && !draft.image_config.edit) {
       return "标准模型包含图片能力，请至少启用图片生成或图片编辑";
@@ -206,6 +215,8 @@ export function mappingPayload(draft: MappingDraft, readback: MappingReadback, v
     priority: Number(draft.priority),
     // 空串表示继承连接默认，显式传 null 才能清除已有覆盖。
     multiplier_override: text ? text : null,
+    embedding_protocol: draft.embedding_protocol || null,
+    rerank_protocol: draft.rerank_protocol || null,
     // 空数组表示继承标准模型能力。
     capabilities: draft.capabilities.length ? [...draft.capabilities].sort() : null,
     ...(readback.chat_protocol ? { chat_protocol: readback.chat_protocol } : {}),

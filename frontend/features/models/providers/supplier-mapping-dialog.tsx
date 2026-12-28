@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Dialog } from "../../../components/ui/dialog";
 import { createMapping, updateMapping, type CatalogModel } from "../../../lib/unified-models";
-import { capabilityLabel, protocolLabel, type SupplierConnection, type SupplierMapping } from "./supplier-types";
+import { capabilityLabel, protocolLabel, protocolOptions, type SupplierConnection, type SupplierMapping } from "./supplier-types";
 import { duplicateUpstream } from "./supplier-binding";
 import {
   draftError,
@@ -134,7 +134,8 @@ export function MappingDialog({ connection, mapping, catalog, existingAliases, r
             </label> : <StandardModelSelect models={catalog} value={modelId} change={(value) => {
               setModelId(value);
               setInheritImage(true);
-              setDraft((current) => ({ ...current, capabilities: [], thinking: automaticThinking, image_config: emptyImageConfig }));
+              setDraft((current) => ({ ...current, capabilities: [], thinking: automaticThinking, image_config: emptyImageConfig,
+                embedding_protocol: "", rerank_protocol: "" }));
               setError("");
             }} />}
             <label className="supplier-field" data-invalid={duplicateAlias}>
@@ -191,6 +192,20 @@ export function MappingDialog({ connection, mapping, catalog, existingAliases, r
 
         <div className="supplier-dialog-section">
           <h3>路由与启停</h3>
+          {(needsEmbedding || effective.includes("rerank")) && <div className="supplier-grid">
+            {(["embedding", "rerank"] as const).filter((key) => effective.includes(key)).map((key) => {
+              const field = `${key}_protocol` as const;
+              const group = key === "embedding" ? "向量" : "重排";
+              return <label className="supplier-field" key={key}>{group}协议
+                <select value={draft[field] ?? ""} onChange={(event) => setDraft({ ...draft, [field]: event.target.value })}>
+                  <option value="">继承供应商 · {protocolLabel(connection.api_protocol)}</option>
+                  {protocolOptions.filter((item) => item.group === group).map((item) =>
+                    <option key={item.value} value={item.value}>{item.label}</option>)}
+                  <option value={key === "embedding" ? "bailian_embeddings" : "bailian_rerank"}>百炼原生{group}</option>
+                </select>
+              </label>;
+            })}
+          </div>}
           <label className="supplier-check">
             <input type="checkbox" checked={draft.enabled}
               onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />

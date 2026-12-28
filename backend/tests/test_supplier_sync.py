@@ -1,7 +1,9 @@
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
@@ -283,6 +285,70 @@ def test_sync_does_not_reuse_archived_mapping_or_connection(accounts, monkeypatc
     assert _apply(client, connection, fresh, selection).status_code == 404
     replacement = _connection(client)
     assert replacement["id"] != connection["id"] and replacement["name"] == connection["name"]
+
+
+def test_search_protocols_save_probe_defaults_and_clear(accounts, monkeypatch):
+    client, db, _ = setup_site(accounts, monkeypatch)
+    connection = client.post("/site/admin/model-connections", json={
+        "name": "共享检索", "api_protocol": "openai_embeddings",
+        "base_url": "https://supplier.example/compatible-mode/v1", "api_key": "test"}).json()
+    path = "/site/admin/model-mappings"
+    defaults = "/site/admin/unified-models/search-defaults"
+    selected = client.get(defaults).json()
+    calls = []
+
+    invalid = False
+
+    @contextmanager
+    def stream(method, url, json, **kwargs):
+        calls.append(url)
+        if "contents" in json["input"]:
+            assert json["parameters"]["dimension"] == 768
+            output = {"embeddings": [{"index": 0, "embedding": [0.1] * (767 if invalid else 768)}]}
+        else:
+            assert json["input"]["documents"] == ["Test"]
+            output = {"results": [{"index": 0, "relevance_score": "bad" if invalid else 1}]}
+        yield httpx.Response(200, json={"output": output})
+
+    monkeypatch.setattr(httpx, "stream", stream)
+    for capability, protocol in (("embedding", "bailian_embeddings"), ("rerank", "bailian_rerank")):
+        catalog = _catalog(db, name=capability, capabilities=[capability])
+        selected[f"{capability}_model_id"] = str(catalog.id)
+        field = f"{capability}_protocol"
+        payload = {"connection_id": connection["id"], "connection_version": 1, "model_id": str(catalog.id),
+                   "model": capability, "name": capability, "enabled": True}
+        response = client.post(path, json=payload)
+        assert response.status_code == 422
+        assert ("空间版本" if capability == "embedding" else "重排协议") in response.text
+        if capability == "embedding":
+            payload.update(embedding_dimension=768, embedding_revision="r1")
+        payload[field] = protocol
+        assert "价格" in client.post(path, json=payload).text
+        catalog.prices = {capability: {"unit": "tokens", "unit_size": 1000, "credits_per_unit": "1", "enabled": True}}
+        db.commit()
+        saved = client.post(path, json=payload)
+        assert saved.status_code == 201, saved.text
+        row = saved.json()
+        assert row["available"] and row[field] == row[f"effective_{field}"] == protocol
+        target = f"{path}/{row['id']}"
+        probe = {"request_id": str(uuid4()), "confirm_paid": True, "capability": capability,
+                 "version": row["version"], "connection_version": 1}
+        assert client.post(target + "/test", json=probe).json()["ok"]
+        assert client.post(target + "/test", json=probe).json()["ok"]
+        invalid = True
+        probe["request_id"] = str(uuid4())
+        for _ in range(2):
+            assert client.post(target + "/test", json=probe).json()["error_code"] == "invalid_response"
+        invalid = False
+    assert calls == (["https://supplier.example/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding"] * 2
+                     + ["https://supplier.example/api/v1/services/rerank/text-rerank/text-rerank"] * 2)
+    result = client.put(defaults, json=selected)
+    assert result.status_code == 200, result.text
+    del payload[field]
+    saved = client.put(target, json={**payload, "version": row["version"]}).json()
+    assert saved[field] == "bailian_rerank"
+    reset = client.put(target, json={**payload, "enabled": False, field: None, "version": saved["version"]}).json()
+    assert reset[field] is None and reset["effective_rerank_protocol"] == "openai_embeddings"
 
 
 def test_connection_test_is_read_only_and_paid_test_is_confirmed_and_deduplicated(accounts, monkeypatch):

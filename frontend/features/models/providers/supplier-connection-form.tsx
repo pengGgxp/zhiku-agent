@@ -194,7 +194,7 @@ export function SupplierConnectionEditor({ id }: { id: string }) {
           <section className="supplier-section">
             <div className="supplier-section-heading">
               <h2>接入方式</h2>
-              <p>调用类型决定上游接口的请求格式；图片与向量能力需要选择对应协议。</p>
+              <p>向量和重排默认使用此协议，也可在模型线路中单独选择。</p>
             </div>
             <label className="supplier-field supplier-field-wide">调用类型
               <select required value={form.api_protocol} disabled={busy}

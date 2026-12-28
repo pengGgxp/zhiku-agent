@@ -7,6 +7,7 @@ from urllib.parse import quote as url_quote
 import httpx
 
 from app.infra.config import Settings, get_settings
+from app.model_runtime import bailian
 from app.infra.upstream_retries import RetryBudget, RetryPolicy, TRANSIENT_STATUS, retry_after
 
 
@@ -179,8 +180,8 @@ class OpenAICompatibleEmbeddingProvider:
             waited += time.monotonic() - started
         raise failure
 
-    def _embed_batch(self, texts: list[str], *, timeout: float | None = None) -> list[list[float]]:
-        self.last_input_tokens = None
+    def batch_request(self, texts: list[str]):
+        """管理端诊断与入库、查询共用同一种批量请求。"""
         base_url = self._base_url or ""
         url = self._embeddings_url(base_url)
         headers = {
@@ -200,9 +201,18 @@ class OpenAICompatibleEmbeddingProvider:
             headers = {"x-goog-api-key": self._api_key}
             payload = {"requests": [{"model": model, "content": {"parts": [{"text": text}]},
                                      "outputDimensionality": self._dimension} for text in texts]}
+        elif self._quote_value("api_protocol") == "bailian_embeddings":
+            url = bailian.endpoint(base_url, "embedding")
+            payload = {"model": self._model, "input": {"contents": [{"text": text} for text in texts]},
+                       "parameters": {"dimension": self._dimension}}
         elif self.quote is not None:
             from app.model_runtime.responses import api_root
             url = self._embeddings_url(api_root(base_url))
+        return url, headers, payload
+
+    def _embed_batch(self, texts: list[str], *, timeout: float | None = None) -> list[list[float]]:
+        self.last_input_tokens = None
+        url, headers, payload = self.batch_request(texts)
         try:
             response = httpx.post(
                 url,
@@ -240,11 +250,19 @@ class OpenAICompatibleEmbeddingProvider:
             body = response.json()
         except ValueError as exc:
             raise EmbeddingProviderError("Embedding provider returned invalid JSON", uncertain=True) from exc
+        return self.parse_batch(body, len(texts))
+
+    def parse_batch(self, body, expected_count):
+        """校验批次中的索引和维度，响应异常时禁止自动重发。"""
+        protocol = self._quote_value("api_protocol")
         try:
-            if gemini and isinstance(body, dict) and isinstance(body.get("embeddings"), list):
+            if protocol == "bailian_embeddings" and isinstance(body, dict):
+                output = body.get("output")
+                body = {"usage": body.get("usage"), "data": output.get("embeddings") if isinstance(output, dict) else None}
+            if protocol in {"gemini", "gemini_embeddings"} and isinstance(body, dict) and isinstance(body.get("embeddings"), list):
                 body = {**body, "data": [{"index": index, "embedding": row.get("values")}
                     for index, row in enumerate(body["embeddings"]) if isinstance(row, dict)]}
-            vectors = self._parse_embeddings(body, expected_count=len(texts))
+            vectors = self._parse_embeddings(body, expected_count=expected_count)
             usage = body.get("usage") or body.get("usageMetadata")
             if isinstance(usage, dict):
                 self.last_input_tokens = next((usage[key] for key in (
@@ -278,9 +296,13 @@ class OpenAICompatibleEmbeddingProvider:
                 raise EmbeddingProviderError(
                     f"Expected embedding dimension {self._dimension}, got {len(values)}"
                 )
+            if self._quote_value("api_protocol") == "bailian_embeddings" and any(
+                type(value) not in (float, int) for value in values
+            ):
+                raise EmbeddingProviderError("百炼向量包含非数值项")
             try:
                 vector = [float(value) for value in values]
-            except (TypeError, ValueError) as exc:
+            except (TypeError, ValueError, OverflowError) as exc:
                 raise EmbeddingProviderError("Embedding vector contains a non-numeric value") from exc
             if not all(math.isfinite(value) for value in vector):
                 raise EmbeddingProviderError("Embedding vector contains a non-finite value")
