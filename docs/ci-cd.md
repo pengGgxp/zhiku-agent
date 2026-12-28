@@ -10,7 +10,7 @@ deploying test images. See [the test release runbook](../deploy/testing/README.m
 
 Current public endpoints:
 
-- Production: `https://syfc.moonlitstarway.top/`
+- Production: `https://fastyoupu.com/`
 - Test: `https://zk.str1ct.top/`
 
 ## Release contract
@@ -37,7 +37,7 @@ The release workflow pushes to `ghcr.io/pengggxp/rag-backend` and
 `ghcr.io/pengggxp/rag-web` using the repository's `GITHUB_TOKEN` with
 `packages: write`. Both packages are public, and the production server pulls
 them without a registry login. The Web build uses
-`https://syfc.moonlitstarway.top/api`.
+`https://fastyoupu.com/api`.
 
 ## CI gates
 
@@ -107,9 +107,9 @@ REDIS_URL=redis://...
 AUTH_SECRET_KEY=...
 SITE_CONFIG_ENCRYPTION_KEY=...
 MCP_CREDENTIAL_KEY=...
-NEXT_PUBLIC_API_URL=https://syfc.moonlitstarway.top/api
-FRONTEND_URL=https://syfc.moonlitstarway.top
-API_PUBLIC_URL=https://syfc.moonlitstarway.top/api
+NEXT_PUBLIC_API_URL=https://fastyoupu.com/api
+FRONTEND_URL=https://fastyoupu.com
+API_PUBLIC_URL=https://fastyoupu.com/api
 AUTH_COOKIE_SECURE=true
 PREVIEW_ENABLED=true
 PREVIEW_DOMAIN=preview.str1ct.top
@@ -207,7 +207,13 @@ git tag -a "$release_version" "$release_commit" -m "Release $release_version"
 git push origin "refs/tags/$release_version"
 ```
 
-Wait for the `release` workflow for that tag to succeed. Download its
+Wait for the `release` workflow for that tag to succeed. Every version requires
+a published GitHub Release with the same tag and change notes before production
+deployment. After packaging, the workflow generates notes from the preceding
+version. Reruns preserve published notes. Resolve drafts, prereleases or missing
+notes on GitHub and rerun the failed job. Verify the tag commit against the
+manifest. Keep the production archive in Actions, not public release assets.
+Download the workflow's
 `production-release-<version>` artifact using the run ID shown in Actions.
 
 ```sh
