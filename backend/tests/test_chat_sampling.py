@@ -67,7 +67,7 @@ def test_http_and_sampling_share_budget(monkeypatch):
 
 
 @pytest.mark.parametrize("status,code,retries", [(429, "rate_limit_exceeded", 5),
-    (429, "insufficient_quota", 0), (400, "invalid_request_error", 0),
+    (429, "insufficient_quota", 0), (400, "invalid_request_error", 5),
     (400, "context_length_exceeded", 0), (401, "invalid_api_key", 0)])
 def test_classified_failures_do_not_enter_http_retry(monkeypatch, status, code, retries):
     calls, events, waits = [], [], []
@@ -89,6 +89,47 @@ def test_classified_failures_do_not_enter_http_retry(monkeypatch, status, code, 
     assert len(events) == retries
     if code == "context_length_exceeded":
         assert error.value.code == "provider_context_capacity_exceeded"
+
+
+@pytest.mark.parametrize("error", [{"code": 503}, {"code": "unknown-secret"}, {}, None])
+def test_responses_failed_event_retries_same_sample(monkeypatch, error):
+    calls, waits, notices = [], [], []
+    monkeypatch.setattr(sampling, "wait", lambda delay, check: waits.append(delay))
+
+    def respond(handler, payload):
+        calls.append(payload)
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream")
+        handler.end_headers()
+        if len(calls) < 6:
+            sse(handler, {"type": "response.failed", "response": {"error": error}})
+        else:
+            sse(handler, {"type": "response.completed", "response": {"status": "completed", "output": [
+                {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}]}})
+
+    with upstream(respond) as url:
+        provider = OpenAICompatibleChatProvider(config=ChatProviderConfig(url, "test", "test", api_protocol="responses"))
+        events = run(provider, notices.append)
+    assert calls == [calls[0]] * 6 and waits == [1, 2, 4, 8, 16]
+    assert events[-1][1].content == "ok" and len(notices) == 5
+    assert provider.sampling_diagnostic["exit_reason"] == "completed"
+    assert "unknown-secret" not in str(notices)
+
+
+def test_default_retry_does_not_swallow_local_or_permanent_errors():
+    calls = []
+
+    def invoke(attempt):
+        calls.append(attempt)
+        if attempt == 0:
+            raise LLMProviderError("unexpected model response")
+        raise sampling.incomplete_response("content_filter")
+
+    with pytest.raises(sampling.LLMPermanentError):
+        sampling.sample(invoke, lambda: None, lambda _: None, wait_for=no_wait)
+    assert calls == [0, 1]
+    with pytest.raises(RuntimeError, match="local"):
+        sampling.sample(lambda _: (_ for _ in ()).throw(RuntimeError("local")), lambda: None, pytest.fail)
 
 
 @pytest.mark.parametrize("protocol", ["chat_completions", "responses", "anthropic", "gemini"])

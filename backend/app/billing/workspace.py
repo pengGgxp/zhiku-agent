@@ -316,9 +316,9 @@ class LegacyPriceMeter:
         try:
             response = operation()
         except BaseException as error:
-            from app.model_runtime.sampling import SamplingError
+            from app.model_runtime.sampling import retry_failure
             usage = measured_usage(provider.last_usage, messages, {}, tools, success=False)
-            usage["retry_failure"] = isinstance(error, SamplingError)
+            usage["retry_failure"] = retry_failure(error)
             if hasattr(provider, "thinking_diagnostic"):
                 usage["thinking_diagnostic"] = provider.thinking_diagnostic()
             self._finish(snapshot_id, usage, status, "failed")

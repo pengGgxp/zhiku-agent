@@ -119,6 +119,7 @@ def test_missing_id_invalid_model_and_disabled_never_charge(accounts, monkeypatc
 
 
 def test_real_retry_uses_current_choice_and_old_messages_remain_unknown(accounts, monkeypatch):
+    monkeypatch.setattr("app.model_runtime.sampling.wait", lambda _, check: check())
     client, db, identity = setup_site(accounts, monkeypatch)
     first, second = provider(client, "first"), provider(client, "second")
     calls = []
@@ -139,7 +140,7 @@ def test_real_retry_uses_current_choice_and_old_messages_remain_unknown(accounts
     retried, _ = send(client, conversation, second["model_id"], query=None, retry_message_id=failed["id"])
     assert retried[-1].json()["model_name"] == "second"
     assert retried[-1].json()["model_id"] == second["model_id"]
-    assert calls == [first["id"], second["id"]]
+    assert calls == [first["id"]] * 6 + [second["id"]]
     db.add(ChatMessage(conversation_id=UUID(conversation), sequence=20, role="assistant", content="old"))
     db.commit()
     old = client.get(f"/conversations/{conversation}").json()["messages"][-1]

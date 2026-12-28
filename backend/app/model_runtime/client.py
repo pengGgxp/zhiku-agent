@@ -18,6 +18,10 @@ class LLMProviderError(RuntimeError):
     """Raised when the chat provider returns an invalid response."""
 
 
+class LLMPermanentError(LLMProviderError):
+    """重发相同请求无法恢复的明确拒绝。"""
+
+
 class LLMNotExecutedError(LLMProviderError):
     """确认请求尚未发送或在执行前被拒绝。"""
 
@@ -542,6 +546,8 @@ class OpenAICompatibleChatProvider:
                     raise LLMProviderError(f"模型请求失败（HTTP {response.status_code}）")
                 if "application/json" in response.headers.get("content-type", ""):
                     body = json.loads(response.read())
+                    if body.get("error") is not None:
+                        raise upstream_error(body["error"])
                     self.last_usage = _parse_usage(body.get("usage"))
                     self.stream_diagnostic = "upstream_returned_json"
                     raw_message = (body.get("choices") or [{}])[0].get("message") or {}
@@ -566,7 +572,7 @@ class OpenAICompatibleChatProvider:
                         break
                     body = event.json()
                     self.last_usage = merge_stream_usage(self.last_usage, _parse_usage(body.get("usage")))
-                    if body.get("error"):
+                    if body.get("error") is not None:
                         raise upstream_error(body["error"])
                     for choice in body.get("choices", [])[:1]:
                         delta = choice.get("delta") or {}

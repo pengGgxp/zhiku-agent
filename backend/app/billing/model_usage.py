@@ -200,11 +200,11 @@ class ModelMeter:
         try:
             response = operation()
         except BaseException as error:
-            from app.model_runtime.sampling import SamplingError
+            from app.model_runtime.sampling import retry_failure
             with self.factory() as db:
                 finish_call(db, self.request_id, call_id,
                     {**measured_usage(provider.last_usage, messages, {}, tools, success=False),
-                     "retry_failure": isinstance(error, SamplingError),
+                     "retry_failure": retry_failure(error),
                      "thinking_diagnostic": provider.thinking_diagnostic() if hasattr(provider, "thinking_diagnostic") else {}}, "failed")
                 db.commit()
             raise

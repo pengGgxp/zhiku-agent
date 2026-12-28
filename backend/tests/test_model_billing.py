@@ -216,7 +216,7 @@ def test_agent_captures_each_round_before_failure_or_stop(metered, monkeypatch, 
     expected = Decimal("0.16") if ending == "fail" else Decimal("0.4")
     assert row.status == "settled" and row.credits == expected
     assert db.scalar(select(func.count()).select_from(ModelCallUsage).where(
-        ModelCallUsage.request_id==request_id)) == (3 if ending == "recover" else 2)
+        ModelCallUsage.request_id==request_id)) == {"recover": 3, "fail": 7}.get(ending, 2)
     if ending == "recover":
         failed = db.scalar(select(ModelCallUsage).where(ModelCallUsage.request_id == request_id,
                                                         ModelCallUsage.status == "failed"))

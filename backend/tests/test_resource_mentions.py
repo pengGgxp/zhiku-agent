@@ -8,7 +8,7 @@ from app.files import workspace as workspace_files
 
 from app.identity import auth
 from app.conversations import execution as chat
-from app.model_runtime.client import LLMProviderError, ToolCall, ToolResponse
+from app.model_runtime.client import LLMPermanentError, ToolCall, ToolResponse
 from app.models import (ChatAttachment, ChatMessage, CloudComputerCommand, CloudComputerSession,
     CreditLedgerEntry, ModelUsageRequest, User, WorkspaceFile, WorkspaceFileVersion)
 from auth_helpers import model_id
@@ -22,7 +22,7 @@ def provider(monkeypatch, calls, *, fail=False, read=False):
         def complete_with_tools(self, messages, tools, *, tool_choice):
             calls.append(json.loads(json.dumps(messages)))
             if fail:
-                raise LLMProviderError("local upstream failed")
+                raise LLMPermanentError("local upstream failed")
             if read and messages[-1]["role"] == "user" and "用户本轮提及的资源文件（" in messages[0]["content"]:
                 references, _ = json.JSONDecoder().raw_decode(messages[0]["content"].split(
                     "用户本轮提及的资源文件（仅定位元数据，按任务需要调用文件工具）：", 1)[1])
