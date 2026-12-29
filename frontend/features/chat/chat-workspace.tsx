@@ -33,6 +33,7 @@ import { listPublicModels, type PublicModelList } from "../../lib/unified-models
 import { ConversationNavigation, updateConversation } from "./conversation-navigation";
 import { generationPhase } from "./generation-phase";
 import { WorkspaceNavigation, useWorkspaceInspector } from "../workspace/workspace-shell";
+import { WorkSurface, useWorkSurface, type WorkspaceWork } from "../workspace/work-surface";
 import { WorkspaceHeader, WorkspaceSkeleton } from "../workspace/workspace-header";
 import { useUiStore } from "../workspace/ui-store";
 import { AnimatePresence, Motion, springPress, springToast } from "../../components/ui/motion";
@@ -120,6 +121,7 @@ export type ReaderChat = {
 };
 
 export function ChatWorkspace({
+  initialWork,
   reader,
   libraries,
   conversationId,
@@ -127,6 +129,7 @@ export function ChatWorkspace({
   libraryLoading,
   libraryError,
 }: {
+  initialWork?: WorkspaceWork;
   reader?: ReaderChat;
   libraries: Library[];
   conversationId: string | null;
@@ -137,6 +140,14 @@ export function ChatWorkspace({
   const router = useRouter();
   const { session } = useAuth();
   const inspector = useWorkspaceInspector();
+  const workScope = (id: string | null) => JSON.stringify([session?.user.id, id, libraryId]);
+  const surface = useWorkSurface(workScope(conversationId), initialWork);
+  const workOpen = !!surface.work;
+  useLayoutEffect(() => {
+    if (!workOpen) return;
+    inspector.setWorkOpen(true);
+    return () => inspector.setWorkOpen(false);
+  }, [workOpen, inspector.setWorkOpen]);
   const [conversation, setConversation] = useState<Conversation | null>(null);
   const [manualChoice, setDraftExtensions] = useState<DraftExtensionSelection | null>(null);
   const [question, setQuestion] = useState("");
@@ -568,6 +579,7 @@ export function ChatWorkspace({
   }, [conversation?.id, conversation?.title_source, conversation?.title_task_status, conversation?.active_request_id, asking, refreshList]);
 
   function newChat() {
+    surface.close();
     saveDraft();
     if (libraryId) {
       setDraftExtensions(null);
@@ -761,6 +773,7 @@ export function ChatWorkspace({
         try { sessionStorage.setItem(draftPrefix + current.id, JSON.stringify(liveDraft.current)); } catch { /* Optional persistence. */ }
         try { sessionStorage.removeItem(sourceDraftKey); } catch { /* Optional persistence. */ }
         draftKey.current = nextDraftKey;
+        surface.adopt(workScope(current.id));
         if (reader) reader.onCreated(current.id);
         else router.replace(`/?conversation=${encodeURIComponent(current.id)}`, {
           scroll: false,
@@ -1079,7 +1092,7 @@ export function ChatWorkspace({
         </Tooltip>
       } />
       </>}
-      <div className={`chat-main${starting && !reader ? " chat-start" : ""}`}>
+      <WorkSurface surface={surface} starting={starting && !reader} running={running}>
         {conversationError && <div className="workspace-request-error" role="alert">
           <CircleAlert size={16} /><span>{conversationError}</span>
           <button className="secondary" onClick={() => setReloadAttempt(value => value + 1)}><RefreshCw size={15} />重试</button>
@@ -1127,7 +1140,7 @@ export function ChatWorkspace({
           follow.current = true; setLatest(false);
         }}><ArrowDown size={14} />回到最新</button></div>}
         <div className="composer-area">
-          {starting && !reader && <h2 className="composer-greeting">今天想完成什么？</h2>}
+          {starting && !reader && !surface.work && <h2 className="composer-greeting">今天想完成什么？</h2>}
           {running && <div className="turn-status">
             <Loader2 size={15} className="spin" aria-hidden="true" />
             <span role="status">
@@ -1322,14 +1335,14 @@ export function ChatWorkspace({
               )}
             </div>
           </form>
-          {starting && !reader && !question && !attachments.items.length && !libraryEntryBlocked && !extensionBusy &&
+          {starting && !reader && !surface.work && !question && !attachments.items.length && !libraryEntryBlocked && !extensionBusy &&
             <ComposerRecent user={session.user.id} libraries={libraryLoading || libraryError ? [] : libraries}
               conversations={history.conversations} onChoose={({ id, name }) => insertReference({ kind: "knowledge_base", id, name })} />}
           {!starting && <div className="composer-meta">
             <span>AI 回答仅供参考，请核对来源</span>
           </div>}
         </div>
-      </div>
+      </WorkSurface>
       <AnimatePresence>
         {notice && (
           <Motion.div

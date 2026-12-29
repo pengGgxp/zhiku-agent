@@ -1,0 +1,85 @@
+.work-passthrough { display: contents; }
+.work-surface {
+  container: work / inline-size;
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  isolation: isolate;
+}
+.work-editor {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  background: var(--surface);
+}
+.work-toolbar, .work-chat-tools {
+  display: flex;
+  align-items: center;
+  padding: 8px 12px;
+  gap: 4px;
+}
+.work-toolbar { border-bottom: 1px solid var(--line); }
+.work-toolbar h2 {
+  margin: 0;
+  flex: 1;
+  font-size: 14px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.work-toolbar button, .work-chat-tools button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  min-height: 32px;
+  border-radius: 8px;
+  color: var(--ink);
+  font-size: 13px;
+}
+.work-toolbar button:hover, .work-chat-tools button:hover { background: var(--surface-muted); }
+.work-body { flex: 1; min-height: 0; overflow: auto; }
+.work-chat-tools { justify-content: space-between; padding-block: 4px; }
+.work-surface > .chat-main {
+  --workspace-content-padding: 12px;
+  position: absolute;
+  inset: auto 0 12px;
+  margin-inline: auto;
+  width: min(580px, calc(100% - 24px));
+  max-height: calc(100% - 72px);
+  z-index: 1;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  box-shadow: var(--shadow-soft);
+  overflow-y: auto;
+}
+.work-surface[data-expanded="true"] > .chat-main { height: min(620px, 78%); }
+.work-surface[data-expanded="false"] > .chat-main > :is(.chat-messages, .conversation-latest),
+.work-surface[data-layout="hidden"] > .chat-main { display: none; }
+.work-surface .chat-main > .composer-area { padding: 0 10px 10px; }
+.work-surface .composer-meta { display: none; }
+@container work (width < 840px) {
+  .work-toolbar .work-layout { display: none; }
+  .work-surface:not([data-layout="hidden"]) > .work-editor > .work-body { padding-bottom: 175px; }
+}
+@container work (width >= 840px) {
+  .work-surface[data-layout="split"] > .chat-main {
+    position: relative;
+    inset: auto;
+    flex: 0 0 clamp(360px, 35%, 520px);
+    max-height: none;
+    height: auto;
+    margin: 0;
+    border: none;
+    border-right: 1px solid var(--line);
+    border-radius: 0;
+    box-shadow: none;
+  }
+  .work-surface[data-layout="split"] > .chat-main > :is(.chat-messages, .conversation-latest) { display: block; }
+  .work-surface[data-layout="split"] .work-chat-tools { display: none; }
+  .work-surface[data-layout="floating"] > .work-editor > .work-body { padding-bottom: 175px; }
+}

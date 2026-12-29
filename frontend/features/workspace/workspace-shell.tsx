@@ -22,6 +22,7 @@ type InspectorSlotValue = {
   mode: InspectorMode;
   setOpen: (open: boolean) => void;
   setMode: (mode: InspectorMode) => void;
+  setWorkOpen: (open: boolean) => void;
 };
 const InspectorSlot = createContext<InspectorSlotValue | null>(null);
 
@@ -61,7 +62,9 @@ export function WorkspaceShell({
   const [mobile, setMobile] = useState(false);
   const [target, setTarget] = useState<HTMLDivElement | null>(null);
   const [inspectorTarget, setInspectorTarget] = useState<HTMLDivElement | null>(null);
-  const [compactInspector, setCompactInspector] = useState(false);
+  const [narrowInspector, setCompactInspector] = useState(false);
+  const [workOpen, setWorkOpen] = useState(false);
+  const compactInspector = narrowInspector || workOpen;
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorWidth, setInspectorWidth] = useState(420);
   const [inspectorMode, setInspectorMode] = useState<InspectorMode>("text");
@@ -177,6 +180,7 @@ export function WorkspaceShell({
         mode: inspectorMode,
         setOpen: setInspectorOpen,
         setMode: changeInspectorMode,
+        setWorkOpen,
       }}>
         <div className={`workspace${collapsed ? " workspace-collapsed" : ""}${screen === "chat" ? " workspace-chat" : ""}${screen === "chat" && inspectorOpen && !compactInspector ? " workspace-chat-inspector-open" : ""}`}
           style={screen === "chat" ? { "--chat-inspector-width": `min(${inspectorWidth}px, 55vw, calc(100vw - var(--sidebar-space) - 420px))` } as CSSProperties : undefined}>
@@ -193,7 +197,7 @@ export function WorkspaceShell({
             </aside>
           )}
         </div>
-        {((screen === "chat" && compactInspector) || screen === "knowledge" || screen === "files") && inspectorOpen && (
+        {((screen === "chat" && compactInspector) || workOpen || screen === "knowledge" || screen === "files") && inspectorOpen && (
           <Dialog title="对话详情" fullScreen onClose={() => setInspectorOpen(false)}>
             <div className="workspace-inspector-mobile-target" ref={setInspectorTarget} />
           </Dialog>
