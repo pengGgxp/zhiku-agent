@@ -125,7 +125,12 @@ def submit(db, access, payload, key, *, conversation=None, retry_of=None):
         return task_view(existing)
     if payload.work_id:
         work = owned(db, uid, AudioWork, payload.work_id, lock=True)
-        if work.version != payload.version:
+        if retry_of:
+            # 其他段落完成后作品版本会变化；重试只校验原段，避免覆盖新稿。
+            prior = owned(db, uid, AudioTask, retry_of)
+            if prior.request["segment_version"] != work.segments.get(payload.segment, {}).get("version"):
+                raise HTTPException(409, "原片段已修改，请按新稿生成")
+        elif work.version != payload.version:
             raise HTTPException(409, "请重新读取作品版本")
     else:
         work = AudioWork(id=uuid4(), account_id=uid, title=payload.title, segments={}, version=1)

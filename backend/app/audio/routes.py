@@ -41,6 +41,11 @@ def work(identifier: UUID, db=Depends(get_db), access=Depends(get_access)):
     return records.detail(db, access.user_id, identifier)
 
 
+@router.put("/script")
+def script(payload: records.Script, db=Depends(get_db), access=Depends(get_access)):
+    return records.save_script(db, access.user_id, payload)
+
+
 @router.put("/segments")
 def edit(payload: records.Edit, db=Depends(get_db), access=Depends(get_access)):
     return records.edit(db, access.user_id, payload)

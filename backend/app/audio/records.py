@@ -1,5 +1,5 @@
 """共用的作品、片段版本和不可变素材。"""
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -20,6 +20,23 @@ class Edit(Input):
     segment: str = Field(min_length=1, max_length=80)
     text: str = Field(max_length=50000)
     candidate_id: UUID | None = None
+    undo: bool = False
+
+
+class Line(Input):
+    segment: str = Field(min_length=1, max_length=80)
+    text: str = Field(max_length=50000)
+    role: str = Field(default="", max_length=80)
+    voice_id: str = Field(default="", max_length=100)
+    model_id: UUID | None = None
+    rate: float = Field(default=1, ge=0.5, le=2)
+    pitch: float = Field(default=1, ge=0.5, le=2)
+
+
+class Script(Input):
+    work_id: UUID | None = None
+    version: int | None = Field(default=None, ge=1)
+    lines: list[Line] = Field(min_length=1, max_length=500)
 
 
 def owned(db, uid, table, identifier, *, lock=False):
@@ -57,6 +74,7 @@ def task_view(row):
 
 def summary(work):
     return {"work_id": str(work.id), "title": work.title, "version": work.version,
+            "studio_url": f"/audio-studio?work={work.id}",
             "updated_at": work.updated_at.isoformat()}
 
 
@@ -73,14 +91,36 @@ def history(db, uid, offset):
     return {"items": [summary(row) for row in rows[:30]], "next_offset": offset + 30 if len(rows) > 30 else None}
 
 
-def revise(work, segment, text, selected, actor):
+def revise(work, segment, text, selected, actor, **fields):
     previous = work.segments.get(segment, {})
     history = previous.get("history", [])
     if previous:
         history = [*history, {k: v for k, v in previous.items() if k != "history"}]
     work.version += 1
-    work.segments = {**work.segments, segment: {"version": work.version, "text": text,
+    work.segments = {**work.segments, segment: {**previous, **fields, "version": work.version, "text": text,
         "candidate_id": str(selected) if selected else None, "actor": actor, "history": history}}
+
+
+def save_script(db, uid, payload, actor="user"):
+    """按稳定片段编号更新文稿；未提交的片段及其候选保持原样。"""
+    if len({line.segment for line in payload.lines}) != len(payload.lines):
+        raise HTTPException(422, "片段编号重复")
+    if payload.work_id:
+        work = owned(db, uid, AudioWork, payload.work_id, lock=True)
+        if work.version != payload.version:
+            raise HTTPException(409, "作品已变化，请重新读取")
+    else:
+        work = AudioWork(id=uuid4(), account_id=uid, version=1, segments={},
+                         title=payload.lines[0].text[:42] or "语音文稿")
+        db.add(work)
+    for line in payload.lines:
+        current = work.segments.get(line.segment, {})
+        fields = line.model_dump(mode="json", exclude={"segment", "text"})
+        fields["position"] = current.get("position", len(work.segments))
+        if current.get("text") != line.text or any(current.get(k) != v for k, v in fields.items()):
+            revise(work, line.segment, line.text, current.get("candidate_id"), actor, **fields)
+    db.commit()
+    return detail(db, uid, work.id)
 
 
 def edit(db, uid, payload, actor="user"):
@@ -89,12 +129,20 @@ def edit(db, uid, payload, actor="user"):
         raise HTTPException(409, "作品已变化，请重新读取")
     current = work.segments.get(payload.segment, {})
     selected = current.get("candidate_id")
-    if payload.candidate_id:
+    if payload.undo:
+        if payload.candidate_id or "previous_choice" not in current:
+            raise HTTPException(409, "没有可撤销的采用操作")
+        selected = current["previous_choice"]
+    elif payload.candidate_id:
         row = candidate(db, work, payload.candidate_id)
         if row.request["segment"] != payload.segment:
             raise HTTPException(422, "候选不属于这个片段")
         selected = row.id
-    revise(work, payload.segment, payload.text, selected, actor)
+    revise(work, payload.segment, current["text"] if payload.undo else payload.text, selected, actor)
+    if payload.undo:
+        work.segments[payload.segment].pop("previous_choice")
+    elif payload.candidate_id:
+        work.segments[payload.segment]["previous_choice"] = current.get("candidate_id")
     db.commit()
     return detail(db, uid, payload.work_id)
 
