@@ -3,6 +3,7 @@ import { AudioLines, Star, Download } from "lucide-react";
 import { API_URL, request } from "../../lib/http/api";
 import { audioMeters } from "../models/unified-types";
 import { Reference } from "./reference";
+import { stageWork } from "../workspace/work-reference";
 import "./studio.css";
 
 type Voice = {
@@ -26,6 +27,7 @@ type Model = {
 export type Library = { models: Model[]; voices: Voice[] };
 type Task = {
   task_id: string;
+  work_id: string;
   status: string;
   error?: string;
   download_url?: string;
@@ -349,6 +351,12 @@ export function AudioStudio({ account }: { account: string }) {
                         ? "声音已注册"
                         : "试听结果")}
               </h3>
+              {task.work_id && <button type="button" disabled={disabled} onClick={() => void act(async () => {
+                const work = await request<Work & { version: number }>(`/audio/works/${encodeURIComponent(task.work_id)}`);
+                location.assign(stageWork(account, { label: `${work.title} · 音频任务`, reference: {
+                  kind: "audio", work_id: work.work_id, version: work.version, task_id: task.task_id,
+                } }));
+              })}>Agent 协助</button>}
               {task.download_url && (
                 <>
                   <p>{task.request.text}</p>

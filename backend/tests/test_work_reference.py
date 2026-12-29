@@ -10,12 +10,13 @@ from sqlalchemy.orm import Session
 from app.agent.tool_result_events import build_tool_result
 from app.conversations.messages import resolve_work_reference
 from app.conversations.schemas import TurnRequest, SteerRequest
-from app.models import AudioWork
+from app.models import AudioTask, AudioWork
 
 
 def test_reference_is_scoped_and_versioned():
     engine = create_engine("sqlite://")
     AudioWork.__table__.create(engine)
+    AudioTask.__table__.create(engine)
     uid, key = uuid4(), uuid4()
     access = SimpleNamespace(user_id=uid)
     ref = dict(kind="audio", work_id=str(key), version=2, segment="intro", start=1, end=3)
@@ -27,6 +28,21 @@ def test_reference_is_scoped_and_versioned():
         db.commit()
         for value in (initial.work_reference, steer.work_reference, ref):
             assert resolve_work_reference(db, access, value) == ref
+        for owner, parent, segment, status in (
+            (uid, key, "intro", 200), (uuid4(), key, "intro", 404),
+            (uid, uuid4(), "intro", 409), (uid, key, "other", 409),
+        ):
+            task = AudioTask(account_id=owner, work_id=parent, request_key=str(uuid4()),
+                             request={"segment": segment}, status="completed", digest="test")
+            db.add(task)
+            db.flush()
+            target = ref | {"task_id": str(task.id)}
+            if status == 200:
+                assert resolve_work_reference(db, access, target) == target
+            else:
+                with pytest.raises(HTTPException) as mismatch:
+                    resolve_work_reference(db, access, target)
+                assert mismatch.value.status_code == status
         with pytest.raises(HTTPException) as denied:
             resolve_work_reference(db, SimpleNamespace(user_id=uuid4()), ref)
         assert denied.value.status_code == 404

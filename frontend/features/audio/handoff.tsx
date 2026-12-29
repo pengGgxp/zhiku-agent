@@ -8,9 +8,9 @@ import type { ToolEvent } from "../chat/conversation-display";
 import { useWorkspaceWork, type WorkspaceWork } from "../workspace/work-surface";
 
 const Editor = lazy(() => import("./script-editor").then(module => ({ default: module.ScriptEditor })));
-export function audioWork(account: string, id: string, segment?: string): WorkspaceWork {
+export function audioWork(account: string, id: string, segment?: string, task?: string): WorkspaceWork {
   return { kind: "audio", id, title: "音频文稿", editor: <Suspense fallback={<p>正在打开文稿…</p>}>
-    <Editor account={account} id={id} initialSegment={segment}/>
+    <Editor account={account} id={id} initialSegment={segment} initialTask={task}/>
   </Suspense> };
 }
 
@@ -42,7 +42,7 @@ function AudioResult({ id, segment, task }: { id: string; segment?: string; task
     return () => { controller.abort(); clearTimeout(timer); };
   }, [task, listen]);
   return <div className="audio-answer">
-    <button type="button" onClick={() => surface?.open(audioWork(session.user.id, id, segment))}>
+    <button type="button" onClick={() => surface?.open(audioWork(session.user.id, id, segment, task))}>
       <AudioLines size={18}/>打开音频作品<ArrowUpRight size={15}/>
     </button>
     {task && !listen && <button type="button" onClick={() => setListen(true)}>查看试听</button>}
@@ -53,10 +53,11 @@ function AudioResult({ id, segment, task }: { id: string; segment?: string; task
   </div>;
 }
 
-export function AudioResults({ events }: { events?: ToolEvent[] }) {
+export function AudioResults({ events, reference }: { events?: ToolEvent[]; reference?: ToolEvent["work_change"] }) {
   const surface = useWorkspaceWork();
   if (!surface || surface.embedded) return null;
   const items = new Map<string, { segment?: string; task?: string }>();
+  if (reference?.kind === "audio") items.set(reference.work_id, { segment: reference.segment, task: reference.task_id });
   for (const event of events ?? []) {
     if (event.status !== "completed") continue;
     const change = event.work_change;

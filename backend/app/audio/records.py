@@ -21,6 +21,7 @@ class AudioReference(BaseModel):
     model_config = ConfigDict(extra="forbid")
     kind: Literal["audio"]
     work_id: UUID
+    task_id: UUID | None = None
     version: int = Field(ge=1, strict=True)
     segment: str | None = Field(default=None, min_length=1, max_length=80)
     start: int | None = Field(default=None, ge=0, strict=True)
@@ -33,6 +34,10 @@ def resolve_reference(db, uid, value):
     work = owned(db, uid, AudioWork, ref.work_id)
     if work.version != ref.version:
         raise HTTPException(409, "作品已变化，请重新选择")
+    if ref.task_id:
+        task = owned(db, uid, AudioTask, ref.task_id)
+        if task.work_id != work.id or (ref.segment and task.request.get("segment") != ref.segment):
+            raise HTTPException(409, "任务与作品或片段不匹配，请重新选择")
     segment = work.segments.get(ref.segment)
     if ref.segment is not None and segment is None:
         raise HTTPException(409, "片段已变化，请重新选择")
