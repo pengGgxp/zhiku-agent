@@ -4,6 +4,7 @@ import { Motion } from "../../components/ui/motion";
 import { Tooltip } from "../../components/ui/tooltip";
 import { AnswerFeedback, type Feedback } from "./answer-feedback";
 import { MessageFileProvider, MessageFiles } from "./conversation-files";
+import { AudioResults } from "../audio/handoff";
 import { QuestionContent, AnswerContent } from "./message-content";
 import type { Message } from "./message-types";
 import type { useConversationInspector } from "./conversation-inspector";
@@ -35,6 +36,7 @@ export function ChatMessage({ message, conversationId, highlighted, actions, onF
       ) : (
         <MessageFileProvider key={message.id} open={actions.openFile} activeChunk={activeChunk} events={message.tool_events}>
           <AnswerContent message={message} conversationId={conversationId} openCitation={actions.openCitation} />
+          <AudioResults events={message.tool_events}/>
           {["failed", "cancelled", "interrupted"].includes(
             message.status,
           ) && (

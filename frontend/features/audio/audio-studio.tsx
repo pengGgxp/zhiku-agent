@@ -23,7 +23,7 @@ type Model = {
   design: boolean;
   prices: Record<string, { specs: { key: string; unit_size: number; credits_per_unit: string }[] }>;
 };
-type Library = { models: Model[]; voices: Voice[] };
+export type Library = { models: Model[]; voices: Voice[] };
 type Task = {
   task_id: string;
   status: string;

@@ -12,6 +12,7 @@ export type DisplayBlock = { id: string; type: "text"; text: string; stage?: "pe
   | { id: string; type: "activity"; call_id: string }
   | { id: string; type: "thinking"; round: number; status: string; text?: string };
 export type ToolEvent = {
+  audio_task?: { work_id: string; task_id: string };
   work_change?: import("../workspace/work-reference").WorkReference;
   call_id: string; execution_id?: string; name: string; label: string; kind: string; status: string;
   outcome?: "success" | "feedback" | "blocked" | "failed" | "uncertain";

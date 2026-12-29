@@ -6,6 +6,7 @@ import { DocumentTable } from "../knowledge/document-table";
 import "../knowledge/knowledge.css";
 import Link from "next/link";
 import { ChatWorkspace } from "../chat/chat-workspace";
+import { audioWork } from "../audio/handoff";
 import { Modal } from "../../components/ui/modal";
 import { ArchiveLibraryDialog, LibraryFormDialog } from "../knowledge/library-dialogs";
 import { KnowledgeReader, type Reading } from "../knowledge/knowledge-reader";
@@ -545,6 +546,7 @@ export default function KnowledgeWorkspace({ libraryId: libraryIdProp, view: vie
       <WorkspaceShell screen={screen} libraries={libraries}>
       {screen === "chat" ? (
         <ChatWorkspace libraries={libraries} conversationId={params.get("conversation")} libraryId={chatLibraryId}
+          initialWork={!params.has("conversation") && params.get("audio") ? audioWork(cacheScope, params.get("audio")!) : undefined}
           libraryLoading={libraryLoading} libraryError={!!libraryError} />
       ) : <>
         {reading&&selected?<KnowledgeReader entry={reading} library={selected} libraries={libraries} scope={cacheScope}
