@@ -8,7 +8,7 @@ from sqlalchemy import select, text
 
 from app.infra.db import SessionLocal
 from ..models import (
-    AudioTask, AudioVoice, BusinessFile, ChatAttachment, CloudComputerCommand, CloudComputerSession, Conversation, Document,
+    AudioTask, BusinessFile, ChatAttachment, CloudComputerCommand, CloudComputerSession, Conversation, Document,
     DocumentUpload, SkillUpload, ImageTask, IngestionJob, JobState, SiteStorageSettings,
     StorageMigration, StorageMigrationObject, WorkspaceExecutionJob, WorkspaceFileVersion, WorkspaceFile,
 )
@@ -40,11 +40,6 @@ def manifest(db):
         add(row)
     from app.files.shared import prefix
     from types import SimpleNamespace
-    for row in db.scalars(select(AudioVoice).where(AudioVoice.object_key.is_not(None))):
-        add(row)
-    for row in db.scalars(select(AudioTask).where(AudioTask.object_key.is_not(None))):
-        add(SimpleNamespace(object_key=row.object_key, size_bytes=row.size_bytes,
-            content_hash=row.receipt["sha256"], content_type=row.content_type))
     for row in db.scalars(select(WorkspaceFile).where(WorkspaceFile.deleted_at.is_(None),
             WorkspaceFile.live_etag.is_not(None))):
         add(SimpleNamespace(object_key=prefix(row.account_id)+row.path, size_bytes=row.size_bytes,
