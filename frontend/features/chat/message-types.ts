@@ -33,6 +33,7 @@ export type Message = {
   document_mentions?: MentionDocument[];
   knowledge_base_mentions?: MentionKnowledgeBase[];
   resource_mentions?: MentionResource[];
+  work_reference?: import("../workspace/work-reference").WorkReference;
   status: string;
   request_id?: string | null;
   citations: Citation[];

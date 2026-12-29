@@ -1,6 +1,7 @@
 "use client";
 
-import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import type { WorkReference } from "./work-reference";
 import { ChevronDown, ChevronUp, Maximize2, MessageCircle, PanelsTopLeft, X } from "lucide-react";
 import "./work-surface.css";
 
@@ -12,7 +13,7 @@ export type WorkspaceWork = {
 };
 
 type Layout = "split" | "floating" | "hidden";
-type Entry = { scope: string; work: WorkspaceWork; layout: Layout; expanded: boolean };
+type Entry = { scope: string; work: WorkspaceWork; layout: Layout; expanded: boolean; reference?: WorkReference };
 
 // 首次发送只改变会话标识，不重新装载独立创作中的编辑器。
 export function useWorkSurface(scope: string, initialWork?: WorkspaceWork) {
@@ -30,7 +31,13 @@ export function useWorkSurface(scope: string, initialWork?: WorkspaceWork) {
     }
   }, [scope, entry]);
 
+  const publish = useCallback((reference: WorkReference) => {
+    setEntry(old => old && old.work.id === reference.work_id && old.work.kind === reference.kind
+      ? { ...old, reference } : old);
+  }, []);
   return {
+    publish,
+    reference: active?.reference,
     work: active?.work,
     layout: active?.layout,
     expanded: active?.expanded,
@@ -45,7 +52,7 @@ export function useWorkSurface(scope: string, initialWork?: WorkspaceWork) {
   };
 }
 
-type Surface = ReturnType<typeof useWorkSurface>;
+type Surface = ReturnType<typeof useWorkSurface> & { change?: WorkReference };
 const WorkContext = createContext<Surface | null>(null);
 export function useWorkspaceWork() { return useContext(WorkContext); }
 

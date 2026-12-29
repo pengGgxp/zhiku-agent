@@ -1,8 +1,10 @@
 import type { ChatAttachment } from "./chat-attachments";
+import type { WorkReference } from "../workspace/work-reference";
 import type { DraftMention } from "./message-mentions";
 import type { MentionReference } from "./document-mention-menu";
 
 export type HeldInput = { id: string; text: string; turn?: string; immediate?: boolean;
+  workReference?: WorkReference;
   attachments?: ChatAttachment[]; mentions?: DraftMention[]; error?: string };
 
 export function mergeHeldText(draft: { text: string; mentions: DraftMention[] }, entries: HeldInput[], prepend: boolean) {

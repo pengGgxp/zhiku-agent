@@ -56,4 +56,6 @@ def build_tool_result(call, result, *, label, kind, activity):
             if call.name == PLUGIN_PREVIEW_TOOL and result.get("plugin_install_preview_id") else {}),
         **({"skill_id": result["id"], "skill_name": result["name"], "skill_version": result["version"]}
            if call.name in ("load_skill", "read_skill_resource") and result.get("id") else {})}
+    if call.name == "edit_audio_segment" and record["status"] == "completed" and result.get("work_change"):
+        record["work_change"] = event["work_change"] = result["work_change"]
     return record, event

@@ -45,7 +45,10 @@ def change(db, access, payload, *, runtime, agent_tool_execution_id=None, **_):
     if isinstance(payload, voices.Change):
         return voices.change(db, access, payload, agent=True)
     if isinstance(payload, records.Edit):
-        return records.edit(db, access.user_id, payload, "agent")
+        result = records.edit(db, access.user_id, payload, "agent")
+        result["work_change"] = {"kind": "audio", "work_id": result["work_id"],
+                                 "version": result["version"], "segment": payload.segment}
+        return result
     if isinstance(payload, tasks.Control):
         return tasks.control(db, access, payload, conversation=execution.conversation_id)
     return tasks.submit(db, access, payload, f"agent:{execution.id}", conversation=execution.conversation_id)

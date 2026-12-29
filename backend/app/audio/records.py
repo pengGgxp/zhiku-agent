@@ -1,4 +1,5 @@
 """共用的作品、片段版本和不可变素材。"""
+from typing import Literal
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -12,6 +13,34 @@ from app.models import AudioTask, AudioVoice, AudioWork
 
 class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class AudioReference(BaseModel):
+    """选区位置按 Unicode 码点计数，右端不包含在选区内。"""
+
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["audio"]
+    work_id: UUID
+    version: int = Field(ge=1, strict=True)
+    segment: str | None = Field(default=None, min_length=1, max_length=80)
+    start: int | None = Field(default=None, ge=0, strict=True)
+    end: int | None = Field(default=None, ge=1, strict=True)
+
+
+def resolve_reference(db, uid, value):
+    """按发送时的作品和片段核验，失效时禁止回退到其他版本。"""
+    ref = AudioReference.model_validate(value)
+    work = owned(db, uid, AudioWork, ref.work_id)
+    if work.version != ref.version:
+        raise HTTPException(409, "作品已变化，请重新选择")
+    segment = work.segments.get(ref.segment)
+    if ref.segment is not None and segment is None:
+        raise HTTPException(409, "片段已变化，请重新选择")
+    if ref.start is not None or ref.end is not None:
+        if not (segment and ref.start is not None and ref.end is not None
+                and ref.start < ref.end <= len(segment["text"])):
+            raise HTTPException(409, "选区已失效，请重新选择")
+    return ref.model_dump(mode="json", exclude_none=True)
 
 
 class Edit(Input):
