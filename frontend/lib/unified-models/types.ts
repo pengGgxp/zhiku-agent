@@ -43,7 +43,7 @@ export type ImagePriceSpec = {
 };
 
 export type ModelTechnicalParameters = {
-  video_protocol?: "openai_videos" | "dragonapi_minimax_h3" | "pixel_seedance_25";
+  video_protocol?: string;
   audio?: { protocol: string; max_seconds?: number; max_references?: number; streaming?: boolean };
   context_window?: number | null;
   max_input_tokens?: number | null;

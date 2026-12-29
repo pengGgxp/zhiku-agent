@@ -109,6 +109,17 @@ def model_presets(actor=Depends(site_admin)):
         for model in ("deepseek-flash", "deepseek-v4-pro")]
 
 
+@router.get("/video-adapters")
+def video_adapters(actor=Depends(site_admin)):
+    from .video import ADAPTERS, DEFAULT
+    from .parameters import VideoConfig
+
+    return {"default": DEFAULT, "defaults": VideoConfig(), "adapters": [
+        {"id": key, "name": item.name, "host": item.host, "model": item.model, "protocol": item.protocol,
+         "edit": item.edit, "specs": [{"size": s.size, "seconds": s.seconds, "first_frame": s.first_frame}
+                                      for s in item.specs]} for key, item in ADAPTERS.items()]}
+
+
 @router.get("/image-presets")
 def image_presets(actor=Depends(site_admin)):
     from app.images.presets import catalog

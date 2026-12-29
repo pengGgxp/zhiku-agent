@@ -5,7 +5,7 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, or_, select, update
 
 from app.identity.auth import Access, get_access
@@ -36,7 +36,7 @@ from app.model_catalog.thinking import ThinkingConfig
 from app.model_catalog.capabilities import ChatProtocol, ImageConfig, effective_image_config
 
 from app.model_catalog.audio import AUDIO, AudioProtocol, Capability
-from app.model_catalog.video import VideoProtocol, protocol_for, specifications
+from app.model_catalog.video import ADAPTERS, adapter_for, specifications
 
 router = APIRouter(prefix="/site/admin/llm-providers", tags=["site-admin"])
 mapping_router = APIRouter(prefix="/site/admin/model-mappings", tags=["site-admin"])
@@ -56,8 +56,15 @@ def provider_writer(request: Request, db=Depends(get_db), actor=Depends(site_adm
 
 
 class MappingParameters(TechnicalParameters):
-    video_protocol: VideoProtocol | None = None
+    video_protocol: str | None = None
     audio: AudioProtocol | None = None
+
+    @field_validator("video_protocol")
+    @classmethod
+    def known_adapter(cls, value):
+        if value not in (None, "auto") and value not in ADAPTERS:
+            raise ValueError("未知视频模型适配器")
+        return value
 
 
 class SiteProviderInput(BaseModel):
@@ -129,7 +136,7 @@ def legacy_capabilities(supports_chat, image_config):
 def effective_protocol(row, connection, capability):
     """检索协议按能力覆盖；旧线路继续读取当前连接。"""
     if capability in ("video_generation", "video_edit"):
-        return protocol_for(row)
+        return ADAPTERS[adapter_for(row, connection)].protocol
     if capability in AUDIO:
         return ((row.technical_parameters or {}).get("audio") or {}).get("protocol")
     if capability == "chat":
@@ -145,9 +152,9 @@ def configuration_error(row, connection, capability):
     if capability not in mapping_capabilities(row):
         return "请先为标准模型和线路选择对应能力"
     protocol = effective_protocol(row, connection, capability)
-    if capability == "video_edit" and protocol != "openai_videos":
+    if capability == "video_edit" and not ADAPTERS[adapter_for(row, connection)].edit:
         return "此视频协议仅支持文字生成，请取消该线路的视频编辑能力"
-    if capability == "video_generation" and not specifications(row.catalog_model, protocol):
+    if capability == "video_generation" and not specifications(row.catalog_model, adapter_for(row, connection)):
         return "标准模型与视频线路没有共同规格，请检查时长、分辨率和画幅"
     if capability in AUDIO and protocol not in {"bailian_audio", "volcengine_audio", "siliconflow_audio"}:
         return "请选择音频原生协议"

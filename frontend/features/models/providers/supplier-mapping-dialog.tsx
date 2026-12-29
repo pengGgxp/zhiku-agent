@@ -1,3 +1,4 @@
+import { VideoAdapterField } from "../video-adapters";
 import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Dialog } from "../../../components/ui/dialog";
@@ -193,17 +194,9 @@ export function MappingDialog({ connection, mapping, catalog, existingAliases, r
 
         <div className="supplier-dialog-section">
           <h3>路由与启停</h3>
-          {effective.some(cap => cap.startsWith("video_")) && <label className="supplier-field">视频协议
-            <select value={draft.video_protocol ?? "openai_videos"} onChange={event => setDraft({ ...draft,
-              video_protocol: event.target.value as typeof draft.video_protocol })}>
-              <option value="openai_videos">OpenAI Videos · multipart</option>
-              <option value="dragonapi_minimax_h3">DragonAPI · MiniMax H3 · JSON</option>
-              <option value="pixel_seedance_25">PIXEL · Seedance 2.5 · JSON</option>
-            </select>
-            <small className="supplier-field-hint">{!draft.video_protocol || draft.video_protocol === "openai_videos"
-              ? "生成使用上游模型名，编辑由上游根据原片决定模型。"
-              : `仅支持文字生成。请在标准模型中启用 4 秒和${draft.video_protocol === "dragonapi_minimax_h3" ? "横屏 768p（16:9）" : "1280 × 720"}。`}</small>
-          </label>}
+          {effective.some(cap => cap.startsWith("video_")) && <VideoAdapterField
+            url={connection.base_url} model={draft.model} value={draft.video_protocol} config={standardLimits.video_config}
+            change={video_protocol => setDraft({ ...draft, video_protocol })}/>}
           {effective.some(key => audioLabels[key]) && <div className="supplier-grid">
             <label className="supplier-field">音频协议
               <select value={draft.audio?.protocol ?? ""} onChange={event => setDraft({ ...draft,

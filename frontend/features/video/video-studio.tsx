@@ -195,7 +195,8 @@ export function VideoStudio({ account }: { account: string }) {
               if (file) void upload(file, e.target.dataset.role as Role);
               e.target.value = "";
             }}/>
-            {!roles.length && <>{choose("首帧", "添加图片")}{choose("原片", "编辑视频")}</>}
+            {!roles.length && model?.first_frame && choose("首帧", "添加图片")}
+            {!roles.length && historyState.models?.some(m => m.capability === "video_edit") && choose("原片", "编辑视频")}
             {assets.原片 && <button disabled={busy} onClick={capture}>用当前帧作首帧</button>}
           </div>
           <div className="studio-toolbar">
@@ -206,7 +207,7 @@ export function VideoStudio({ account }: { account: string }) {
                 setSelection({ ...selection, [capability]: id }); setError("");
               }}/>
             {!assets.原片 && <>
-              <StudioMenu label="时长" value={String(seconds)} placeholder={`${seconds} 秒（不可用）`} disabled={busy}
+              <StudioMenu label="时长" value={String(seconds)} placeholder={seconds ? `${seconds} 秒（不可用）` : "选择时长"} disabled={busy || !durations.length}
                 options={durations.map(n => ({ value: String(n), label: `${n} 秒` }))} onChange={v => setDuration(Number(v))}/>
               <StudioMenu label="画面尺寸" width={218} value={dimensions ?? ""} placeholder={dimensions && `${sizeLabel(dimensions)}（不可用）`} disabled={busy}
                 options={sizes.map(s => ({ value: s, label: sizeLabel(s) }))} onChange={setSize}/>

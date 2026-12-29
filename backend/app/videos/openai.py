@@ -4,7 +4,7 @@ import re
 import httpx
 
 from app.files.workspace import MAX_BYTES
-from app.model_catalog.video import JSON_SIZES
+from app.model_catalog.video import ADAPTERS, DEFAULT
 
 
 class Rejected(Exception):
@@ -30,29 +30,29 @@ def rejection(response):
     return Rejected(f"视频服务拒绝请求（{response.status_code}）：{detail}")
 
 
-def submit(client, model, payload, source, protocol="openai_videos"):
+def submit(client, model, payload, source, adapter=DEFAULT):
+    profile = ADAPTERS.get(adapter)
+    if not profile:
+        raise Rejected("视频模型适配器不可用")
     fields = {"prompt": payload["prompt"]}
-    if protocol in JSON_SIZES:
-        if (source or payload.get("video") or payload.get("first_frame") or payload.get("seconds") != 4
-                or payload.get("size") != JSON_SIZES[protocol]):
-            raise Rejected("视频线路不支持该规格或素材，请重新选择")
-        fields.update(model=model, seconds=payload["seconds"])
-        if protocol == "dragonapi_minimax_h3":
-            fields.update(resolution="768p", aspect_ratio="16:9")
-        else:
-            fields.update(resolution="720p", ratio="16:9")
-        response = client.post("videos", json=fields)
-    elif protocol != "openai_videos":
-        raise Rejected("视频线路协议不可用")
-    elif payload.get("video"):
+    if payload.get("video"):
+        if not profile.edit or not source:
+            raise Rejected("视频线路不支持编辑或缺少原片")
         response = client.post("videos/edits", data=fields, files={"video": ("video.mp4", *source)})
     else:
-        fields.update(model=model, seconds=str(payload["seconds"]), size=payload["size"])
-        files = {key: (None, value) for key, value in fields.items()}
-        if source:
-            suffix = source[1].split("/")[1]
-            files["input_reference"] = ("frame." + suffix, *source)
-        response = client.post("videos", files=files)
+        spec = profile.match(payload.get("size"), payload.get("seconds"), source or payload.get("first_frame"))
+        if not spec or (payload.get("first_frame") and not source):
+            raise Rejected("视频线路不支持该规格或素材，请重新选择")
+        fields.update(model=model, seconds=spec.seconds)
+        if profile.protocol == "videos_json":
+            response = client.post("videos", json={**fields, **spec.parameters})
+        else:
+            fields.update(seconds=str(spec.seconds), size=spec.size)
+            files = {key: (None, value) for key, value in fields.items()}
+            if source:
+                suffix = source[1].split("/")[1]
+                files["input_reference"] = ("frame." + suffix, *source)
+            response = client.post("videos", files=files)
     if response.status_code in (400, 401, 403, 404, 413, 415, 422, 429):
         raise rejection(response)
     identifier = response.raise_for_status().json()["id"]

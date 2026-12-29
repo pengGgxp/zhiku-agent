@@ -2,6 +2,7 @@
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from .video import ADAPTERS
 from .thinking import ThinkingConfig
 from .capabilities import ImageConfig
 
@@ -42,10 +43,16 @@ class TechnicalParameters(BaseModel):
 
 class VideoConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    seconds: list[Literal[4, 8, 12]] = Field(default_factory=lambda: [4, 8, 12], min_length=1, max_length=3)
-    sizes: list[Literal["1280x720", "720x1280", "1792x1024", "1024x1792", "768p:16:9"]] = Field(
-        default_factory=lambda: ["1280x720", "720x1280"], min_length=1, max_length=5)
+    seconds: list[int] = Field(default_factory=lambda: [4, 8, 12], min_length=1, strict=True)
+    sizes: list[str] = Field(default_factory=lambda: ["1280x720", "720x1280"], min_length=1)
     first_frame: bool = True
+
+    @model_validator(mode="after")
+    def known_options(self):
+        specs = [s for adapter in ADAPTERS.values() for s in adapter.specs]
+        if set(self.seconds) - {s.seconds for s in specs} or set(self.sizes) - {s.size for s in specs}:
+            raise ValueError("视频规格不在已接入的模型范围内")
+        return self
 
 
 class CatalogParameters(TechnicalParameters):

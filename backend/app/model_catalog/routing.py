@@ -45,6 +45,7 @@ class RoutingQuote:
     api_key: str = field(repr=False, compare=False)
     timeout_seconds: float = 60
     api_protocol: str = "chat_completions"
+    video_adapter: str | None = None
     supports_images: bool = False
     input_modalities: tuple[str, ...] | None = None
     thinking: ThinkingSelection | None = None
@@ -195,6 +196,7 @@ def resolve_candidates(
     candidates = []
     required_input_modalities = frozenset(required_input_modalities)
     from app.model_catalog.shared_providers import configured_capabilities, effective_protocol
+    from app.model_catalog.video import adapter_for
     from app.model_runtime.responses import validate_thinking
     from .capabilities import effective_image_config
 
@@ -274,6 +276,7 @@ def resolve_candidates(
             base_url=connection.base_url, api_key=api_key,
             timeout_seconds=connection.timeout_seconds,
             api_protocol=effective_protocol(mapping, connection, capability),
+            video_adapter=adapter_for(mapping, connection) if capability in ("video_generation", "video_edit") else None,
             supports_images="image" in params.get("input_modalities", ()),
             thinking=policy.select() if policy else None, thinking_policy=policy,
             input_modalities=tuple(params["input_modalities"]) if capability == "chat" else None,
