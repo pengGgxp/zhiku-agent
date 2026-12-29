@@ -362,6 +362,24 @@ class ImageModelOption(Base):
     user_selectable: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
+class AudioVoice(Base):
+    """账号独立的声音资产与模型映射。"""
+    __tablename__ = "audio_voices"
+    __table_args__ = (UniqueConstraint("account_id", "voice_key", name="uq_audio_voice"),)
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    account_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"))
+    voice_key: Mapped[str] = mapped_column(String(100))
+    name: Mapped[str] = mapped_column(String(80))
+    kind: Mapped[str] = mapped_column(String(16))
+    favorite: Mapped[bool] = mapped_column(default=False)
+    settings: Mapped[dict] = mapped_column(JSON)
+    bindings: Mapped[dict] = mapped_column(JSON, default=dict)
+    object_key: Mapped[str | None] = mapped_column(Text)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
+    content_type: Mapped[str | None] = mapped_column(String(120))
+    content_hash: Mapped[str | None] = mapped_column(String(64))
+
+
 class AudioWork(Base):
     __tablename__ = "audio_works"
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)

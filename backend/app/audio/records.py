@@ -45,6 +45,8 @@ def task_view(row):
               "view_url": f"/audio/works/{row.work_id}", "credits": row.receipt.get("credits"),
               "updated_at": row.updated_at.isoformat(), "terminal": row.status in {
                   "completed", "cancelled", "failed", "save_failed", "uncertain"}}
+    if row.request.get("capability") in {"voice_cloning", "voice_design", "speech_synthesis"}:
+        result["studio_url"] = f"/audio-studio?task={row.id}"
     if row.object_key:
         result.update(size_bytes=row.size_bytes, content_type=row.content_type,
                       download_url=f"/audio/tasks/{row.id}/content")

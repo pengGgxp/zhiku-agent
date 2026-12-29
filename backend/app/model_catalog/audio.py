@@ -13,14 +13,14 @@ class AudioProtocol(BaseModel):
     """同一线路上对用户和 Agent 公布的原生能力限制。"""
 
     model_config = ConfigDict(extra="forbid", strict=True)
-    protocol: Literal["bailian_audio", "volcengine_audio"]
+    protocol: Literal["bailian_audio", "volcengine_audio", "siliconflow_audio"]
     max_references: int | None = Field(default=None, ge=0, le=100)
     max_seconds: int | None = Field(default=None, ge=1, le=2_147_483)
     streaming: bool = False
 
 
 METERS = {
-    "input:characters": "输入字符", "input:tokens": "输入 Token", "input:audio_tokens": "参考音频 Token",
+    "input:bytes": "输入字节", "input:characters": "输入字符", "input:tokens": "输入 Token", "input:audio_tokens": "参考音频 Token",
     "output:tokens": "输出 Token", "input:ms": "输入毫秒", "output:ms": "输出毫秒",
     "tracks:ms": "分轨累计毫秒", "plain:songs": "无参考歌曲（首）", "reference:songs": "带参考歌曲（首）",
     "created:voices": "创建音色（个）", "call:requests": "调用次数",

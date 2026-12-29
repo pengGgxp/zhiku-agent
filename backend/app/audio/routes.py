@@ -7,9 +7,28 @@ from app.files.downloads import download_response
 from app.identity.auth import get_access
 from app.infra.db import get_db
 from app.models import AudioTask
-from . import records, tasks
+from . import records, tasks, voices
 
 router = APIRouter(prefix="/audio", tags=["audio"])
+
+
+@router.get("/voices")
+def library(db=Depends(get_db), access=Depends(get_access)):
+    return voices.library(db, access.user_id)
+
+
+@router.post("/voices")
+def manage(payload: voices.Change, db=Depends(get_db), access=Depends(get_access)):
+    return voices.change(db, access, payload)
+
+
+@router.api_route("/voices/{key}/sample", methods=["GET", "HEAD"])
+def sample(key: str, request: Request, db=Depends(get_db), access=Depends(get_access)):
+    row = voices.get(db, access.user_id, key)
+    if not row.object_key:
+        raise HTTPException(404, "尚无样音")
+    return download_response(db, access, request, object_key=row.object_key, size=row.size_bytes,
+        filename="sample", content_type=row.content_type, resource=f"voice:{row.id}", inline=True)
 
 
 @router.get("/works")

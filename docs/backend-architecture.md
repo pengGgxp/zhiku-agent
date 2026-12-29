@@ -21,7 +21,7 @@ backend/app/
   model_runtime/  模型调用协议与流式传输
   model_catalog/  模型目录、连接、可用性配置
   images/         生图、编辑及图片任务
-  audio/          音频作品、片段与候选、异步任务、素材交付和 Agent 工具
+  audio/          声音库与授权参考、云端配音、音频作品、片段与候选、异步任务、素材交付和 Agent 工具
   files/          文件、资源、预览、下载与额度
   cloud_computer/ 云电脑生命周期、供应商及预览授权
   skills/         Skill 目录、安装、上传与发现

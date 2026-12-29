@@ -1,0 +1,502 @@
+import { useEffect, useRef, useState } from "react";
+import { AudioLines, Star, Download } from "lucide-react";
+import { API_URL, request } from "../../lib/http/api";
+import { audioMeters } from "../models/unified-types";
+import { Reference } from "./reference";
+import "./studio.css";
+
+type Voice = {
+  voice_id: string;
+  name: string;
+  kind: "preset" | "clone" | "design";
+  favorite: boolean;
+  sample?: string;
+  description?: string;
+  models: Record<string, string>;
+  rate: number;
+  pitch: number;
+};
+type Model = {
+  id: string;
+  name: string;
+  instant: boolean;
+  design: boolean;
+  prices: Record<string, { specs: { key: string; unit_size: number; credits_per_unit: string }[] }>;
+};
+type Library = { models: Model[]; voices: Voice[] };
+type Task = {
+  task_id: string;
+  status: string;
+  error?: string;
+  download_url?: string;
+  terminal: boolean;
+  credits?: string;
+  request: { capability: string; text: string; parameters: { description?: string; voice_id?: string } };
+};
+type Work = { work_id: string; title: string };
+const labels = { preset: "预设", clone: "复刻", design: "设计" };
+const example = "风穿过树梢，远处的灯火一盏接一盏亮了起来。";
+function post<T>(path: string, data: object, key?: string) {
+  return request<T>(`/audio/${path}`, {
+    method: "POST",
+    body: JSON.stringify(data),
+    headers: { "Content-Type": "application/json", ...(key ? { "Idempotency-Key": key } : {}) },
+  });
+}
+
+export function AudioStudio({ account }: { account: string }) {
+  const [library, setLibrary] = useState<Library>({ models: [], voices: [] });
+  const [history, setHistory] = useState<Work[]>([]);
+  const [selected, setSelected] = useState("");
+  const [filter, setFilter] = useState("");
+  const [tab, setTab] = useState("配音");
+  const [text, setText] = useState("");
+  const [description, setDescription] = useState("");
+  const [preview, setPreview] = useState(example);
+  const [name, setName] = useState("");
+  const [rate, setRate] = useState(1);
+  const [pitch, setPitch] = useState(1);
+  const [task, setTask] = useState<Task>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  const last = useRef({ body: "", key: "" });
+  const design = tab === "声音设计";
+  const voice = library.voices.find((v) => v.voice_id === selected);
+  const choices = library.models.filter((m) => (design ? m.design : !voice || voice.models[m.id]));
+  const model = choices.find((m) => m.id === filter) ?? choices[0];
+  const method = model && voice?.models[model.id];
+  const cap = design ? "voice_design" : method === "register" ? "voice_cloning" : "speech_synthesis";
+  const storageKey = `audio:${account}`;
+  const running = !!task && !task.terminal;
+  const disabled = busy || running;
+  function select(v: Voice) {
+    setSelected(v.voice_id);
+    setName("");
+    setRate(v.rate);
+    setPitch(v.pitch);
+    if (!v.models[filter]) setFilter("");
+  }
+  async function refresh(key?: string) {
+    const [data, works] = await Promise.all([
+      request<Library>("/audio/voices"),
+      request<{ items: Work[] }>("/audio/works"),
+    ]);
+    setLibrary(data);
+    setHistory(works.items);
+    setLoaded(true);
+    const next = data.voices.find((v) => v.voice_id === key);
+    if (next) select(next);
+  }
+  async function act(fn: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    try {
+      await fn();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  useEffect(() => {
+    void act(async () => {
+      let draft;
+      try {
+        draft = JSON.parse(localStorage.getItem(storageKey) || "{}");
+      } catch {
+        draft = {};
+      }
+      setText(draft.text ?? "");
+      setDescription(draft.description ?? "");
+      setPreview(draft.preview ?? example);
+      await refresh(draft.selected);
+      const id = new URLSearchParams(location.search).get("task") || draft.task;
+      if (id) setTask(await request<Task>(`/audio/tasks/${encodeURIComponent(id)}`));
+    });
+  }, [account]);
+  useEffect(() => {
+    try {
+      if (loaded)
+        localStorage.setItem(
+          storageKey,
+          JSON.stringify({ text, description, preview, selected, task: task?.task_id }),
+        );
+    } catch {
+      /* 存储不可用时仍可在当前页面创作。 */
+    }
+  }, [loaded, text, description, preview, selected, task, storageKey]);
+  useEffect(() => {
+    if (!task || task.terminal) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const result = await request<Task>(`/audio/tasks/${task.task_id}`);
+        if (stopped) return;
+        setTask(result);
+        if (result.terminal) await refresh();
+      } catch (e) {
+        if (!stopped) {
+          setError((e as Error).message);
+          timer = setTimeout(poll, 4000);
+        }
+      }
+    };
+    timer = setTimeout(poll, 1200);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [task]);
+  async function save(data: object) {
+    const item = await post<{ voice_id: string }>("voices", data);
+    setTab("配音");
+    setFilter("");
+    await refresh(item.voice_id);
+  }
+  function generate(script: string) {
+    if (!model) return;
+    void act(async () => {
+      const body = {
+        operation: "generate",
+        model_id: model.id,
+        capability: cap,
+        title: cap === "voice_cloning" ? `适配 · ${voice?.name}` : script.trim().slice(0, 42),
+        text: cap === "voice_cloning" ? "" : script,
+        parameters: design ? { description } : { voice_id: selected, rate, pitch: model.instant ? 1 : pitch },
+      };
+      const signature = JSON.stringify(body);
+      if (last.current.body !== signature) last.current = { body: signature, key: crypto.randomUUID() };
+      const result = await post<Task>("tasks", body, last.current.key);
+      last.current.body = "";
+      setTask(result);
+      if (result.terminal) await refresh();
+    });
+  }
+  const list = library.voices
+    .filter((v) => !filter || v.models[filter])
+    .sort((a, b) => Number(b.favorite) - Number(a.favorite));
+  return (
+    <div className="workspace-body au-studio">
+      <div className="au-layout">
+        <main>
+          <nav className="au-row" aria-label="创作方式">
+            {["配音", "声音复刻", "声音设计"].map((t) => (
+              <button
+                key={t}
+                aria-pressed={tab === t}
+                onClick={() => {
+                  setTab(t);
+                  setFilter("");
+                  setName("");
+                }}
+              >
+                {t}
+              </button>
+            ))}
+          </nav>
+          {tab === "声音复刻" ? (
+            <Reference account={account} save={save} />
+          ) : (
+            <>
+              {design && (
+                <label>
+                  声音描述
+                  <textarea
+                    value={description}
+                    rows={3}
+                    maxLength={500}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="例如：温暖的中年男声，语气松弛，像在读一封家书"
+                  />
+                </label>
+              )}
+              <label>
+                {design ? "试听文案" : "配音文稿"}
+                <textarea
+                  rows={design ? 3 : 7}
+                  maxLength={50000}
+                  value={design ? preview : text}
+                  onChange={(e) => (design ? setPreview : setText)(e.target.value)}
+                  placeholder="写下想让声音读出来的话…"
+                />
+              </label>
+              <div className="au-row">
+                {!design && <strong>{voice?.name || "先从声音库选择声音"}</strong>}
+                <select
+                  aria-label="配音模型"
+                  value={model?.id ?? ""}
+                  onChange={(e) => setFilter(e.target.value)}
+                >
+                  {!choices.length && <option value="">暂无兼容模型</option>}
+                  {choices.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {!design && voice && (
+                <>
+                  <div className="au-row">
+                    {[
+                      ["语速", rate, setRate],
+                      ["音调", pitch, setPitch],
+                    ].map(([title, value, set], i) =>
+                      i && model?.instant ? null : (
+                        <label key={String(title)}>
+                          {String(title)} · {Number(value).toFixed(1)}
+                          <input
+                            type="range"
+                            min="0.5"
+                            max="2"
+                            step="0.1"
+                            value={Number(value)}
+                            onChange={(e) => (set as typeof setRate)(Number(e.target.value))}
+                          />
+                        </label>
+                      ),
+                    )}
+                  </div>
+                  <details>
+                    <summary>管理声音</summary>
+                    <div className="au-row">
+                      <input
+                        aria-label="声音名称"
+                        value={name}
+                        maxLength={80}
+                        placeholder="新名称"
+                        onChange={(e) => setName(e.target.value)}
+                      />
+                      <button
+                        disabled={busy || !name.trim()}
+                        onClick={() => void act(() => save({ action: "rename", name, voice_id: selected }))}
+                      >
+                        重命名
+                      </button>
+                      <button
+                        disabled={busy || !name.trim()}
+                        onClick={() =>
+                          void act(() =>
+                            save({
+                              action: "copy",
+                              name,
+                              voice_id: selected,
+                              rate,
+                              pitch: model?.instant ? 1 : pitch,
+                            }),
+                          )
+                        }
+                      >
+                        调整后另存
+                      </button>
+                    </div>
+                  </details>
+                  {voice.description && (
+                    <button
+                      onClick={() => {
+                        setDescription(voice.description!);
+                        setTab("声音设计");
+                        setFilter("");
+                      }}
+                    >
+                      沿用描述设计新声音
+                    </button>
+                  )}
+                </>
+              )}
+              <p>
+                {model?.prices[cap]?.specs
+                  .map((s) => `${audioMeters[s.key]} ${s.credits_per_unit} 积分 / ${s.unit_size}`)
+                  .join(" · ")}
+              </p>
+              {cap === "voice_cloning" && <p>首次使用需在此模型注册声音，注册后再生成配音。</p>}
+              {design && <p>生成样音会在当前模型创建新音色，试听后可另存。</p>}
+              <div className="au-row">
+                {!design && method && method !== "register" && (
+                  <button disabled={disabled} onClick={() => generate(example)}>
+                    生成试听
+                  </button>
+                )}
+                <button
+                  className="au-primary"
+                  disabled={
+                    disabled ||
+                    !model ||
+                    (design
+                      ? !description.trim() || !preview.trim()
+                      : !method || (method !== "register" && !text.trim()))
+                  }
+                  onClick={() => generate(design ? preview : text)}
+                >
+                  <AudioLines size={17} />
+                  {design ? "生成样音" : method === "register" ? "注册声音" : "生成配音"}
+                </button>
+              </div>
+            </>
+          )}
+          {error && <p role="alert">{error}</p>}
+          {task && (
+            <section aria-live="polite">
+              <h3>
+                {task.error ||
+                  (running
+                    ? "正在处理…"
+                    : task.status === "cancelled"
+                      ? "已取消"
+                      : task.request.capability === "voice_cloning"
+                        ? "声音已注册"
+                        : "试听结果")}
+              </h3>
+              {task.download_url && (
+                <>
+                  <p>{task.request.text}</p>
+                  <div className="au-row">
+                    <audio controls preload="none" src={`${API_URL}${task.download_url}?inline=true`} />
+                    <a href={API_URL + task.download_url}>
+                      <Download size={16} /> 下载
+                    </a>
+                    {task.credits && <small>{task.credits} 积分</small>}
+                  </div>
+                  {task.request.capability === "voice_design" && (
+                    <form
+                      className="au-row"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const value = new FormData(e.currentTarget).get("title");
+                        void act(() => save({ action: "save_design", task_id: task.task_id, name: value }));
+                      }}
+                    >
+                      <input
+                        name="title"
+                        aria-label="新声音名称"
+                        required
+                        maxLength={80}
+                        placeholder="为样音命名"
+                      />
+                      <button disabled={busy}>另存为新声音</button>
+                    </form>
+                  )}
+                </>
+              )}
+              {["queued", "failed", "save_failed"].includes(task.status) && (
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    void act(async () =>
+                      setTask(
+                        await post<Task>("tasks/control", {
+                          task_id: task.task_id,
+                          action: running ? "cancel" : "retry",
+                        }),
+                      ),
+                    )
+                  }
+                >
+                  {running ? "取消排队" : "重试"}
+                </button>
+              )}
+              {task.status === "uncertain" &&
+                (task.request.capability === "voice_cloning" ? (
+                  <button
+                    disabled={busy}
+                    onClick={() =>
+                      void act(async () =>
+                        setTask(
+                          await post<Task>("tasks/control", { task_id: task.task_id, action: "retry" }),
+                        ),
+                      )
+                    }
+                  >
+                    查询注册结果
+                  </button>
+                ) : (
+                  <p>请联系管理员核对，勿重复生成。</p>
+                ))}
+            </section>
+          )}
+          {!!history.length && (
+            <section>
+              <h3>最近创作</h3>
+              {history.map((w) => (
+                <button
+                  key={w.work_id}
+                  disabled={disabled}
+                  onClick={() =>
+                    void act(async () => {
+                      const work = await request<{ tasks: Task[] }>(`/audio/works/${w.work_id}`);
+                      setTask(work.tasks.at(-1));
+                    })
+                  }
+                >
+                  {w.title}
+                </button>
+              ))}
+            </section>
+          )}
+        </main>
+        <aside>
+          <h2>声音库</h2>
+          <select
+            aria-label="按模型筛选声音"
+            value={filter}
+            onChange={(e) => {
+              setFilter(e.target.value);
+              if (e.target.value && !voice?.models[e.target.value]) setSelected("");
+            }}
+          >
+            <option value="">全部模型</option>
+            {library.models.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name}
+              </option>
+            ))}
+          </select>
+          {loaded && !list.length && (
+            <p>
+              {library.models.length
+                ? "暂无匹配声音，请尝试其他模型。"
+                : "暂未配置配音模型，可先保存授权录音。"}
+            </p>
+          )}
+          {list.map((v) => (
+            <div className="au-voice" key={v.voice_id}>
+              <div className="au-row">
+                <button
+                  aria-pressed={selected === v.voice_id}
+                  onClick={() => {
+                    select(v);
+                    setTab("配音");
+                  }}
+                >
+                  {v.name}
+                  <small>{labels[v.kind]}</small>
+                </button>
+                <button
+                  aria-label={`${v.favorite ? "取消收藏" : "收藏"}${v.name}`}
+                  disabled={busy}
+                  onClick={() =>
+                    void act(async () => {
+                      await post("voices", {
+                        action: "favorite",
+                        voice_id: v.voice_id,
+                        favorite: !v.favorite,
+                      });
+                      await refresh();
+                    })
+                  }
+                >
+                  <Star size={16} fill={v.favorite ? "currentColor" : "none"} />
+                </button>
+              </div>
+              {selected === v.voice_id && v.sample && (
+                <audio controls preload="none" src={API_URL + v.sample} />
+              )}
+            </div>
+          ))}
+        </aside>
+      </div>
+    </div>
+  );
+}

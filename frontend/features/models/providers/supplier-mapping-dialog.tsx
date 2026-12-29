@@ -199,6 +199,7 @@ export function MappingDialog({ connection, mapping, catalog, existingAliases, r
                 audio: event.target.value ? { protocol: event.target.value } : undefined })}>
                 <option value="">请选择</option>
                 <option value="bailian_audio">百炼原生音频</option>
+                <option value="siliconflow_audio">硅基流动音频</option>
                 <option value="volcengine_audio">火山原生音频</option>
               </select>
             </label>

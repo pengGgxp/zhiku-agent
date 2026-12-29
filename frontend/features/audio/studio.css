@@ -1,0 +1,177 @@
+.workspace-body.au-studio {
+  overflow: auto;
+  color: var(--ink);
+  background: var(--surface);
+  padding: clamp(16px, 4vw, 56px);
+  container-type: inline-size;
+}
+.au-layout {
+  width: 100%;
+  max-width: 1060px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 280px;
+  gap: clamp(24px, 5vw, 76px);
+  font-size: 14px;
+  line-height: 1.6;
+}
+.au-layout :is(main, aside, section, form) {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  align-items: stretch;
+}
+.au-layout aside {
+  gap: 8px;
+}
+.au-layout h2,
+.au-layout h3,
+.au-layout p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.au-layout h2 {
+  font-size: 18px;
+  margin: 4px 0 12px;
+}
+.au-layout h3 {
+  font-size: 16px;
+}
+.au-layout p,
+.au-layout small,
+.au-layout summary {
+  color: var(--muted);
+  font-size: 13px;
+}
+.au-layout p:empty {
+  display: none;
+}
+.au-layout section {
+  border-top: 1px solid var(--line);
+  padding-top: 20px;
+  margin-top: 12px;
+  gap: 10px;
+}
+.au-layout .au-row {
+  display: flex;
+  align-items: center;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.au-layout nav {
+  margin-bottom: 10px;
+}
+.au-layout label:not(.au-row) {
+  display: grid;
+  gap: 8px;
+  flex: 1;
+  min-width: 130px;
+}
+.au-layout :is(input:not([type="checkbox"], [type="range"], [type="file"]), select, textarea) {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  padding: 9px 12px;
+  min-width: 0;
+  max-width: 100%;
+  color: inherit;
+  font: inherit;
+}
+.au-layout textarea {
+  resize: vertical;
+  width: 100%;
+  font-size: 16px;
+  line-height: 1.8;
+  padding: 16px;
+  border-radius: 14px;
+}
+.au-layout :is(input[type="range"], audio) {
+  width: 100%;
+  accent-color: var(--ink);
+}
+.au-layout audio {
+  height: 40px;
+  min-width: 0;
+}
+.au-layout button,
+.au-layout a {
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 0;
+  padding: 8px 12px;
+  min-height: 36px;
+  color: inherit;
+  border-radius: 9px;
+  font: inherit;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.au-layout :is(button:hover, button[aria-pressed="true"]) {
+  background: var(--surface-muted);
+}
+.au-layout button[aria-pressed="true"] {
+  font-weight: 600;
+}
+.au-layout button.au-primary {
+  background: var(--brand);
+  color: var(--brand-foreground);
+  padding-inline: 20px;
+  margin-left: auto;
+}
+.au-layout button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.au-layout section > button,
+.au-voice button:first-child {
+  justify-content: space-between;
+  text-align: left;
+  flex: 1;
+  min-width: 0;
+}
+.au-voice small {
+  font-weight: 400;
+  white-space: nowrap;
+}
+.au-layout summary {
+  cursor: pointer;
+  margin-bottom: 8px;
+}
+.au-layout [role="alert"] {
+  color: var(--warning);
+}
+.au-layout :focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+@container (max-width:720px) {
+  .au-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .au-layout aside {
+    grid-row: 1;
+    max-height: 220px;
+    overflow: auto;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 8px;
+  }
+  .au-layout button {
+    padding: 8px;
+    min-height: 40px;
+  }
+  .au-layout textarea[rows="7"] {
+    height: 145px;
+  }
+  .au-layout nav {
+    margin-bottom: 0;
+  }
+  .au-layout h2 {
+    margin: 0;
+  }
+}
