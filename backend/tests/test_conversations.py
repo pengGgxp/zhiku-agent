@@ -629,6 +629,34 @@ def test_followup_does_not_reuse_deleted_document_as_evidence(client, monkeypatc
     assert json.loads(captured[-1][-1]["content"])["evidence"] == []
 
 
+def test_retry_keeps_original_work(client, monkeypatch):
+    from app.models import AudioWork, User
+    http, db, captured = client
+    conversation = create(http, [])
+    key = uuid4()
+    db.add(AudioWork(id=key, account_id=db.query(User).one().id, title="作品", version=2,
+                     segments={"line": {"text": "文稿"}}))
+    db.commit()
+    ref = dict(kind="audio", work_id=str(key), version=2, segment="line")
+
+    class Failing:
+        def complete_with_tools(self, messages, tools, *, tool_choice):
+            raise LLMPermanentError("upstream failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(chat, "OpenAICompatibleChatProvider", lambda **kwargs: Failing())
+        events, _ = turn(http, conversation["id"], work_reference=ref)
+    failed = events[-1][1]
+    assert failed["status"] == "failed"
+    completed, _ = turn(http, conversation["id"], None, retry_message_id=failed["id"],
+                        work_reference={**ref, "work_id": str(uuid4())})
+    assert completed[-1][1]["status"] == "completed"
+    messages = http.get(f"/conversations/{conversation['id']}").json()["messages"]
+    assert messages[0]["work_reference"] == messages[2]["work_reference"] == ref
+    assert str(key) in str(captured[0][-1]["content"])
+    assert str(key) not in str(captured[0][0]["content"])
+
+
 def test_failure_retry_and_duplicate_request_do_not_duplicate_user_turn(client, monkeypatch):
     http, db, _ = client
     library = add_library(db)

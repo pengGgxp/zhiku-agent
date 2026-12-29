@@ -145,7 +145,7 @@ class ContextManager:
         from fastapi import HTTPException
         from ..conversations.attachments import attachment_manifest, attachment_read, select_attachments, user_content, validate_messages
         from ..conversations.jobs import finish_steering, lock_steering
-        from ..conversations.messages import live_conversation, resolve_input_mentions
+        from ..conversations.messages import live_conversation, resolve_input_mentions, resolve_work_reference
 
         with self.factory() as db:
             locked = lock_steering(db, self.conversation_id, self.request_id, message_id)
@@ -160,6 +160,9 @@ class ContextManager:
                 mentions = resolve_input_mentions(db, checked,
                     *([UUID(value) for value in submission.get(key, [])]
                       for key in ("document_ids", "knowledge_base_ids", "resource_ids")))
+                reference = resolve_work_reference(db, checked, submission.get("work_reference"))
+                if reference:
+                    mentions["work_reference"] = reference
                 if any(mentions.values()) and not self.config.thinking.supports_tools:
                     raise HTTPException(422, "当前模型无法使用资料引用")
                 attachments = select_attachments(db, checked, [UUID(value)

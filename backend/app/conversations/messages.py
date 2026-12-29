@@ -13,6 +13,13 @@ from .attachments import attachment_read
 from .feedback import feedback_read
 
 
+def resolve_work_reference(db, access, value):
+    if value is None:
+        return None
+    from app.audio.records import resolve_reference
+    return resolve_reference(db, access.user_id, value)
+
+
 def resolve_input_mentions(db, access, document_ids, knowledge_base_ids, resource_ids, *, skip_unavailable=False):
     documents, libraries, resources = map(lambda ids: list(dict.fromkeys(ids)),
         (document_ids, knowledge_base_ids, resource_ids))
@@ -63,6 +70,7 @@ def message_read(message: ChatMessage) -> dict:
         "document_mentions": message.document_mentions or [],
         "knowledge_base_mentions": message.knowledge_base_mentions or [],
         "resource_mentions": message.resource_mentions or [],
+        **({"work_reference": message.work_reference} if message.work_reference else {}),
         "attachments": [attachment_read(row, (message.attachment_manifest or {}).get(str(row.id)))
                         for row in message.attachments],
         "request_id": str(message.request_id) if message.request_id else None,

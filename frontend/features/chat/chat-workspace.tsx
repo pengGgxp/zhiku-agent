@@ -34,6 +34,7 @@ import { ConversationNavigation, updateConversation } from "./conversation-navig
 import { generationPhase } from "./generation-phase";
 import { WorkspaceNavigation, useWorkspaceInspector } from "../workspace/workspace-shell";
 import { WorkSurface, useWorkSurface, type WorkspaceWork } from "../workspace/work-surface";
+import { latestWorkChange, type WorkReference } from "../workspace/work-reference";
 import { WorkspaceHeader, WorkspaceSkeleton } from "../workspace/workspace-header";
 import { useUiStore } from "../workspace/ui-store";
 import { AnimatePresence, Motion, springPress, springToast } from "../../components/ui/motion";
@@ -149,6 +150,13 @@ export function ChatWorkspace({
     return () => inspector.setWorkOpen(false);
   }, [workOpen, inspector.setWorkOpen]);
   const [conversation, setConversation] = useState<Conversation | null>(null);
+  const [referenceOverride, setReferenceOverride] = useState<WorkReference | null>();
+  const target = referenceOverride === undefined ? surface.reference : referenceOverride ?? undefined;
+  useLayoutEffect(() => {
+    setReferenceOverride(undefined);
+  }, [conversationId, surface.work, surface.reference?.segment, surface.reference?.start, surface.reference?.end]);
+  const change = useMemo(() => conversation?.id === conversationId
+    ? latestWorkChange(surface.work, conversation.messages) : undefined, [conversation, conversationId, surface.work]);
   const [manualChoice, setDraftExtensions] = useState<DraftExtensionSelection | null>(null);
   const [question, setQuestion] = useState("");
   const [documentMentions, setDocumentMentions] = useState<DraftMention[]>([]);
@@ -236,6 +244,9 @@ export function ChatWorkspace({
   liveDraft.current = { text: question, mentions: documentMentions,
     attachments: attachments.ready.filter(item => !!item.resource_id), scroll: scrollArea.current?.scrollTop ?? 0, follow: follow.current };
   function restoreHeld(entries: HeldInput[], prepend = false) {
+    const first = entries[0]?.workReference;
+    setReferenceOverride(entries.every(item => JSON.stringify(item.workReference) === JSON.stringify(first))
+      ? first ?? null : null);
     const draft = liveDraft.current;
     const { text, mentions } = mergeHeldText(draft, entries, prepend);
     liveDraft.current = { ...draft, text, mentions };
@@ -579,6 +590,7 @@ export function ChatWorkspace({
   }, [conversation?.id, conversation?.title_source, conversation?.title_task_status, conversation?.active_request_id, asking, refreshList]);
 
   function newChat() {
+    setReferenceOverride(undefined);
     surface.close();
     saveDraft();
     if (libraryId) {
@@ -665,7 +677,8 @@ export function ChatWorkspace({
     const leading = question.length - question.trimStart().length;
     const mentions = documentMentions.map(item => ({ ...item, start: item.start - leading, end: item.end - leading }));
     const entry: HeldInput = { id: crypto.randomUUID(), text, turn: mode === "steer" ? turn : undefined,
-      attachments: attachments.ready, mentions };
+      attachments: attachments.ready, mentions, workReference: target };
+    setReferenceOverride(undefined);
     setQuestion("");
     setDocumentMentions([]);
     liveDraft.current = { ...liveDraft.current, text: "", mentions: [], attachments: [] };
@@ -679,6 +692,7 @@ export function ChatWorkspace({
     const submit = () => request<{ id: string; status: string; error?: string }>(`/conversations/${id}/requests/${turn}/steer`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message_id: entry.id, text, attachment_ids: entry.attachments?.map(item => item.id),
+        work_reference: entry.workReference,
         ...(Object.keys(draftMedia.modes).length ? { attachment_modes: draftMedia.modes } : {}),
         document_ids: mentions.filter(item => item.kind === "document").map(item => item.id),
         knowledge_base_ids: mentions.filter(item => item.kind === "knowledge_base").map(item => item.id),
@@ -726,12 +740,13 @@ export function ChatWorkspace({
   }
 
   async function send(queued?: HeldInput) {
+    const reference = queued ? queued.workReference : target;
     const input = queued?.text ?? question;
     const turnAttachments = queued ? queued.attachments ?? [] : attachments.ready;
     const turnMentionsDraft = queued ? queued.mentions ?? [] : documentMentions;
     const toolMedia = planAttachments(turnAttachments, selectedModel, true);
     const webSearch = resolveWebSearch(webMode, webAvailable, !toolMedia.error);
-    const requiresTools = webSearch === true || hasSelectedExtensions(selectedExtensions) || knowledgeMentionCount(turnMentionsDraft) > 0;
+    const requiresTools = !!reference || webSearch === true || hasSelectedExtensions(selectedExtensions) || knowledgeMentionCount(turnMentionsDraft) > 0;
     let media = requiresTools ? toolMedia : planAttachments(turnAttachments, selectedModel);
     const sourceDraftKey = draftKey.current;
     if (
@@ -802,6 +817,7 @@ export function ChatWorkspace({
         document_mentions: turnDocumentMentions,
         knowledge_base_mentions: turnKnowledgeBaseMentions,
         resource_mentions: turnResourceMentions,
+        work_reference: reference,
         status: "completed",
         citations: [],
         traces: [],
@@ -820,6 +836,7 @@ export function ChatWorkspace({
           document_ids: turnDocumentMentions.map(item => item.id),
           knowledge_base_ids: turnKnowledgeBaseMentions.map(item => item.id),
           resource_ids: turnResourceMentions.map(item => item.id),
+          work_reference: reference,
           ...(query ? { query } : {}), attachment_ids: turnAttachments.map(item => item.id),
           ...(Object.keys(media.modes).length ? { attachment_modes: media.modes } : {}),
         },
@@ -836,6 +853,7 @@ export function ChatWorkspace({
             if (queued) setHeld(items => items.filter(item => item.id !== queued.id));
             else {
               draftSending.current = false;
+              setReferenceOverride(undefined);
               setDocumentMentions([]);
               attachments.reset(false);
             }
@@ -1092,7 +1110,7 @@ export function ChatWorkspace({
         </Tooltip>
       } />
       </>}
-      <WorkSurface surface={surface} starting={starting && !reader} running={running}>
+      <WorkSurface surface={{ ...surface, change }} starting={starting && !reader} running={running}>
         {conversationError && <div className="workspace-request-error" role="alert">
           <CircleAlert size={16} /><span>{conversationError}</span>
           <button className="secondary" onClick={() => setReloadAttempt(value => value + 1)}><RefreshCw size={15} />重试</button>
@@ -1158,7 +1176,7 @@ export function ChatWorkspace({
           {[...heldInputs.filter(item => item.turn && !conversation?.messages.some(message =>
             message.request_id === item.turn && message.display_blocks?.some(block => block.type === "user" && block.id === item.id))),
             ...heldInputs.filter(item => !item.turn)].map(item => {
-            const summary = [item.text, ...(item.attachments ?? []).map(attachment => attachment.filename)].filter(Boolean).join(" · ");
+            const summary = [item.workReference && `作品 v${item.workReference.version}`, item.text, ...(item.attachments ?? []).map(attachment => attachment.filename)].filter(Boolean).join(" · ");
             const requireTools = webMode === "on" || hasSelectedExtensions(selectedExtensions) || !!item.mentions?.length;
             const mediaError = !item.turn && selectedModel?.available
               ? webUnavailableError || planAttachments(item.attachments ?? [], selectedModel, requireTools).error : "";
@@ -1194,6 +1212,11 @@ export function ChatWorkspace({
               else void send();
             }}
           >
+            {target && <button type="button" className="text-button" onClick={() => setReferenceOverride(null)}
+              aria-label="取消本条消息的作品引用">
+              {target.work_id === surface.work?.id ? surface.work.title : `作品 ${target.work_id.slice(0, 8)}`}
+              {target.start != null ? " · 已选文字" : target.segment ? " · 已选片段" : ""} · v{target.version} <X size={14}/>
+            </button>}
             <DraftAttachments items={attachments.items} disabled={draftReferencesDisabled} modes={draftMedia.modes}
               onRemove={attachments.remove} onRetry={item => void attachments.retry(item)} />
             {attachments.limitError && <p className="chat-attachment-warning" role="alert">{attachments.limitError}</p>}

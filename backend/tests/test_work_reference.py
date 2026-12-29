@@ -1,0 +1,50 @@
+"""验证作品目标定位与回执边界，不调用外部服务。"""
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from app.agent.tool_result_events import build_tool_result
+from app.conversations.messages import resolve_work_reference
+from app.conversations.schemas import TurnRequest, SteerRequest
+from app.models import AudioWork
+
+
+def test_reference_is_scoped_and_versioned():
+    engine = create_engine("sqlite://")
+    AudioWork.__table__.create(engine)
+    uid, key = uuid4(), uuid4()
+    access = SimpleNamespace(user_id=uid)
+    ref = dict(kind="audio", work_id=str(key), version=2, segment="intro", start=1, end=3)
+    initial = TurnRequest(query="修改", request_id=uuid4(), model_id=uuid4(), work_reference=ref)
+    steer = SteerRequest(text="补充", message_id=uuid4(), work_reference=ref)
+    with Session(engine) as db:
+        db.add(AudioWork(id=key, account_id=uid, title="草稿", version=2,
+                         segments={"intro": {"text": "一🎵三"}}))
+        db.commit()
+        for value in (initial.work_reference, steer.work_reference, ref):
+            assert resolve_work_reference(db, access, value) == ref
+        with pytest.raises(HTTPException) as denied:
+            resolve_work_reference(db, SimpleNamespace(user_id=uuid4()), ref)
+        assert denied.value.status_code == 404
+        for invalid in (dict(version=1), dict(segment="other"), dict(end=4), dict(start=3)):
+            with pytest.raises(HTTPException) as stale:
+                resolve_work_reference(db, access, ref | invalid)
+            assert stale.value.status_code == 409
+        db.delete(db.get(AudioWork, key))
+        db.commit()
+        with pytest.raises(HTTPException) as deleted:
+            resolve_work_reference(db, access, ref)
+        assert deleted.value.status_code == 404
+
+
+def test_only_completed_edits_publish_changes():
+    change = {"kind": "audio", "work_id": str(uuid4()), "version": 3, "segment": "intro"}
+    for name in ("inspect_audio", "submit_audio", "edit_audio_segment"):
+        call = SimpleNamespace(name=name, id="test")
+        record, event = build_tool_result(call, {"work_change": change}, label="音频", kind="tool", activity={})
+        assert record.get("work_change") == event.get("work_change") == (
+            change if name == "edit_audio_segment" else None)
