@@ -20,16 +20,6 @@ chat_message_resources = Table(
 )
 
 
-class VideoProject(Base):
-    __tablename__ = "video_projects"
-    account_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
-    project_id: Mapped[str] = mapped_column(String(128), primary_key=True)
-    revision: Mapped[int] = mapped_column(Integer)
-    document: Mapped[dict] = mapped_column(JSON)
-    originals: Mapped[dict] = mapped_column(JSON, default=dict)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
-
-
 class SiteSettings(Base):
     __tablename__ = "site_settings"
     __table_args__ = (

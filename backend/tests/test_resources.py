@@ -54,6 +54,19 @@ def access_for(client, db):
     return auth.get_access(session)
 
 
+def test_video_range_checks_revision_and_owner(accounts, resource_store):
+    (owner, outsider, _), _db = accounts
+    register(owner)
+    register(outsider, "member@example.com")
+    item = upload(owner, "sample.mp4", b"0123456789")
+    url = f"/resources/{item['id']}/download"
+    headers = {"Range": "bytes=2-4"}
+    assert outsider.get(url, params={"revision": "old"}, headers=headers).status_code == 404
+    assert owner.get(url, params={"revision": "old"}, headers=headers).status_code == 409
+    result = owner.get(url, params={"revision": item["revision"]}, headers=headers)
+    assert result.status_code == 206 and result.content == b"234"
+
+
 def test_upload_is_private_and_conversation_deletion(accounts, resource_store):
     (owner, outsider, _), db = accounts
     register(owner); register(outsider, "member@example.com")

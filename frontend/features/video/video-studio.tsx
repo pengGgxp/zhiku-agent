@@ -1,91 +1,174 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
+import { ArrowLeftRight, Film, ImagePlus, Pencil, X } from "lucide-react";
+import { Dialog } from "../../components/ui/dialog";
+import { API_URL, request } from "../../lib/http/api";
+import { GeneratedImagePreview } from "../images/generated-image-preview";
+import { PromptAssist } from "../images/prompt-assist";
+import { StudioMenu } from "../images/studio-menu";
+import { message } from "../images/use-studio-task";
 import { directUpload } from "../resources/direct-upload";
-import { WorkspaceHeader } from "../workspace/workspace-header";
-import { projectSync, type Receipt } from "./project-sync";
+import type { DirectItem, ResourceFile } from "../resources/willow/willow-api";
+import "@svar-ui/react-filemanager/all.css";
+import "../resources/willow/willow.css";
+import "../resources/willow/willow-menu.css";
+import "../images/image-studio.css";
+import "./video-studio.css";
 
-type Job = { project: string; media: string; read: () => Promise<File> };
-type Host = ReturnType<typeof projectSync> & { account: string; imported: (project: string, media: string, read: Job["read"]) => void };
-declare global {
-  interface Window { videoHost?: Host }
+const Picker = dynamic(() => import("../resources/willow/willow-explorer").then(m => m.WillowExplorer),
+  { ssr: false, loading: () => <p role="status">正在打开资源库…</p> });
+const sources = [{ value: "local", label: "从本地选择" }, { value: "library", label: "从资源库选择" }];
+type Role = "首帧" | "尾帧" | "参考图" | "原片";
+type Assets = Partial<Record<Role, ResourceFile>>;
+const images = (item: DirectItem) => item.content_type?.startsWith("image/") || /\.(jpe?g|png|webp|avif|gif)$/i.test(item.name);
+const videos = (item: DirectItem) => item.content_type?.startsWith("video/") || /\.(mp4|mov|webm|mkv|avi|m4v)$/i.test(item.name);
+
+function validate(file: ResourceFile, role: Role) {
+  if (file.availability && file.availability !== "available") throw Error("文件已不可用，请重新选择。");
+  if (!file.content_type.startsWith(role === "原片" ? "video/" : "image/"))
+    throw Error(role === "原片" ? "请选择视频文件。" : "请选择图片文件。");
 }
 
 export function VideoStudio({ account }: { account: string }) {
-  const [ready, setReady] = useState(false);
-  const [status, setStatus] = useState("");
-  const [syncError, setSyncError] = useState("");
-  const [failed, setFailed] = useState<{ message: string; retry: () => void }>();
+  const [assets, setAssets] = useState<Assets>({});
+  const [undo, setUndo] = useState<Assets>();
+  const [text, setText] = useState("");
+  const [preview, setPreview] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [picker, setPicker] = useState<Role>();
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState("");
+  const controller = useRef<AbortController | null>(null);
+  const player = useRef<HTMLVideoElement>(null);
+  const local = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const focus = () => requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
+  const source = assets.原片 ? "原片" : assets.参考图 ? "参考图" : assets.尾帧 ? "首尾帧" : assets.首帧 ? "首帧" : "文字";
+  const roles = Object.keys(assets) as Role[];
   useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    const sync = projectSync(account, signal, setSyncError);
-    const jobs = new Map<string, Job>();
-    const failures = new Map<string, { job: Job; message: string }>();
-    const key = (media: string) => `video-original:${account}:${media}`;
-    let running = false;
-    function showFailure() {
-      const first = failures.values().next().value;
-      setFailed(first && { message: first.message, retry() {
-        failures.delete(`${first.job.project}:${first.job.media}`);
-        jobs.set(`${first.job.project}:${first.job.media}`, first.job);
-        showFailure();
-        void drain();
-      }});
+    let active = true;
+    const url = new URL(location.href);
+    const id = url.searchParams.get("file");
+    if (id) {
+      setUploading(true);
+      request<ResourceFile>(`/resources/${encodeURIComponent(id)}`).then(file => {
+        if (!active) return;
+        validate(file, "首帧");
+        const revision = url.searchParams.get("revision");
+        if ((revision && revision !== file.revision) || String(file.version) !== url.searchParams.get("version")) throw Error("图片已更新，请重新选择。");
+        setAssets({ 首帧: file });
+        url.searchParams.delete("file"); url.searchParams.delete("version"); url.searchParams.delete("revision");
+        history.replaceState(history.state, "", url);
+      }).catch(e => { if (active) setError(message(e)); }).finally(() => { if (active) setUploading(false); });
     }
-    async function drain() {
-      if (running) return;
-      running = true;
-      for (const [token, job] of jobs) {
-        const {project, media} = job;
-        if (signal.aborted) break;
-        let name = "素材";
-        try {
-          const previous = localStorage.getItem(key(media));
-          if (previous) {
-            await sync.link(project, media, JSON.parse(previous));
-            continue;
-          }
-          const file = await job.read();
-          signal.throwIfAborted();
-          name = file.name;
-          setStatus(`正在上传 ${name}`);
-          const receipt = await directUpload<Receipt>(file, account, {
-            source: "resource_upload", conflict: "keep_both",
-          }, signal, bytes => {
-            if (!signal.aborted) setStatus(`${name} · ${Math.floor(bytes * 100 / file.size)}%`);
-          }, () => setStatus(`正在确认 ${name}`));
-          const ref = { id: receipt.id, revision: receipt.revision };
-          localStorage.setItem(key(media), JSON.stringify(ref));
-          await sync.link(project, media, ref);
-          setStatus("素材已存入我的资源");
-        } catch (error) {
-          if (signal.aborted) break;
-          failures.set(token, { job, message: `${name}：${error instanceof Error ? error.message : "上传失败"}` });
-          setStatus("");
-          showFailure();
-        } finally {
-          jobs.delete(token);
-        }
-      }
-      running = false;
-    }
-    window.videoHost = { ...sync, account, imported(project, media, read) {
-      const token = `${project}:${media}`;
-      if (signal.aborted || jobs.has(token) || failures.has(token)) return;
-      jobs.set(token, { project, media, read });
-      void drain();
-    }};
-    setReady(true);
-    return () => {
-      controller.abort("pause");
-      delete window.videoHost;
-    };
+    return () => { active = false; controller.current?.abort("pause"); };
   }, [account]);
-  return <>
-    <WorkspaceHeader title="视频工作台" context={<span role="status">{syncError || (failed?.message ?? status)}</span>}
-      actions={failed && <button onClick={failed.retry}>重试上传</button>} />
-    {ready && <iframe title="视频剪辑" src="/video-engine/projects"
-      style={{ flex: 1, width: "100%", minHeight: 0, border: 0 }} allow="fullscreen" />}
-  </>;
+
+  function change(next: Assets) {
+    setUndo(assets); setAssets(next); setError(""); focus();
+  }
+  function remove(role: Role) {
+    const next = { ...assets };
+    delete next[role];
+    if (role === "首帧" && next.尾帧) { next.首帧 = next.尾帧; delete next.尾帧; }
+    change(next);
+  }
+  async function upload(file: File, role: Role) {
+    if (uploading) return;
+    const task = new AbortController();
+    controller.current = task;
+    setUploading(true); setError("");
+    try {
+      if (!file.type.startsWith(role === "原片" ? "video/" : "image/")) throw Error("文件类型不匹配，请重新选择。");
+      const saved = await directUpload<ResourceFile>(file, account,
+        { source: "resource_upload", directory: "", conflict: "keep_both" }, task.signal, () => {});
+      task.signal.throwIfAborted();
+      validate(saved, role);
+      change(role === "首帧" && assets.原片 ? { 首帧: saved } : { ...assets, [role]: saved });
+    } catch (e) { if (!task.signal.aborted) setError(message(e)); }
+    finally { controller.current = null; setUploading(false); }
+  }
+  function capture() {
+    const video = player.current;
+    if (!video?.videoWidth || video.readyState < 2 || video.seeking) return setError("请等待视频画面加载后再取帧。");
+    video.pause();
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+    const context = canvas.getContext("2d");
+    if (!context) return setError("当前浏览器无法提取画面。");
+    context.drawImage(video, 0, 0);
+    setUploading(true);
+    canvas.toBlob(blob => {
+      if (player.current !== video) return;
+      if (!blob) { setUploading(false); setError("提取画面失败。"); return; }
+      void upload(new File([blob], `首帧-${Date.now()}.png`, { type: "image/png" }), "首帧");
+    }, "image/png");
+  }
+  function choose(role: Role, label: string) {
+    return <StudioMenu label={label} disabled={busy} actionId={`video-${role}`} value="" options={sources}
+      icon={role === "原片" ? <Pencil size={16}/> : <ImagePlus size={16}/>}
+      onChange={value => {
+        if (value === "library") return setPicker(role);
+        const el = local.current!;
+        el.dataset.role = role;
+        el.accept = role === "原片" ? "video/*" : "image/*";
+        el.click();
+      }} />;
+  }
+  return <div className="workspace-body image-studio video-studio">
+    <div className="studio-content" data-empty="true">
+      <h2 className="studio-intro"><Film size={32} strokeWidth={1.45}/>想让什么动起来？</h2>
+      {picker && <Dialog wide title={picker === "原片" ? "选择要编辑的视频" : `选择${picker}`}
+        onClose={() => setPicker(undefined)} restoreFocusSelector={`#video-${picker}`}>
+        <Picker accept={picker === "原片" ? videos : images} select={async file => {
+          validate(file, picker);
+          change({ ...assets, [picker]: file }); setPicker(undefined);
+        }}/>
+      </Dialog>}
+      <section className="studio-composer" aria-label="视频创作">
+        <fieldset disabled={uploading}>
+          <div className="studio-refs studio-tools">
+            {roles.map(role => {
+              const file = assets[role]!;
+              const name = file.path.split("/").at(-1) || role;
+              return <div className="video-asset" key={role} title={name}>
+                {role === "原片" ? <video ref={player} crossOrigin="use-credentials" controls playsInline preload="metadata" aria-label={name}
+                  onError={() => setError("原片无法预览，请检查视频格式或重新选择。")}
+                  src={`${API_URL}/resources/${file.id}/download?revision=${encodeURIComponent(file.revision)}`}/> :
+                  <GeneratedImagePreview id={file.id} version={file.version} name={name}/>}
+                {choose(role, role)}
+                <button disabled={busy} aria-label={`移除${role}`} onClick={() => remove(role)}><X size={15}/></button>
+              </div>;
+            })}
+            {assets.尾帧 && <button disabled={busy} onClick={() => change({ 首帧: assets.尾帧, 尾帧: assets.首帧 })}><ArrowLeftRight size={15}/>交换首尾</button>}
+            {undo && <button disabled={busy} onClick={() => { setAssets(undo); setUndo(undefined); setError(""); focus(); }}>撤销素材更改</button>}
+          </div>
+          <div className="studio-writing">
+            <textarea aria-label="视频描述" ref={input} rows={preview === undefined ? 2 : 4} maxLength={12000}
+              value={preview ?? text} readOnly={busy} onChange={e => preview === undefined ? setText(e.target.value) : setPreview(e.target.value)}
+              placeholder={assets.原片 ? "想改动原片的哪些地方？哪些要保留？" : assets.尾帧 ? "从开场到结束，画面如何变化？" :
+                assets.首帧 ? "描述接下来的动作和镜头运动…" : "描述画面、主体动作和镜头运动…"}/>
+            <PromptAssist account={account} videoSource={source} text={text} references={roles.length} apply={setText}
+              preview={preview} setPreview={setPreview} busy={busy} wait={setBusy} focus={focus}/>
+          </div>
+          <div className="studio-tools studio-sources">
+            <input hidden type="file" ref={local} onChange={e => {
+              const file = e.target.files?.[0];
+              if (file) void upload(file, e.target.dataset.role as Role);
+              e.target.value = "";
+            }}/>
+            {!roles.length && <>{choose("首帧", "添加图片")}{choose("原片", "编辑视频")}</>}
+            {assets.原片 && <button disabled={busy} onClick={capture}>用当前帧作首帧</button>}
+            {source === "首帧" && <>{choose("尾帧", "尾帧")}<button disabled={busy} onClick={() => change({ 参考图: assets.首帧 })}>改作参考图</button></>}
+            {assets.参考图 && <button disabled={busy} onClick={() => change({ 首帧: assets.参考图 })}>改作首帧</button>}
+          </div>
+        </fieldset>
+        <p role="status">视频模型尚未接入，可先准备素材和提示词。</p>
+        {uploading && <p role="status">正在准备素材…</p>}
+        {error && <p role="alert">{error}</p>}
+      </section>
+    </div>
+  </div>;
 }

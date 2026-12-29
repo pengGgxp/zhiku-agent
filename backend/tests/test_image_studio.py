@@ -55,7 +55,8 @@ def test_studio_models_by_operation_and_publication(accounts, monkeypatch):
 
 @pytest.mark.parametrize("enabled", [True, False])
 @pytest.mark.parametrize("action", ["generate", "optimize"])
-def test_prompt_usage(accounts, monkeypatch, enabled, action):
+@pytest.mark.parametrize("studio", ["image", "video"])
+def test_prompt_usage(accounts, monkeypatch, enabled, action, studio):
     from test_shared_providers import setup_site, provider
     from app.models import ModelBillingSettings, UsageEvent
     from app.model_runtime.client import OpenAICompatibleChatProvider, LLMUsage
@@ -76,7 +77,9 @@ def test_prompt_usage(accounts, monkeypatch, enabled, action):
     model = client.get("/models/available").json()["providers"][0]
     payload = dict(model_id=model["id"], request_id=str(uuid4()), rates={}, references=1,
                    action=action, text="帆船")
-    url = "/image-studio/prompt"
+    url = f"/{studio}-studio/prompt"
+    if studio == "video":
+        payload["source"] = "原片"
     assert client.post(url, json=payload).status_code == 409
     payload["rates"] = model["prices"]["chat"]
     # 首次已结算但客户端没有收到响应，只能用原请求号重试。
@@ -87,6 +90,8 @@ def test_prompt_usage(accounts, monkeypatch, enabled, action):
     assert replay.status_code == 409
     assert replay.json()["detail"]["code"] == "prompt_already_accepted"
     assert len(calls) == 1
+    if studio == "video":
+        assert "镜头运动" in calls[0][0]["content"] and "原片" in calls[0][1]["content"]
     db.refresh(account)
     assert 100 - account.balance == charged > 0
     assert sum(db.scalars(select(UsageEvent.units))) == 120

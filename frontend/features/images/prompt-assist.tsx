@@ -7,18 +7,19 @@ import { message } from "./use-studio-task";
 type Model = { id: string; name: string; prices: { chat: Record<string, unknown> } };
 type Mode = "生成" | "优化";
 type Pending = {
-  body: { text: string; references: number; request_id: string; model_id: string;
+  body: { source?: string; text: string; references: number; request_id: string; model_id: string;
     action: "generate" | "optimize"; rates: Model["prices"]["chat"] };
   modelName: string;
   originalText?: string;
   accepted?: boolean;
 };
 
-export function PromptAssist({ account, text, references, apply, preview, setPreview, busy, wait, focus }: {
-  account: string; text: string; references: number; apply: (value: string) => void;
+export function PromptAssist({ videoSource, account, text, references, apply, preview, setPreview, busy, wait, focus }: {
+  videoSource?: string; account: string; text: string; references: number; apply: (value: string) => void;
   preview?: string; setPreview: (value?: string) => void; busy: boolean; wait: (value: boolean) => void; focus: () => void;
 }) {
-  const storage = `studio-prompt:${account}`;
+  const studio = videoSource ? "video" : "image";
+  const storage = videoSource ? `video-studio-prompt:${account}` : `studio-prompt:${account}`;
   const [confirm, setConfirm] = useState<Mode>();
   const [pending, setPending] = useState<Partial<Record<Mode, Pending>>>({});
   const recovery: Mode | undefined = pending.生成 ? "生成" : pending.优化 ? "优化" : undefined;
@@ -61,7 +62,7 @@ export function PromptAssist({ account, text, references, apply, preview, setPre
       modelName: model.name,
       // 撤销用的原稿只留在本地，重新生成时提交确认框里的文字。
       originalText: preview === undefined ? undefined : text,
-      body: { text: visibleText, references, request_id: crypto.randomUUID(), model_id: model.id,
+      body: { source: videoSource, text: visibleText, references, request_id: crypto.randomUUID(), model_id: model.id,
         action: mode === "优化" ? "optimize" : "generate", rates: model.prices.chat },
     } satisfies Pending);
     if (!entry) return;
@@ -69,7 +70,7 @@ export function PromptAssist({ account, text, references, apply, preview, setPre
     try {
       // 先保存整笔请求，再发送；超时或刷新后不能用新草稿覆盖原请求。
       if (!previous) remember(mode, entry);
-      const result = await request<{ text: string }>("/image-studio/prompt", {
+      const result = await request<{ text: string }>(`/${studio}-studio/prompt`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(entry.body),
       });
@@ -111,7 +112,7 @@ export function PromptAssist({ account, text, references, apply, preview, setPre
     </> : confirm && model ? <>
       <StudioMenu label="对话模型" width={226} value={modelId} onChange={select}
         options={models.map(m => ({value:m.id, label:m.name}))}/>
-      {references > 0 && <span>仅发送文字和参考图数量，不发送图片。</span>}
+      {references > 0 && <span>{videoSource ? "仅发送文字和素材用途，不发送文件。" : "仅发送文字和参考图数量，不发送图片。"}</span>}
       <button type="button" onClick={() => {setConfirm(undefined); fail(""); focus();}}>取消</button>
       {visibleText.length > 12000 && <span>请缩短至 12000 字以内</span>}
       <button type="button" className="prompt-accept" disabled={invalid} onClick={run}>

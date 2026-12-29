@@ -1,0 +1,8 @@
+.video-asset { display:flex; align-items:center; gap:4px; max-width:100%; }
+.video-asset :is([data-generated-preview],.inline-file-image,.inline-image-open,img) {
+  width:64px; height:48px; min-height:0; object-fit:contain;
+}
+.video-asset video { width:min(230px,50vw); max-height:140px; border-radius:8px; background:var(--ink); }
+.video-asset button { padding:5px; display:inline-flex; align-items:center; }
+.video-studio .studio-refs:empty { display:none; }
+.video-studio .studio-refs { max-height:32vh; }
