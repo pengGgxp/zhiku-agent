@@ -144,6 +144,11 @@ def mapping_removal_blockers(db, mapping_id: UUID, *, viewer_id: UUID | None = N
     for identifier, status in db.execute(select(VideoTask.id, VideoTask.status).where(
             VideoTask.mapping_id == mapping_id, VideoTask.status.not_in(("completed", "failed", "cancelled")))):
         add("video_task", identifier, state=status, active=("queued", "submitting", "running", "saving"))
+    from app.models import AudioTask
+    for identifier, status in db.execute(select(AudioTask.id, AudioTask.status).where(
+            AudioTask.status.in_(("queued", "running", "checking", "uncertain", "saving", "save_failed")),
+            AudioTask.receipt["binding"]["mapping_id"].as_string() == str(mapping_id))):
+        add("billing_snapshot" if status in ("queued", "running", "checking") else "unresolved_dependency", identifier)
 
     image_query = select(ImageTask.id, ImageTask.model_id, ImageTask.status, ImageTask.snapshot,
                          ImageTask.settled, case((ImageTask.status == "saving", ImageTask.outputs))).where(

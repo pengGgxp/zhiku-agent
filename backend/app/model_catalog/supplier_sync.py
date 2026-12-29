@@ -254,6 +254,9 @@ def _probe_call(row, connection, secret, capability):
             return url, headers, {"json": payload}, lambda body: provider.parse_batch(body, 1)
         url, headers, payload = rerank_request(sample, [sample], route, 1)
         return url, headers, {"json": payload}, lambda body: parse_rerank(body, 1, route)
+    from .audio import AUDIO
+    if capability in AUDIO:
+        raise HTTPException(422, "音频线路需要对应的音频任务进行验证")
     from app.model_catalog.capabilities import ImageConfig, effective_image_config
 
     image = ImageConfig.model_validate(effective_image_config(row))

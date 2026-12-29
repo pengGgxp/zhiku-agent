@@ -16,6 +16,7 @@ import { automaticThinking, thinkingDraftOf, thinkingWrite, type ThinkingDraft }
 
 /** 映射编辑草稿：全部为界面可编辑字段的字符串/枚举表示。 */
 export type MappingDraft = {
+  audio?: ModelTechnicalParameters["audio"];
   name: string;
   model: string;
   enabled: boolean;
@@ -54,6 +55,7 @@ export type MappingReadback = {
 export function draftOf(mapping: SupplierMapping): MappingDraft {
   return {
     name: mapping.name,
+    ...(mapping.technical_parameters?.audio && { audio: mapping.technical_parameters.audio }),
     model: mapping.model,
     enabled: mapping.enabled,
     published: mapping.published,
@@ -228,7 +230,7 @@ export function mappingPayload(draft: MappingDraft, readback: MappingReadback, v
       embedding_revision: draft.embedding_revision.trim() || null,
       embedding_dimension: draft.embedding_dimension.trim() ? Number(draft.embedding_dimension.trim()) : null,
     } : {}),
-    technical_parameters: parseLimits(draft.limits).parameters,
+    technical_parameters: { ...parseLimits(draft.limits).parameters, ...(draft.audio && { audio: draft.audio }) },
     version,
   };
 }

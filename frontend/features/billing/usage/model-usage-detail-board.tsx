@@ -17,7 +17,7 @@ import { useUrlFilters } from "./operations-filter-hook";
 import { fetchUsageEvents } from "./operations-api";
 import type { RangeQuery, UsageEventPage, UsageEventRow } from "./operations-types";
 import { AdminLoad, Pagination } from "../../admin/admin-ui";
-import { usageCapabilityLabel } from "../../models/unified-types";
+import { audioMeters, usageCapabilityLabel } from "../../models/unified-types";
 import "./operations.css";
 
 const pageSize = 20;
@@ -135,7 +135,7 @@ function UsageRow({ usage }: { usage: UsageEventRow }) {
     </div>
     <div role="cell" className="unified-multiplier">
       <span className="unified-cell-label">用量</span>
-      <strong>{usage.units.toLocaleString()}{usage.unit ? ` ${usage.unit}` : ""}</strong>
+      <strong>{usage.units.toLocaleString()}{usage.unit ? ` ${audioMeters[usage.unit] ?? usage.unit}${usage.unit.endsWith(":ms") ? "（毫秒）" : ""}` : ""}</strong>
     </div>
     <div role="cell" className="unified-multiplier">
       <span className="unified-cell-label">用户收入</span>

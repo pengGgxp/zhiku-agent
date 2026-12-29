@@ -51,6 +51,7 @@ from .identity.auth import BrowserRequestGuard, router as auth_router
 from .identity.email_auth import router as email_auth_router
 from .identity.wechat_auth import router as wechat_auth_router
 from .images.routes import router as image_tasks_router
+from .audio.routes import router as audio_router
 from .images.studio import router as image_studio_router
 from .videos.studio import router as video_studio_router
 from .knowledge.ingestion import failures as document_failures
@@ -112,11 +113,16 @@ async def lifespan(_: FastAPI):
     computer_recovery = asyncio.create_task(cloud_maintenance())
     async def conversation_maintenance():
         from .conversations.jobs import recover
+        from .audio.tasks import recover as recover_audio
         while True:
             try:
                 await asyncio.to_thread(recover)
             except Exception:
                 logging.getLogger(__name__).exception("Conversation recovery deferred")
+            try:
+                await asyncio.to_thread(recover_audio, SessionLocal, stale_only=True)
+            except Exception:
+                logging.getLogger(__name__).exception("音频任务恢复已推迟")
             await asyncio.sleep(30)
     conversation_recovery = asyncio.create_task(conversation_maintenance())
     try:
@@ -245,6 +251,7 @@ app.include_router(workspace_plugins_router)
 app.include_router(plugin_mcp_setup_router)
 app.include_router(suggestions_router)
 app.include_router(image_tasks_router)
+app.include_router(audio_router)
 app.include_router(image_studio_router)
 app.include_router(video_studio_router)
 app.include_router(cloud_computer_router)

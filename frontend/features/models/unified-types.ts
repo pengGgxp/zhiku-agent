@@ -33,7 +33,22 @@ export type {
 };
 
 /** 能力的中文名。 */
+type AudioKey = typeof import("../../lib/unified-models/types").AUDIO_CAPABILITIES[number];
+export const audioLabels: Record<AudioKey, string> & Record<string, string> = {
+  speech_synthesis: "语音合成", speech_recognition: "语音识别", voice_cloning: "声音复刻", voice_design: "声音设计",
+  music_generation: "音乐生成", sound_generation: "音效生成", audio_edit: "音频编辑", audio_separation: "音轨分离",
+};
+export const audioMeters: Record<string, string> = {
+  "input:bytes": "输入字节", "input:characters": "输入字符", "input:tokens": "输入 Token", "input:audio_tokens": "参考音频 Token",
+  "output:tokens": "输出 Token", "input:ms": "输入时长", "output:ms": "输出时长",
+  "tracks:ms": "分轨累计时长", "plain:songs": "无参考歌曲", "reference:songs": "带参考歌曲",
+  "created:voices": "创建音色", "call:requests": "调用次数",
+};
+export function audioUnit(key: string): PriceUnit {
+  return key === "input:audio_tokens" ? "tokens" : key.split(":")[1] as PriceUnit;
+}
 export const capabilityLabels: Record<ModelCapability, string> = {
+  ...audioLabels,
   chat: "对话",
   image_generation: "图片生成",
   image_edit: "图片编辑",
@@ -45,6 +60,7 @@ export const capabilityLabels: Record<ModelCapability, string> = {
 
 /** 能力的计价说明，帮助管理员判断该填哪种单位。 */
 export const capabilityHints: Record<ModelCapability, string> = {
+  ...Object.fromEntries(Object.keys(audioLabels).map(key => [key, "按实际用量合计，免费请输入 0。"])) as Record<AudioKey, string>,
   chat: "缓存读取和创建默认价留空时继承输入价；5 分钟和 1 小时留空时继承创建默认价。填 0 不继承。",
   image_generation: "按成功生成的张数计价，也可为不同规格单独定价。",
   video_generation: "OpenAI Videos，按成功生成的视频秒数计价。",
@@ -56,6 +72,7 @@ export const capabilityHints: Record<ModelCapability, string> = {
 
 /** 各能力可选的计价单位。 */
 export const capabilityUnits: Record<ModelCapability, readonly PriceUnit[]> = {
+  ...Object.fromEntries(Object.keys(audioLabels).map(key => [key, ["spec"]])) as Record<AudioKey, PriceUnit[]>,
   chat: ["tokens"],
   image_generation: ["images", "spec"],
   video_generation: ["seconds"],
@@ -309,6 +326,12 @@ export function marginPercent(ratio: number | null) {
  *   unitSize: 单位数量。
  */
 export function unitLabel(unit: string, unitSize: number) {
+  if (unit === "ms") {
+    if (unitSize === 3600000) return "每小时";
+    if (unitSize === 60000) return "每分钟";
+    if (unitSize === 1000) return "每秒";
+  }
+  unit = ({ ms: "毫秒", characters: "字符", voices: "个音色", songs: "首" } as Record<string, string>)[unit] ?? unit;
   if (unit === "spec") return "按规格";
   const base = unit === "seconds" ? "秒" : unit === "tokens" ? "Token" : unit === "images" ? "张" : unit === "requests" ? "次" : unit;
   return unitSize > 1 ? `每 ${unitSize.toLocaleString()} ${base}` : `每${base}`;
@@ -357,7 +380,8 @@ export function pricesOfCapability(
   if (price?.unit === "spec" && price.specs?.length) {
     return price.specs.map((spec, index) => ({
       key: `${index}-${spec.key}`, label: spec.label || spec.key || `规格 ${index + 1}`,
-      price: { ...price, unit: "images", unit_size: spec.unit_size, credits_per_unit: spec.credits_per_unit },
+      price: { ...price, unit: audioLabels[capability] ? audioUnit(spec.key) : "images",
+        unit_size: spec.unit_size, credits_per_unit: spec.credits_per_unit },
     }));
   }
   return [{ key: capability, label: "", price }];

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.identity.auth import Access, get_access
 from app.infra.config import get_settings
+from app.model_catalog.audio import AUDIO, METERS
 from app.models import (
     CreditLedgerEntry,
     UsageEvent,
@@ -573,10 +574,13 @@ def build_router(get_db):
         db.commit()
         entries = db.scalars(visible_entries(access.user_id).order_by(
             CreditLedgerEntry.created_at.desc(), CreditLedgerEntry.id.desc()).limit(20)).all()
+        measurement = case((UsageEvent.capability.in_(AUDIO),
+            UsageEvent.capability + ":" + UsageEvent.policy_snapshot["unit"].as_string()), else_=UsageEvent.capability)
         usage_query = (
-            select(UsageEvent.capability, func.sum(UsageEvent.units), func.sum(UsageEvent.credits), func.count())
+            select(measurement, func.sum(UsageEvent.units), func.sum(UsageEvent.credits), func.count())
             .where(UsageEvent.account_id == access.user_id)
-            .group_by(UsageEvent.capability)
+            .where(UsageEvent.policy_snapshot["cost_only"].as_boolean().is_not(True))
+            .group_by(measurement)
         )
         if day:
             usage_query = usage_query.where(billing_day(day, UsageEvent.created_at))
@@ -626,8 +630,13 @@ def build_router(get_db):
             related = select(cast(UsageEvent.request_id, String)).where(
                 UsageEvent.account_id == access.user_id, UsageEvent.capability == capability)
             category = entry.metadata_json["capability"].as_string()
-            query = query.where(entry.kind == "usage_settlement", (category == capability) | (
-                (category == "model_tokens") & entry.metadata_json["request_id"].as_string().in_(related)))
+            name, _, meter = capability.partition(":")
+            query = query.where(entry.kind == "usage_settlement")
+            if name in AUDIO and meter in METERS:
+                query = query.where(category == name, entry.metadata_json["meters"][meter].as_integer().is_not(None))
+            else:
+                query = query.where((category == capability) | (
+                    (category == "model_tokens") & entry.metadata_json["request_id"].as_string().in_(related)))
         if direction != "all":
             query = query.where(entry.amount < 0 if direction == "debit" else entry.amount > 0)
         total, spent = db.execute(query.with_only_columns(
@@ -640,7 +649,7 @@ def build_router(get_db):
             "items": [{
                 "id": row.id, "amount": row.amount, "balance_after": row.balance_after,
                 "kind": row.kind, "created_at": row.created_at,
-                "metadata": {key: row.metadata_json[key] for key in ("capability", "units", "order_id")
+                "metadata": {key: row.metadata_json[key] for key in ("capability", "units", "order_id", "meters")
                              if key in row.metadata_json} if row.kind in ("usage_settlement", "paid_recharge") else {},
             } for row in rows],
         }

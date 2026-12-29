@@ -7,6 +7,7 @@ from sqlalchemy import select
 
 from app.billing.amounts import amount, decimal_string, effective_multiplier, parse_decimal
 from app.models import CatalogModel, ModelConnection, SiteModelProvider
+from app.model_catalog.audio import AUDIO
 
 CHAT = {f"llm_{kind}_tokens": f"{kind}_tokens" for kind in (
     "input", "cached_input", "cache_creation_input", "cache_creation_5m_input", "cache_creation_1h_input", "output")}
@@ -18,7 +19,7 @@ CHAT_FALLBACK = {
     CACHE_CREATION[1]: CACHE_CREATION[0],
     CACHE_CREATION[2]: CACHE_CREATION[0],
 }
-CAPABILITIES = ("chat", "image_generation", "image_edit", "video_generation", "video_edit", "embedding", "rerank")
+CAPABILITIES = ("chat", "image_generation", "image_edit", "video_generation", "video_edit", "embedding", "rerank", *AUDIO)
 
 
 def token_rate(price):
@@ -169,7 +170,7 @@ def model_sale_quote(model, mapping, capability, context, *, spec_key=None, inhe
     sales = model.sales_multiplier if model.sales_multiplier is not None else Decimal(1)
     value = rate(base, Decimal(1) if legacy else sales, spec_key=spec_key)
     if spec_key is not None and not value and (base or {}).get("unit") == "spec":
-        raise HTTPException(422, "此图片规格没有配置价格")
+        raise HTTPException(422, "此音频计量项没有配置价格" if capability in AUDIO else "此图片规格没有配置价格")
     if not value or (value["credits_per_unit"] is None and not value["specs"]):
         raise HTTPException(503, "模型价格尚未配置")
     return {**value, **inherited_price(capability, basis), "capability": capability, "configured": True, "version": model.version,

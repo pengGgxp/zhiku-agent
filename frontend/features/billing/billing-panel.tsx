@@ -7,6 +7,7 @@ import { Dialog } from "../../components/ui/dialog";
 import { BillingHistory } from "./billing-history";
 import { request } from "../../lib/http/api";
 import { formatCredits } from "../../lib/credit-format";
+import { audioLabels } from "../models/unified-types";
 import "./billing.css";
 
 export type CreditUsage = {
@@ -71,6 +72,7 @@ export function creditKind(kind: string) {
 }
 const usageLabel: Record<string, string> = {
   image_generation: "图片生成",
+  ...audioLabels,
   image_edit: "图片编辑",
   video_generation: "视频生成",
   video_edit: "视频编辑",

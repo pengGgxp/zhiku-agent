@@ -14,6 +14,7 @@ from sqlalchemy import func, select, tuple_
 
 from app.billing.amounts import parse_decimal
 from app.billing.catalog_prices import CAPABILITIES, CHAT
+from app.model_catalog.audio import AUDIO, METERS
 from app.identity.site_auth import site_admin
 from app.infra.db import get_db
 from app.models import BillingSnapshot, CatalogModel, CreditLedgerEntry, ModelUsageRequest, SiteModelProvider, UsageEvent
@@ -26,7 +27,7 @@ CATALOG_FORMULA = "catalog_usage_v1"
 CONSUMPTION_KINDS = ("usage_settlement", "storage_package_purchase")
 SAFE_CAPABILITIES = (*MODEL_CAPABILITIES, "model_tokens", "web_search", "web_fetch", "ocr_pages",
                      "embedding_tokens", "cloud_computer", "storage_package")
-UNITS = {"tokens", "requests", "free", "images", "spec", "calls", "pages", "seconds"}
+UNITS = {"tokens", "requests", "free", "images", "spec", "calls", "pages", "seconds", *METERS}
 CACHE_STATUSES = ("missing", "reported", "invalid")
 BATCH_SIZE = 200
 
@@ -135,6 +136,15 @@ def charge_for(event):
     frozen, metadata = obj(event.policy_snapshot), obj(event.metadata_json)
     formula = frozen.get("formula_version")
     if formula == CATALOG_FORMULA:
+        if event.capability in AUDIO:
+            operation = uuid5(request, f"audio:{event.account_id}")
+            meter = frozen.get("unit")
+            if meter not in METERS or key != f"audio:{operation}:{meter}":
+                return None
+            pending = "settlement_id" in metadata
+            if pending and as_uuid(metadata["settlement_id"]) != operation:
+                return None
+            return Charge((f"catalog:{operation}:charge",), operation, formula, grouped=True, requires_debt=pending)
         if key != f"image:{request}:usage" and not key.startswith(f"usage:{request}:"):
             return None
         debt_id = uuid5(request, key)
@@ -228,6 +238,11 @@ def valid_debt(row, event, charge, total):
         return False
     if charge.formula == CATALOG_FORMULA:
         usage = obj(obj(row.billing_context).get("usage"))
+        if event.capability in AUDIO:
+            meters = (obj(row.billing_context).get("cost_meters") if event.policy_snapshot.get("cost_only")
+                      else usage.get("meters"))
+            return (as_uuid(usage.get("request_id")) == event.request_id and usage.get("capability") == event.capability
+                    and obj(meters).get(event.policy_snapshot["unit"]) == event.units)
         return (as_uuid(usage.get("request_id")) == event.request_id and usage.get("usage_key") == event.idempotency_key
                 and usage.get("capability") == event.capability)
     return True
@@ -328,6 +343,8 @@ def call_identity(event):
     if event.units <= 0:
         return None
     if event.capability not in CHAT:
+        if event.capability in AUDIO:
+            return (event.account_id, event.request_id, "audio") if event.request_id else None
         # 老 embedding_tokens 混有多种文档处理流程，不能当独立模型调用计数。
         return event.id if event.capability in CAPABILITIES[1:] else None
     if event.request_id is None:

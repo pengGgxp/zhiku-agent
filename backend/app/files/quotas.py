@@ -100,7 +100,10 @@ def inventory(db, identifier, *, exclude_key=None):
     """Count each retained object once; mounted resources have one current key."""
     objects = {}
     groups = {"documents": 0, "attachments": 0, "outputs": 0, "skills": 0, "reserved": 0}
+    from app.models import BusinessFile
     sources = [
+        ("outputs", db.execute(select(BusinessFile.object_key, BusinessFile.size_bytes).where(
+            BusinessFile.account_id == identifier))),
         ("documents", db.execute(select(Document.object_key, Document.size_bytes).join(KnowledgeBase)
             .where(KnowledgeBase.account_id == identifier, Document.is_active.is_(True)))),
         ("attachments", db.execute(select(ChatAttachment.object_key, ChatAttachment.size_bytes)

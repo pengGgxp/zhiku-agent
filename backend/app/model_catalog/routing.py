@@ -10,7 +10,8 @@ from uuid import UUID
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from app.billing.catalog_prices import CHAT, LEGACY_CHAT, token_rates
+from app.billing.catalog_prices import CAPABILITIES, CHAT, LEGACY_CHAT, token_rates
+from app.model_catalog.audio import AUDIO
 from app.model_catalog import providers
 from app.model_catalog.runtime_parameters import accepts_text, effective_chat_parameters
 from app.model_catalog.thinking import ThinkingPolicy, ThinkingSelection, resolve_thinking, same_thinking_parameters, select_thinking
@@ -18,7 +19,6 @@ from app.models import CatalogModel, ModelBillingSettings, ModelConnection, Site
 
 T = TypeVar("T")
 CHAT_PRICES = tuple(CHAT)
-CAPABILITIES = {"chat", "image_generation", "image_edit", "video_generation", "video_edit", "embedding", "rerank"}
 
 
 def accepts_input(input_modalities, supports_attachments, required, require_attachments):
@@ -119,7 +119,7 @@ def _sale_quote(db, account_id, catalog, mapping, capabilities, spec_key=None):
     for key in capabilities:
         legacy = price_for(mapping.legacy_prices, key)
         price = legacy or price_for(catalog.prices, key)
-        if spec_key is None and price and price.get("unit") == "spec":
+        if key not in AUDIO and spec_key is None and price and price.get("unit") == "spec":
             quote = rate(price, Decimal(1) if legacy else catalog.sales_multiplier)
             if not quote or not quote["specs"]:
                 raise HTTPException(503, "模型价格尚未配置")
@@ -327,7 +327,7 @@ def input_modality_profiles(candidates, option_id=None):
             for modalities, attachments, tools in profiles]
 
 
-def public_models(db, account_id):
+def public_models(db, account_id, *, capabilities=None):
     """公开标准模型、销售单价及通用对话能力；不暴露映射。"""
     from app.billing.catalog_prices import public_prices
 
@@ -337,6 +337,8 @@ def public_models(db, account_id):
         item = {"id": str(catalog.id), "name": catalog.name, "model_key": catalog.model_key, "version": catalog.version,
                 "capabilities": [], "prices": {}, "available": True}
         for capability in catalog.capabilities or []:
+            if capabilities is not None and capability not in capabilities:
+                continue
             try:
                 candidates = resolve_candidates(db, account_id=account_id, model_id=catalog.id, capability=capability)
                 top = candidates[0]
@@ -346,6 +348,10 @@ def public_models(db, account_id):
                 continue
             item["capabilities"].append(capability)
             mapping = db.get(SiteModelProvider, top.mapping_id)
+            if capability in AUDIO:
+                config = (mapping.technical_parameters or {})["audio"]
+                item.setdefault("audio", {})[capability] = {
+                    key: value for key, value in config.items() if key != "protocol"}
             prices = public_prices(catalog, policy.billing_multiplier_percent if policy else 100, mapping=mapping)
             if capability in prices:
                 item["prices"][capability] = prices[capability]

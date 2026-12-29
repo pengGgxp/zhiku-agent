@@ -8,7 +8,7 @@ from sqlalchemy import select, text
 
 from app.infra.db import SessionLocal
 from ..models import (
-    ChatAttachment, CloudComputerCommand, CloudComputerSession, Conversation, Document,
+    AudioTask, BusinessFile, ChatAttachment, CloudComputerCommand, CloudComputerSession, Conversation, Document,
     DocumentUpload, SkillUpload, ImageTask, IngestionJob, JobState, SiteStorageSettings,
     StorageMigration, StorageMigrationObject, WorkspaceExecutionJob, WorkspaceFileVersion, WorkspaceFile,
 )
@@ -29,6 +29,8 @@ def manifest(db):
             raise ValueError("同一对象的文件记录摘要不一致，请先修复数据")
         objects.setdefault(row.object_key, item)
 
+    for row in db.scalars(select(BusinessFile)):
+        add(row)
     for row in db.scalars(select(Document)):
         add(row)
     for row in db.scalars(select(WorkspaceFileVersion).where(
@@ -47,6 +49,7 @@ def manifest(db):
 
 def assert_drained(db):
     checks = [
+        select(AudioTask.id).where(AudioTask.status.in_(("queued", "running", "checking", "saving"))),
         select(DocumentUpload.id).where(DocumentUpload.state.in_(("uploading", "completing", "verifying"))),
         select(SkillUpload.id).where(SkillUpload.state.not_in(("cleaned", "cancelled"))),
         select(IngestionJob.id).where(IngestionJob.state.in_((JobState.QUEUED, JobState.RUNNING))),
@@ -58,7 +61,7 @@ def assert_drained(db):
         select(ImageTask.id).where(ImageTask.status.not_in(("completed", "partial", "failed", "cancelled"))),
     ]
     if any(db.scalar(check.limit(1)) for check in checks):
-        raise ValueError("仍有上传、对话、图片、解析或云电脑任务，请先排空再迁移")
+        raise ValueError("仍有上传、对话、图片、音频、解析或云电脑任务，请先排空再迁移")
 
 
 @contextmanager
