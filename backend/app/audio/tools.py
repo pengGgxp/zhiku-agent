@@ -44,6 +44,8 @@ def change(db, access, payload, *, runtime, agent_tool_execution_id=None, **_):
     execution = db.get(AgentToolExecution, agent_tool_execution_id)
     if isinstance(payload, voices.Change):
         return voices.change(db, access, payload, agent=True)
+    if isinstance(payload, records.Script):
+        return records.save_script(db, access.user_id, payload, "agent")
     if isinstance(payload, records.Edit):
         result = records.edit(db, access.user_id, payload, "agent")
         result["work_change"] = {"kind": "audio", "work_id": result["work_id"],
@@ -70,7 +72,11 @@ def declarations(db, access):
     yield BusinessTool("submit_audio", "提交音频任务",
                        "按用户要求创建文稿（draft）、导入音频资源（import）或将已有候选另存到资源库（save）。省略作品创建新记录。"
                        "先用 audio_voices 查询。generate 传 model_id，speech_synthesis 传 text 和 parameters.voice_id、可选 rate/pitch；register 须先按用户要求用 voice_cloning 注册该 voice_id；voice_design 用 parameters.description 与 text 生成样音，确认后另存。提交后按任务 ID 查询，不要重复提交。", tasks.Submit, change)
-    yield BusinessTool("edit_audio_segment", "修改音频片段", "按最新作品版本改稿或采用已有候选，不重新生成。",
+    yield BusinessTool("save_audio_script", "保存配音文稿",
+                       "按行创建对白或用 work_id 和最新 version 更新指定段，保留原 segment 编号。"
+                       "仅保存文稿；按用户要求用 submit_audio 指定 segment 和该段声音参数生成，重做默认保留候选。",
+                       records.Script, change)
+    yield BusinessTool("edit_audio_segment", "修改音频片段", "按最新作品版本改稿、采用已有候选或用 undo 撤销采用，不重新生成。",
                        records.Edit, change)
     yield BusinessTool("control_audio", "管理音频任务", "取消排队任务，或按用户要求重试失败任务；结果未知时只查单。",
                        tasks.Control, change)
