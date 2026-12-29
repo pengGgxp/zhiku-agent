@@ -209,7 +209,7 @@ export function ModelSettingsBoard({ id }: { id: string }) {
       </section>
 
       {generation && <section className="unified-section">
-        <div className="unified-section-heading"><h2>视频生成规格</h2><p>选择所有已发布线路都支持的 OpenAI Videos 参数。</p></div>
+        <div className="unified-section-heading"><h2>视频生成规格</h2><p>工作台只显示所选规格中有已发布线路支持的组合。</p></div>
         <fieldset disabled={busy} className="provider-form-fields">
           <legend>时长</legend>
           {defaultVideo.seconds.map(n => <label key={n}><input type="checkbox" checked={video.seconds.includes(n)}
@@ -218,9 +218,9 @@ export function ModelSettingsBoard({ id }: { id: string }) {
         </fieldset>
         <fieldset disabled={busy} className="provider-form-fields">
           <legend>画面尺寸</legend>
-          {[...defaultVideo.sizes, "1792x1024", "1024x1792"].map(s => <label key={s}><input type="checkbox" checked={video.sizes.includes(s)}
+          {[...defaultVideo.sizes, "1792x1024", "1024x1792", "768p:16:9"].map(s => <label key={s}><input type="checkbox" checked={video.sizes.includes(s)}
             disabled={video.sizes.length === 1 && video.sizes.includes(s)} onChange={e => setDraft({ ...draft, video: { ...video,
-              sizes: e.target.checked ? [...video.sizes, s] : video.sizes.filter(v => v !== s) } })}/>{s.replace("x", " × ")}</label>)}
+              sizes: e.target.checked ? [...video.sizes, s] : video.sizes.filter(v => v !== s) } })}/>{s === "768p:16:9" ? "横屏 768p（16:9）" : s.replace("x", " × ")}</label>)}
           <label><input type="checkbox" checked={video.first_frame} onChange={e => setDraft({ ...draft,
             video: { ...video, first_frame: e.target.checked } })}/>支持首帧图片</label>
         </fieldset>

@@ -4,6 +4,7 @@ import { message } from "../images/use-studio-task";
 import type { ResourceFile } from "../resources/willow/willow-api";
 
 type Model = { model_id: string; name: string; capability: "video_generation" | "video_edit";
+  specs?: { seconds: number; size: string; first_frame: boolean }[];
   seconds?: number[]; sizes?: string[]; first_frame?: boolean };
 type Reference = Pick<ResourceFile, "id" | "version" | "revision">;
 export type VideoTask = { task_id: string; active: boolean; status: string; summary: string;
@@ -11,6 +12,11 @@ export type VideoTask = { task_id: string; active: boolean; status: string; summ
   payload: { prompt: string; model_id: string; seconds?: number; size?: string; video?: Reference; first_frame?: Reference } };
 const post = (body: string) => ({ method: "POST", body, headers: { "Content-Type": "application/json" } });
 const base = "/video-studio";
+export function sizeLabel(size: string) {
+  if (size === "768p:16:9") return "横屏 768p（16:9）";
+  const [w, h] = size.split("x").map(Number);
+  return `${w > h ? "横屏" : "竖屏"} ${w} × ${h}`;
+}
 export const reference = (file?: ResourceFile) => file && ({ id: file.id, version: file.version, revision: file.revision });
 
 export function useVideoTasks(account: string, report: (value: string) => void) {
@@ -97,7 +103,7 @@ export function VideoHistory({ history, disabled, reuse }: { history: ReturnType
       return <section className="studio-batch" key={t.task_id} id={`task-${t.task_id}`}>
         <div className="studio-batch-head">
           <h3 title={t.payload.prompt}>{t.payload.prompt}</h3>
-          <span>{t.model_name} · {t.payload.seconds ? `${t.payload.seconds} 秒 · ${t.payload.size}` : "视频编辑"} · {t.settled ? "" : "预占 "}{Number(t.credits)} 积分</span>
+          <span>{t.model_name} · {t.payload.seconds && t.payload.size ? `${t.payload.seconds} 秒 · ${sizeLabel(t.payload.size)}` : "视频编辑"} · {t.settled ? "" : "预占 "}{Number(t.credits)} 积分</span>
         </div>
         {file && <video controls playsInline crossOrigin="use-credentials" preload="metadata" src={url} aria-label={t.payload.prompt}/>}
         <div className="studio-switches">
