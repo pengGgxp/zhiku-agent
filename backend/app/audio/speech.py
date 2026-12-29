@@ -1,7 +1,8 @@
 """单段配音与音色创建。上游回执只在服务端解密，恢复不重发生成。"""
 import base64
 import json
-from urllib.parse import urlparse
+import logging
+from contextvars import ContextVar
 from uuid import UUID
 
 import httpx
@@ -13,6 +14,22 @@ from app.models import AudioTask
 from . import voices
 from .errors import Expired, Rejected
 from .voices import SPEAK, CLONE, DESIGN, PRESETS
+
+_BEIJING_RESULT_HOST = "dashscope-result-bj.oss-cn-beijing.aliyuncs.com"
+# HTTPX 的请求日志包含完整查询串。只屏蔽当前取件上下文，不影响并发请求。
+_downloading = ContextVar("audio_signed_download", default=False)
+logging.getLogger("httpx").addFilter(lambda record: not _downloading.get())
+
+
+def result_url(url: str) -> str:
+    """只升级北京结果桶的协议，保留原始路径和签名查询串。"""
+    if url.startswith(f"http://{_BEIJING_RESULT_HOST}/"):
+        url = "https:" + url[len("http:"):]
+    parsed = httpx.URL(url)
+    if (parsed.scheme != "https" or parsed.userinfo or parsed.port is not None
+            or not parsed.host.endswith((".aliyuncs.com", ".aliyun.com"))):
+        raise ValueError("结果地址不符合百炼服务约定")
+    return url
 
 
 class Options(voices.Settings):
@@ -177,11 +194,15 @@ class Speech:
         data = json.loads(_decrypt_api_key(result_id))
         if "data" in data:
             return base64.b64decode(data["data"], validate=True), "audio/wav"
-        parsed = urlparse(data["url"])
-        if parsed.scheme != "https" or not (parsed.hostname or "").endswith((".aliyuncs.com", ".aliyun.com")):
-            raise ValueError("结果地址不符合百炼服务约定")
-        response = httpx.get(data["url"], timeout=route.timeout_seconds)
-        response.raise_for_status()
+        url = result_url(data["url"])
+        token = _downloading.set(True)
+        try:
+            response = httpx.get(url, timeout=route.timeout_seconds, follow_redirects=False)
+            response.raise_for_status()
+        except httpx.HTTPError:
+            raise ValueError("百炼音频下载失败") from None
+        finally:
+            _downloading.reset(token)
         return response.content, "audio/wav"
 
 

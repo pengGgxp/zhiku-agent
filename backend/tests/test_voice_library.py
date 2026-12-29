@@ -1,5 +1,6 @@
 """隔离验证声音资产、供应商回执和复用。"""
 import base64
+import logging
 from uuid import UUID
 
 import httpx
@@ -9,7 +10,7 @@ from sqlalchemy import select
 from app.audio import speech
 from app.audio.errors import Expired
 from app.files.quotas import inventory
-from app.models import CatalogModel, SiteModelProvider
+from app.models import AudioTask, CatalogModel, CreditLedgerEntry, SiteModelProvider
 from app.operations.migrate_storage import manifest
 from test_audio_catalog import audio, rate
 from test_audio_records import studio
@@ -30,22 +31,67 @@ def library(studio, monkeypatch):
     s.calls = []
     s.failure = None
 
+    s.result_url = "https://result.aliyuncs.com/file.wav"
+
     def post(route, path, payload):
         s.calls.append(payload)
         if s.failure:
             raise s.failure
         data = {"status": "OK", "target_model": route.provider_model, "voice_id": "private-id", "preview_audio": {"data": base64.b64encode(b"sample").decode()},
-                "audio": {"url": "https://result.aliyuncs.com/file.wav"}}
+                "audio": {"url": s.result_url}}
         return httpx.Response(200, json={"output": data, "usage": {"input_tokens": 10, "output_tokens": 20}})
 
     monkeypatch.setattr(speech, "post", post)
-    monkeypatch.setattr(httpx, "get", lambda *a, **kw: httpx.Response(200, content=b"speech",
-        request=httpx.Request("GET", a[0])))
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request",
+                        lambda self, request: httpx.Response(200, content=b"speech"))
     s.list = lambda: s.client.get("/audio/voices").json()["voices"]
     s.change = lambda **kw: s.client.post("/audio/voices", json=kw)
     s.generate = lambda key, cap, **kw: s.submit(key, operation="generate", model_id=s.model,
         capability=cap, text="你好", parameters=kw)
     return s
+
+
+@pytest.mark.parametrize("url", [
+    "http://result.aliyuncs.com/sample.wav",
+    "http://dashscope-result-bj.oss-cn-beijing.aliyuncs.com.example.org/sample.wav",
+    "http://dashscope-result-bj.oss-cn-beijing.aliyuncs.com:8080/sample.wav",
+    "https://result.aliyuncs.com@example.org/sample.wav",
+    "https://example.org/sample.wav",
+])
+def test_reject_untrusted_result(url):
+    with pytest.raises(ValueError, match="结果地址"):
+        speech.result_url(url)
+
+
+def test_signed_result_retry_only_downloads(library, monkeypatch, caplog):
+    s = library
+    s.result_url = ("http://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/a%2Fb.wav"
+                    "?Expires=123&Signature=test%2Bvalue%2F%3D&x=1&x=2")
+    expected = s.result_url.replace("http:", "https:", 1)
+    assert speech.result_url(expected) == expected
+    downloads = []
+
+    def download(self, request):
+        downloads.append(str(request.url))
+        if len(downloads) == 1:
+            return httpx.Response(302, headers={"Location": "https://example.org/other"})
+        return httpx.Response(200, content=b"RIFFtestWAVE")
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", download)
+    caplog.set_level(logging.INFO, logger="httpx")
+    task = s.generate("signed", speech.SPEAK, voice_id="lingxin")
+    failed = s.run(task)
+    assert failed["status"] == "save_failed" and "音频已生成" in failed["error"]
+    assert downloads == [expected]
+    retry = s.client.post("/audio/tasks/control", json={"task_id": task["task_id"], "action": "retry"})
+    assert retry.json()["task_id"] == task["task_id"]
+    result = s.run(task)
+    assert result["status"] == "completed" and result["credits"] == failed["credits"]
+    assert s.client.get(result["download_url"]).content == b"RIFFtestWAVE"
+    assert downloads == [expected, expected] and len(s.calls) == 1
+    assert len(s.db.scalars(select(CreditLedgerEntry).where(CreditLedgerEntry.kind == "usage_settlement")).all()) == 1
+    assert "result_id" not in s.db.get(AudioTask, UUID(task["task_id"])).receipt
+    assert "Signature=" not in caplog.text + str(failed) + str(result)
 
 
 def test_multiple_voices_share_only_the_fixed_copy(library):
