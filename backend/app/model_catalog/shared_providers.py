@@ -141,7 +141,7 @@ def configuration_error(row, connection, capability):
     if capability not in mapping_capabilities(row):
         return "请先为标准模型和线路选择对应能力"
     protocol = effective_protocol(row, connection, capability)
-    if capability in AUDIO and protocol not in {"bailian_audio", "volcengine_audio"}:
+    if capability in AUDIO and protocol not in {"bailian_audio", "volcengine_audio", "siliconflow_audio"}:
         return "请选择音频原生协议"
     if capability == "embedding":
         if protocol not in {"openai_embeddings", "gemini_embeddings", "bailian_embeddings", "chat_completions", "gemini", "custom"}:

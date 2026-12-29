@@ -22,13 +22,15 @@ from app.model_catalog.audio import AudioCapability
 from app.model_catalog.providers import lock_model_admission
 from app.model_catalog.routing import resolve_candidates
 from app.models import AudioTask, AudioWork, User
+from . import speech, voices
+from .errors import Expired, Rejected
 from .records import Input, candidate, owned, revise, task_view
 
 logger = logging.getLogger(__name__)
 
 
 class Adapter(Protocol):
-    """后续能力各自校验参数；回执只保存可重复读取的结果编号，不能保存密钥或临时链接。"""
+    """各能力校验输入；临时交付数据仅以加密回执保存至交付完成。"""
     def validate(self, route, request) -> dict | None: ...
     def generate(self, route, task_id, request, references) -> tuple[str, dict]: ...
     def lookup(self, route, task_id) -> tuple[str, dict]: ...
@@ -36,10 +38,6 @@ class Adapter(Protocol):
 
 
 adapters: dict[tuple[str, str], Adapter] = {}
-
-
-class Rejected(Exception):
-    """上游明确确认未生成、未计费。"""
 
 
 class Submit(Input):
@@ -98,6 +96,8 @@ def provider(db, uid, request, binding=None, *, recovering=False):
                         and route.connection_version == binding["connection_version"])
         if upstream_identity(route) != binding["upstream"] or not (recovering or same_version):
             raise HTTPException(409, "音频线路已变更")
+    if not adapter and speech.supports(route):
+        adapter = speech.adapter
     if not adapter:
         raise HTTPException(409, "音频服务尚未接通或线路已变更")
     return adapter, route
@@ -147,8 +147,14 @@ def submit(db, access, payload, key, *, conversation=None, retry_of=None):
         lock_model_admission(db)
         reference_assets(db, work, request["references"])
         adapter, route = provider(db, uid, request)
+        if adapter is speech.adapter:
+            previous = speech.prepare(db, uid, route, request, receipt, identifier)
+            if previous:
+                return task_view(previous)
         estimate = adapter.validate(route, request)
         snapshot = reserve_audio(db, uid, uid, identifier, payload.model_id, payload.capability, estimate)
+        if adapter is speech.adapter:
+            receipt["meters"] = list(snapshot.context["prices"])
         price = next(iter(snapshot.context["prices"].values()))
         if str(route.mapping_id) != price["mapping_id"]:
             raise HTTPException(409, "线路已变化，请重试")
@@ -247,6 +253,8 @@ def save(db, row):
                 # 新候选改变作品，但没有改动当前片段的文稿和采用版本。
                 work.version += 1
         work.updated_at = now()
+        if row.receipt.get("binding") and request["capability"] in (voices.DESIGN, voices.SPEAK):
+            row.receipt = {k: v for k, v in row.receipt.items() if k != "result_id"}
         row.status, row.error = "completed", None
         db.flush()
     except Exception:
@@ -277,18 +285,39 @@ def run(identifier, factory=None):
                         raise HTTPException(403, "账号已停用")
                     adapter, route = provider(db, uid, request, row.receipt["binding"], recovering=checking)
                     if checking:
-                        result_id, usage = adapter.lookup(route, identifier)
+                        result_id, usage = adapter.lookup(route, row.receipt if adapter is speech.adapter else identifier)
                     else:
                         work = owned(db, uid, AudioWork, row.work_id)
                         assets = reference_assets(db, work, request["references"])
                         references = [load_asset(asset) for asset in assets]
+                        source = None
+                        if row.receipt.get("origin") or row.receipt.get("instant"):
+                            source = voices.get(db, uid, request["parameters"]["voice_id"])
                         db.commit()
                         sent = True
-                        result_id, usage = adapter.generate(route, identifier, request, references)
+                        if adapter is speech.adapter:
+                            result_id, usage = adapter.execute(route, identifier, request, row.receipt, source)
+                            if request["capability"] == voices.CLONE:
+                                row = owned(db, uid, AudioTask, identifier, lock=True)
+                                row.receipt = {**row.receipt, "registered": result_id["remote"]}
+                                db.commit()
+                                result_id, usage = adapter.lookup(route, row.receipt)
+                        else:
+                            result_id, usage = adapter.generate(route, identifier, request, references)
                     row = owned(db, uid, AudioTask, identifier, lock=True)
                     if row.status not in {"running", "uncertain"}:
                         return
                     credits = settle_audio(db, uid, identifier, usage)
+                    if adapter is speech.adapter:
+                        if request["capability"] == voices.CLONE:
+                            voices.bind(db, row, result_id["remote"])
+                            row.receipt = {**row.receipt, "credits": str(credits)}
+                            row.status, row.error = "completed", None
+                            db.commit()
+                            return
+                        if request["capability"] == voices.DESIGN:
+                            row.receipt = {**row.receipt, "remote": result_id["remote"]}
+                        result_id = speech.freeze(result_id)
                     row.receipt = {**row.receipt, "result_id": result_id, "credits": str(credits)}
                     row.status, row.error = "saving", None
                     db.commit()
@@ -297,9 +326,11 @@ def run(identifier, factory=None):
                     row = owned(db, uid, AudioTask, identifier, lock=True)
                     if row.status != "running":
                         return
-                    if not sent or isinstance(exc, Rejected):
+                    if not sent or (not checking and isinstance(exc, Rejected)):
                         settle_audio(db, uid, identifier, {})
-                        row.status, row.error = "failed", "未生成，可重新提交"
+                        row.status, row.error = "failed", str(exc) if isinstance(exc, Rejected) and str(exc) else "未生成，可重新提交"
+                        if isinstance(exc, Expired):
+                            voices.invalidate(db, row)
                     else:
                         row.status, row.error = "uncertain", "生成结果待核对，重试仅查询原请求"
                     db.commit()

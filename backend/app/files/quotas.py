@@ -100,8 +100,10 @@ def inventory(db, identifier, *, exclude_key=None):
     """Count each retained object once; mounted resources have one current key."""
     objects = {}
     groups = {"documents": 0, "attachments": 0, "outputs": 0, "skills": 0, "reserved": 0}
-    from app.models import AudioTask
+    from app.models import AudioTask, AudioVoice
     sources = [
+        ("outputs", db.execute(select(AudioVoice.object_key, AudioVoice.size_bytes).where(
+            AudioVoice.account_id == identifier, AudioVoice.object_key.is_not(None)))),
         ("outputs", db.execute(select(AudioTask.object_key, AudioTask.size_bytes).where(
             AudioTask.account_id == identifier, AudioTask.object_key.is_not(None)))),
         ("documents", db.execute(select(Document.object_key, Document.size_bytes).join(KnowledgeBase)

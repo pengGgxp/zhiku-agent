@@ -39,7 +39,7 @@ export const audioLabels: Record<AudioKey, string> & Record<string, string> = {
   music_generation: "音乐生成", sound_generation: "音效生成", audio_edit: "音频编辑", audio_separation: "音轨分离",
 };
 export const audioMeters: Record<string, string> = {
-  "input:characters": "输入字符", "input:tokens": "输入 Token", "input:audio_tokens": "参考音频 Token",
+  "input:bytes": "输入字节", "input:characters": "输入字符", "input:tokens": "输入 Token", "input:audio_tokens": "参考音频 Token",
   "output:tokens": "输出 Token", "input:ms": "输入时长", "output:ms": "输出时长",
   "tracks:ms": "分轨累计时长", "plain:songs": "无参考歌曲", "reference:songs": "带参考歌曲",
   "created:voices": "创建音色", "call:requests": "调用次数",

@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from app.files.quotas import lock_workspace
 from app.infra import storage
-from app.models import AccountCleanupObject, AudioTask, AudioWork
+from app.models import AccountCleanupObject, AudioTask, AudioVoice, AudioWork
 
 
 class Input(BaseModel):
@@ -45,6 +45,8 @@ def task_view(row):
               "view_url": f"/audio/works/{row.work_id}", "credits": row.receipt.get("credits"),
               "updated_at": row.updated_at.isoformat(), "terminal": row.status in {
                   "completed", "cancelled", "failed", "save_failed", "uncertain"}}
+    if row.request.get("capability") in {"voice_cloning", "voice_design", "speech_synthesis"}:
+        result["studio_url"] = f"/audio-studio?task={row.id}"
     if row.object_key:
         result.update(size_bytes=row.size_bytes, content_type=row.content_type,
                       download_url=f"/audio/tasks/{row.id}/content")
@@ -105,7 +107,10 @@ def remove(db, uid, identifier, version):
     rows = db.scalars(select(AudioTask).where(AudioTask.work_id == identifier).with_for_update()).all()
     if any(row.status not in {"completed", "cancelled", "failed", "save_failed"} for row in rows):
         raise HTTPException(409, "作品仍有任务未结束，请先取消或核对结果")
-    keys = [row.object_key for row in rows if row.object_key]
+    keys = {row.object_key for row in rows if row.object_key}
+    # 声音与设计任务共用不可变样音，删除作品时保留仍在使用的对象。
+    keys.difference_update(db.scalars(select(AudioVoice.object_key).where(
+        AudioVoice.account_id == uid, AudioVoice.object_key.in_(keys))))
     for key in keys:
         db.add(AccountCleanupObject(object_key=key))
     for row in rows:
