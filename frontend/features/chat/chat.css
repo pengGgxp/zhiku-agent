@@ -44,6 +44,20 @@
 .feedback-remove {
   margin-right: auto;
 }
+.work-reference { display: inline-flex; max-width: 100%; align-items: center; white-space: nowrap; gap: 5px; }
+.work-reference span { overflow: hidden; text-overflow: ellipsis; }
+.audio-answer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  margin-block: 12px;
+  background: var(--surface-muted);
+  border-radius: 14px;
+}
+.audio-answer button { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; }
+.audio-answer audio { max-width: 100%; height: 36px; }
 .chat-main {
   flex: 1;
   min-width: 0;

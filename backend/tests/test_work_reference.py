@@ -43,8 +43,17 @@ def test_reference_is_scoped_and_versioned():
 
 def test_only_completed_edits_publish_changes():
     change = {"kind": "audio", "work_id": str(uuid4()), "version": 3, "segment": "intro"}
-    for name in ("inspect_audio", "submit_audio", "edit_audio_segment"):
+    for name in ("inspect_audio", "submit_audio", "edit_audio_segment", "save_audio_script"):
         call = SimpleNamespace(name=name, id="test")
         record, event = build_tool_result(call, {"work_change": change}, label="音频", kind="tool", activity={})
         assert record.get("work_change") == event.get("work_change") == (
-            change if name == "edit_audio_segment" else None)
+            change if name in ("edit_audio_segment", "save_audio_script") else None)
+
+
+def test_submission_only_exposes_task_locator():
+    task = {"work_id": str(uuid4()), "task_id": str(uuid4())}
+    call = SimpleNamespace(name="submit_audio", id="test")
+    _, event = build_tool_result(call, {**task, "status": "queued", "request": {"text": "文稿"}},
+                                 label="音频", kind="tool", activity={})
+    assert event["audio_task"] == task
+    assert "work_change" not in event

@@ -157,6 +157,10 @@ export function ChatWorkspace({
   }, [conversationId, surface.work, surface.reference?.segment, surface.reference?.start, surface.reference?.end]);
   const change = useMemo(() => conversation?.id === conversationId
     ? latestWorkChange(surface.work, conversation.messages) : undefined, [conversation, conversationId, surface.work]);
+  const taskId = useMemo(() => surface.work && conversation?.id === conversationId
+    ? conversation.messages.flatMap(message => message.tool_events ?? [])
+      .findLast(event => event.audio_task?.work_id === surface.work?.id)?.audio_task?.task_id
+    : undefined, [conversation, conversationId, surface.work]);
   const [manualChoice, setDraftExtensions] = useState<DraftExtensionSelection | null>(null);
   const [question, setQuestion] = useState("");
   const [documentMentions, setDocumentMentions] = useState<DraftMention[]>([]);
@@ -229,7 +233,8 @@ export function ChatWorkspace({
   const restoredModelFor = useRef<string | null>(null);
   const cache = useRef(new Map<string, Conversation>());
   const draftPrefix = `rag-chat-draft:${session.user.id}:`;
-  const draftRouteKey = draftPrefix + (conversationId ?? (reader?.extension ? `extension:${reader.extension.key}`
+  const draftRouteKey = draftPrefix + (conversationId ?? (initialWork ? `work:${initialWork.kind}:${initialWork.id}`
+    : reader?.extension ? `extension:${reader.extension.key}`
     : reader?.resources ? `resources:${reader.resources.map(r => r.id).join(",")}` : reader ? `reader:${reader.documents.map(d=>d.id).join(",")}` : libraryId ? `new-library:${libraryId}` : "new"));
   const draftLibrary = libraryId ? libraries.find(item => item.id === libraryId && item.status !== "archived") : undefined;
   const libraryEntryBlocked = !!libraryId && (libraryLoading || libraryError || !draftLibrary);
@@ -593,7 +598,7 @@ export function ChatWorkspace({
     setReferenceOverride(undefined);
     surface.close();
     saveDraft();
-    if (libraryId) {
+    if (libraryId || (initialWork && !conversationId)) {
       setDraftExtensions(null);
       setSidebar(false);
       router.push("/?chat=1", { scroll: false });
@@ -1110,7 +1115,10 @@ export function ChatWorkspace({
         </Tooltip>
       } />
       </>}
-      <WorkSurface surface={{ ...surface, change }} starting={starting && !reader} running={running}>
+      <WorkSurface surface={{ ...surface, change, taskId, embedded: !!reader, close: () => {
+        surface.close();
+        if (initialWork && !conversationId) router.replace("/?chat=1", { scroll: false });
+      } }} starting={starting && !reader} running={running}>
         {conversationError && <div className="workspace-request-error" role="alert">
           <CircleAlert size={16} /><span>{conversationError}</span>
           <button className="secondary" onClick={() => setReloadAttempt(value => value + 1)}><RefreshCw size={15} />重试</button>
@@ -1212,9 +1220,9 @@ export function ChatWorkspace({
               else void send();
             }}
           >
-            {target && <button type="button" className="text-button" onClick={() => setReferenceOverride(null)}
+            {target && <button type="button" className="text-button work-reference" onClick={() => setReferenceOverride(null)}
               aria-label="取消本条消息的作品引用">
-              {target.work_id === surface.work?.id ? surface.work.title : `作品 ${target.work_id.slice(0, 8)}`}
+              <span>{target.work_id === surface.work?.id ? surface.work.title : `作品 ${target.work_id.slice(0, 8)}`}</span>
               {target.start != null ? " · 已选文字" : target.segment ? " · 已选片段" : ""} · v{target.version} <X size={14}/>
             </button>}
             <DraftAttachments items={attachments.items} disabled={draftReferencesDisabled} modes={draftMedia.modes}

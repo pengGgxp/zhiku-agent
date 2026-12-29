@@ -31,9 +31,9 @@ export function useWorkSurface(scope: string, initialWork?: WorkspaceWork) {
     }
   }, [scope, entry]);
 
-  const publish = useCallback((reference: WorkReference) => {
-    setEntry(old => old && old.work.id === reference.work_id && old.work.kind === reference.kind
-      ? { ...old, reference } : old);
+  const publish = useCallback((reference: WorkReference | undefined, title?: string) => {
+    setEntry(old => old && (!reference || (old.work.id === reference.work_id && old.work.kind === reference.kind))
+      ? { ...old, reference, work: title && title !== old.work.title ? { ...old.work, title } : old.work } : old);
   }, []);
   return {
     publish,
@@ -52,7 +52,7 @@ export function useWorkSurface(scope: string, initialWork?: WorkspaceWork) {
   };
 }
 
-type Surface = ReturnType<typeof useWorkSurface> & { change?: WorkReference };
+type Surface = ReturnType<typeof useWorkSurface> & { change?: WorkReference; taskId?: string; embedded?: boolean };
 const WorkContext = createContext<Surface | null>(null);
 export function useWorkspaceWork() { return useContext(WorkContext); }
 

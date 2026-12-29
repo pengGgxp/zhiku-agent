@@ -1,11 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useWorkspaceWork } from "../workspace/work-surface";
 import { ArrowLeft, AudioLines, Plus, Undo2 } from "lucide-react";
 import { API_URL, request } from "../../lib/http/api";
 import { audioMeters } from "../models/unified-types";
 import type { Library } from "./audio-studio";
 import { splitScript, type Line } from "./script";
+import { SoundArt } from "./audio-home";
 import "./creation.css";
 
 type Segment = Partial<Line> & { position?: number; candidate_id?: string; previous_choice?: string | null; version: number };
@@ -24,11 +26,19 @@ function write<T>(path: string, data: object, key?: string) {
     body: JSON.stringify(data) });
 }
 
-export function ScriptEditor({ account, id }: { account: string; id: string }) {
+export function ScriptEditor({ account, id, initialSegment = "" }: { account: string; id: string; initialSegment?: string }) {
+  const surface = useWorkspaceWork();
+  const publish = surface?.publish;
+  const changeVersion = surface?.change?.version;
+  const taskId = surface?.taskId;
+  const [selection, setSelection] = useState<{segment: string; start: number; end: number}>();
   const [work, setWork] = useState<Work>();
   const [library, setLibrary] = useState<Library>({ models: [], voices: [] });
   const [draft, setDraft] = useState<Draft>();
-  const [active, setActive] = useState("");
+  const [active, setActive] = useState(initialSegment);
+  const [settings, setSettings] = useState("");
+  const [track, setTrack] = useState(0);
+  const player = useRef<HTMLAudioElement>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const key = `script:${account}:${id}`;
@@ -38,6 +48,25 @@ export function ScriptEditor({ account, id }: { account: string; id: string }) {
   const line = lines.find(row => row.segment === active) ?? lines[0];
   const pending = work?.tasks.some(task => !task.terminal);
   const stale = draft && draft.version !== work?.version;
+  useLayoutEffect(() => {
+    if (!publish) return;
+    if (!work || draft) { publish(undefined); return; }
+    publish({ kind: "audio", work_id: id, version: work.version,
+      ...(active && work.segments[active] ? { segment: active } : {}),
+      ...(selection && selection.segment === active ? selection : {}) }, work.title);
+  }, [publish, work, draft, id, active, selection]);
+  useLayoutEffect(() => { setSelection(undefined); }, [active, work?.version, draft]);
+  useEffect(() => {
+    if (!work || busy || pending) return;
+    const newVersion = changeVersion && changeVersion > work.version;
+    const newTask = taskId && !work.tasks.some(t => t.task_id === taskId);
+    if (!newVersion && !newTask) return;
+    const controller = new AbortController();
+    request<Work>(endpoint, { signal: controller.signal }).then(data => {
+      if (!controller.signal.aborted && data.version >= work.version) setWork(data);
+    }).catch(e => !controller.signal.aborted && setError(e.message));
+    return () => controller.abort();
+  }, [changeVersion, taskId, work?.version, busy, pending, endpoint]);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -80,6 +109,11 @@ export function ScriptEditor({ account, id }: { account: string; id: string }) {
   }
   if (!work) return <p role="status">{error || "正在打开文稿…"}</p>;
   const version = { work_id: id, version: work.version };
+  const adopted = lines.flatMap(row => {
+    const choice = work.segments[row.segment]?.candidate_id;
+    const url = choice && work.tasks.find(t => t.task_id === choice)?.download_url;
+    return url ? [url] : [];
+  });
   const current = work.segments[line?.segment];
   const voice = library.voices.find(v => v.voice_id === line?.voice_id);
   const models = library.models.filter(m => voice?.models[m.id] && voice.models[m.id] !== "register");
@@ -109,21 +143,48 @@ export function ScriptEditor({ account, id }: { account: string; id: string }) {
   }
   return <div className="workspace-body sound-page"><main className="sound-script">
     <div className="sound-row"><a href="/audio-studio"><ArrowLeft size={16}/>我的作品</a>
-      <small>{draft ? "本地草稿" : "已保存"}</small>
-      <button className="sound-primary" disabled={busy || !draft || !!stale} onClick={() => act(save)}>保存文稿</button>
+      <small>{draft ? "本地草稿 · 保存后可交给 Agent" : "已保存"}</small>
+      {draft && <button className="sound-primary" disabled={busy || !!stale} onClick={() => act(save)}>保存文稿</button>}
     </div>
-    <h1>{work.title}</h1>
+    <div className="sound-heading">
+      <div className="sound-cover"><SoundArt seed={2}/></div>
+      <div><small>文字配音 · {lines.length} 段</small><h1>{work.title}</h1></div>
+    </div>
+    {!!adopted.length && <div className="sound-row">
+      <small>已采用 · {Math.min(track + 1, adopted.length)} / {adopted.length}</small>
+      <audio ref={player} controls preload="metadata" src={`${API_URL}${adopted[Math.min(track, adopted.length - 1)]}?inline=true`}
+        onEnded={() => {
+          if (track + 1 >= adopted.length) { setTrack(0); return; }
+          setTrack(track + 1);
+          requestAnimationFrame(() => void player.current?.play().catch(() => setError("请点击播放继续试听。")));
+        }}/>
+    </div>}
+    <h2>文稿</h2>
     {error && <p role="alert">{error} <button onClick={() => act(async () => setWork(await request<Work>(endpoint)))}>重新读取</button></p>}
     {stale && <p role="alert">作品已有新版本。本地修改仍保留，请复制需要的内容后再
       <button onClick={clearDraft}>放弃本地修改并打开新版</button></p>}
-    {lines.map((row, i) => <article key={row.segment} data-current={row === line}>
+    {lines.map((row, i) => <article key={row.segment} data-current={row === line && settings === row.segment}>
       <div className="sound-line">
-        <button aria-label={`选择第 ${i + 1} 段`} onClick={() => setActive(row.segment)}>{String(i + 1).padStart(2, "0")}</button>
+        <button aria-label={`选择第 ${i + 1} 段`} onClick={() => {
+          setSelection(undefined); setActive(row.segment);
+          if (surface?.layout === "hidden") surface.show("floating");
+        }}>{String(i + 1).padStart(2, "0")}</button>
         <textarea rows={1} disabled={busy} aria-label={`第 ${i + 1} 段文稿`} value={row.text} maxLength={50000}
-          onFocus={() => setActive(row.segment)} onChange={e => update(lines.map(item => item === row ? { ...row, text: e.target.value } : item))}/>
-        <button onClick={() => setActive(row.segment)}>{row.role || library.voices.find(v => v.voice_id === row.voice_id)?.name || "选声音"}</button>
+          onFocus={() => setActive(row.segment)}
+          onSelect={e => {
+            if (draft) return;
+            const input = e.currentTarget;
+            if (input.selectionStart === input.selectionEnd) { setSelection(undefined); return; }
+            const offset = (n: number) => Array.from(input.value.slice(0, n)).length;
+            setSelection({ segment: row.segment, start: offset(input.selectionStart), end: offset(input.selectionEnd) });
+          }}
+          onChange={e => update(lines.map(item => item === row ? { ...row, text: e.target.value } : item))}/>
+        <button aria-expanded={row === line && settings === row.segment} onClick={() => {
+          setSettings(row === line && settings === row.segment ? "" : row.segment);
+          setActive(row.segment);
+        }}><AudioLines size={15}/>{row.role || library.voices.find(v => v.voice_id === row.voice_id)?.name || "选声音"}</button>
       </div>
-      {row === line && <fieldset disabled={busy} className="sound-settings">
+      {row === line && settings === row.segment && <fieldset disabled={busy} className="sound-settings">
         <div className="sound-row">
           <input aria-label="角色" placeholder="角色（可选）" value={line.role} maxLength={80} onChange={e => edit({ role: e.target.value })}/>
           <select aria-label="声音" value={line.voice_id} onChange={e => {
