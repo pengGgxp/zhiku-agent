@@ -59,7 +59,7 @@ def sample(row):
 
 
 def change(db, access, value, *, agent=False):
-    from .tasks import load_asset, read_source
+    from .tasks import read_source
     uid = access.user_id
     lock_workspace(db, uid)
     if value.action != "favorite" and not value.name:
@@ -94,7 +94,8 @@ def change(db, access, value, *, agent=False):
         task = owned(db, uid, AudioTask, value.task_id)
         if task.status != "completed" or task.request.get("capability") != DESIGN or not task.receipt.get("remote"):
             raise HTTPException(409, "请先生成设计样音")
-        data, mime = load_asset(task), task.content_type
+        row.object_key, row.size_bytes = task.object_key, task.size_bytes
+        row.content_hash, row.content_type = task.receipt["sha256"], task.content_type
         row.kind = "design"
         row.settings = {"description": task.request["parameters"]["description"], "task_id": str(task.id)}
         row.bindings = {task.receipt["binding"]["upstream"]: task.receipt["remote"]}
@@ -102,12 +103,22 @@ def change(db, access, value, *, agent=False):
         original = get(db, uid, value.voice_id)
         row.kind, row.settings, row.bindings = original.kind, original.settings, original.bindings
         if original.object_key:
-            data, mime = sample(original), original.content_type
+            row.object_key, row.size_bytes = original.object_key, original.size_bytes
+            row.content_hash, row.content_type = original.content_hash, original.content_type
     row.settings = {**row.settings, "rate": value.rate, "pitch": value.pitch}
+    if data:
+        digest = hashlib.sha256(data).hexdigest()
+        existing = db.scalar(select(AudioVoice).where(
+            AudioVoice.account_id == uid, AudioVoice.content_hash == digest,
+            AudioVoice.object_key.is_not(None)))
+        if existing:
+            row.object_key, row.size_bytes = existing.object_key, len(data)
+            row.content_hash, row.content_type = digest, mime
+            data = None
     if data:
         check_capacity(db, uid, len(data))
         row.object_key = f"accounts/{uid}/voices/{key}"
-        row.size_bytes, row.content_type, row.content_hash = len(data), mime, hashlib.sha256(data).hexdigest()
+        row.size_bytes, row.content_type, row.content_hash = len(data), mime, digest
         storage.upload_fileobj(io.BytesIO(data), row.object_key, mime)
     db.add(row)
     try:

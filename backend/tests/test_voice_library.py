@@ -137,6 +137,13 @@ def test_design_preview_and_copy(library):
     assert all(v["kind"] != "design" for v in s.list())
     key = s.change(action="save_design", name="小雨", task_id=task["task_id"]).json()["voice_id"]
     copy = s.change(action="copy", name="慢速", voice_id=key, rate=0.8).json()["voice_id"]
+    assert inventory(s.db, s.uid)["used_bytes"] == len(b"sample")
+    path = task["view_url"]
+    version = s.client.get(path).json()["version"]
+    assert s.client.delete(path, params={"version": version}).is_success
+    for identifier in (key, copy):
+        assert s.client.get(f"/audio/voices/{identifier}/sample").content == b"sample"
+    assert inventory(s.db, s.uid)["used_bytes"] == len(b"sample")
     assert s.run(s.generate("new", speech.SPEAK, voice_id=copy))["status"] == "completed"
     assert s.calls[-1]["input"]["rate"] == 0.8
     s.line.model = "qwen-audio-3.1-tts-plus"

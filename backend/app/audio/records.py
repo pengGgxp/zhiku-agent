@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from app.files.quotas import lock_workspace
 from app.infra import storage
-from app.models import AccountCleanupObject, AudioTask, AudioWork
+from app.models import AccountCleanupObject, AudioTask, AudioVoice, AudioWork
 
 
 class Input(BaseModel):
@@ -107,7 +107,10 @@ def remove(db, uid, identifier, version):
     rows = db.scalars(select(AudioTask).where(AudioTask.work_id == identifier).with_for_update()).all()
     if any(row.status not in {"completed", "cancelled", "failed", "save_failed"} for row in rows):
         raise HTTPException(409, "作品仍有任务未结束，请先取消或核对结果")
-    keys = [row.object_key for row in rows if row.object_key]
+    keys = {row.object_key for row in rows if row.object_key}
+    # 声音与设计任务共用不可变样音，删除作品时保留仍在使用的对象。
+    keys.difference_update(db.scalars(select(AudioVoice.object_key).where(
+        AudioVoice.account_id == uid, AudioVoice.object_key.in_(keys))))
     for key in keys:
         db.add(AccountCleanupObject(object_key=key))
     for row in rows:
