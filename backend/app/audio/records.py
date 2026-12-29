@@ -1,0 +1,128 @@
+"""共用的作品、片段版本和不可变素材。"""
+from uuid import UUID
+
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+
+from app.files.quotas import lock_workspace
+from app.infra import storage
+from app.models import AccountCleanupObject, AudioTask, AudioWork
+
+
+class Input(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class Edit(Input):
+    work_id: UUID
+    version: int = Field(ge=1)
+    segment: str = Field(min_length=1, max_length=80)
+    text: str = Field(max_length=50000)
+    candidate_id: UUID | None = None
+
+
+def owned(db, uid, table, identifier, *, lock=False):
+    stmt = select(table).where(table.id == identifier, table.account_id == uid)
+    if lock:
+        stmt = stmt.with_for_update()
+    row = db.scalar(stmt.execution_options(populate_existing=True))
+    if not row or isinstance(row, AudioTask) and not row.work_id:
+        raise HTTPException(404, "音频作品或任务不存在")
+    return row
+
+
+def candidate(db, work, identifier):
+    row = owned(db, work.account_id, AudioTask, identifier)
+    if row.work_id != work.id or not row.object_key or row.status != "completed":
+        raise HTTPException(404, "素材不存在或尚未保存")
+    return row
+
+
+def task_view(row):
+    result = {"task_id": str(row.id), "work_id": str(row.work_id), "status": row.status,
+              "error": row.error, "created_at": row.created_at.isoformat(), "request": row.request,
+              "view_url": f"/audio/works/{row.work_id}", "credits": row.receipt.get("credits"),
+              "updated_at": row.updated_at.isoformat(), "terminal": row.status in {
+                  "completed", "cancelled", "failed", "save_failed", "uncertain"}}
+    if row.object_key:
+        result.update(size_bytes=row.size_bytes, content_type=row.content_type,
+                      download_url=f"/audio/tasks/{row.id}/content")
+    if row.receipt.get("resource"):
+        result["resource"] = row.receipt["resource"]
+    return result
+
+
+def summary(work):
+    return {"work_id": str(work.id), "title": work.title, "version": work.version,
+            "updated_at": work.updated_at.isoformat()}
+
+
+def detail(db, uid, identifier):
+    work = owned(db, uid, AudioWork, identifier)
+    rows = db.scalars(select(AudioTask).where(AudioTask.account_id == uid, AudioTask.work_id == work.id)
+                      .order_by(AudioTask.created_at, AudioTask.id))
+    return {**summary(work), "segments": work.segments, "tasks": [task_view(row) for row in rows]}
+
+
+def history(db, uid, offset):
+    rows = db.scalars(select(AudioWork).where(AudioWork.account_id == uid)
+                      .order_by(AudioWork.updated_at.desc(), AudioWork.id).offset(offset).limit(31)).all()
+    return {"items": [summary(row) for row in rows[:30]], "next_offset": offset + 30 if len(rows) > 30 else None}
+
+
+def revise(work, segment, text, selected, actor):
+    previous = work.segments.get(segment, {})
+    history = previous.get("history", [])
+    if previous:
+        history = [*history, {k: v for k, v in previous.items() if k != "history"}]
+    work.version += 1
+    work.segments = {**work.segments, segment: {"version": work.version, "text": text,
+        "candidate_id": str(selected) if selected else None, "actor": actor, "history": history}}
+
+
+def edit(db, uid, payload, actor="user"):
+    work = owned(db, uid, AudioWork, payload.work_id, lock=True)
+    if work.version != payload.version:
+        raise HTTPException(409, "作品已变化，请重新读取")
+    current = work.segments.get(payload.segment, {})
+    selected = current.get("candidate_id")
+    if payload.candidate_id:
+        row = candidate(db, work, payload.candidate_id)
+        if row.request["segment"] != payload.segment:
+            raise HTTPException(422, "候选不属于这个片段")
+        selected = row.id
+    revise(work, payload.segment, payload.text, selected, actor)
+    db.commit()
+    return detail(db, uid, payload.work_id)
+
+
+def remove(db, uid, identifier, version):
+    lock_workspace(db, uid)
+    work = owned(db, uid, AudioWork, identifier, lock=True)
+    if work.version != version:
+        raise HTTPException(409, "作品已变化，请重新读取")
+    rows = db.scalars(select(AudioTask).where(AudioTask.work_id == identifier).with_for_update()).all()
+    if any(row.status not in {"completed", "cancelled", "failed", "save_failed"} for row in rows):
+        raise HTTPException(409, "作品仍有任务未结束，请先取消或核对结果")
+    keys = [row.object_key for row in rows if row.object_key]
+    for key in keys:
+        db.add(AccountCleanupObject(object_key=key))
+    for row in rows:
+        # 保留请求摘要，避免删除后迟到的请求再次扣费。
+        row.work_id, row.object_key, row.size_bytes = None, None, 0
+        row.request, row.receipt, row.status, row.error = {}, {}, "deleted", None
+    db.flush()
+    db.delete(work)
+    db.commit()
+    for key in keys:
+        pending = db.get(AccountCleanupObject, key, with_for_update=True)
+        if pending:
+            try:
+                storage.delete_object(key)
+            except Exception:
+                # 复用账号清理队列重试对象删除。
+                continue
+            db.delete(pending)
+    db.commit()
+    return {"deleted": True}

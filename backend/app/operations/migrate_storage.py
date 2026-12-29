@@ -8,7 +8,7 @@ from sqlalchemy import select, text
 
 from app.infra.db import SessionLocal
 from ..models import (
-    ChatAttachment, CloudComputerCommand, CloudComputerSession, Conversation, Document,
+    AudioTask, ChatAttachment, CloudComputerCommand, CloudComputerSession, Conversation, Document,
     DocumentUpload, SkillUpload, ImageTask, IngestionJob, JobState, SiteStorageSettings,
     StorageMigration, StorageMigrationObject, WorkspaceExecutionJob, WorkspaceFileVersion, WorkspaceFile,
 )
@@ -38,6 +38,9 @@ def manifest(db):
         add(row)
     from app.files.shared import prefix
     from types import SimpleNamespace
+    for row in db.scalars(select(AudioTask).where(AudioTask.object_key.is_not(None))):
+        add(SimpleNamespace(object_key=row.object_key, size_bytes=row.size_bytes,
+            content_hash=row.receipt["sha256"], content_type=row.content_type))
     for row in db.scalars(select(WorkspaceFile).where(WorkspaceFile.deleted_at.is_(None),
             WorkspaceFile.live_etag.is_not(None))):
         add(SimpleNamespace(object_key=prefix(row.account_id)+row.path, size_bytes=row.size_bytes,
@@ -47,6 +50,7 @@ def manifest(db):
 
 def assert_drained(db):
     checks = [
+        select(AudioTask.id).where(AudioTask.status.in_(("queued", "running", "checking", "saving"))),
         select(DocumentUpload.id).where(DocumentUpload.state.in_(("uploading", "completing", "verifying"))),
         select(SkillUpload.id).where(SkillUpload.state.not_in(("cleaned", "cancelled"))),
         select(IngestionJob.id).where(IngestionJob.state.in_((JobState.QUEUED, JobState.RUNNING))),
@@ -58,7 +62,7 @@ def assert_drained(db):
         select(ImageTask.id).where(ImageTask.status.not_in(("completed", "partial", "failed", "cancelled"))),
     ]
     if any(db.scalar(check.limit(1)) for check in checks):
-        raise ValueError("仍有上传、对话、图片、解析或云电脑任务，请先排空再迁移")
+        raise ValueError("仍有上传、对话、图片、音频、解析或云电脑任务，请先排空再迁移")
 
 
 @contextmanager
