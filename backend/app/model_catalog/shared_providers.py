@@ -67,7 +67,7 @@ class SiteProviderInput(BaseModel):
     model_id: UUID | None = None
     enabled: bool = False
     published: bool | None = None
-    capabilities: list[Capability] | None = Field(default=None, max_length=5 + len(AUDIO))
+    capabilities: list[Capability] | None = Field(default=None, max_length=7 + len(AUDIO))
     priority: int | None = Field(default=None, strict=True, ge=-100000, le=100000)
     multiplier_override: ModelMultiplier | None = None
     embedding_protocol: Literal["openai_embeddings", "gemini_embeddings", "bailian_embeddings"] | None = None
@@ -126,6 +126,8 @@ def legacy_capabilities(supports_chat, image_config):
 
 def effective_protocol(row, connection, capability):
     """检索协议按能力覆盖；旧线路继续读取当前连接。"""
+    if capability in ("video_generation", "video_edit"):
+        return "openai_videos"
     if capability in AUDIO:
         return ((row.technical_parameters or {}).get("audio") or {}).get("protocol")
     if capability == "chat":

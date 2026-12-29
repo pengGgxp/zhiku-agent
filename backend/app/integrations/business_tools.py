@@ -38,9 +38,10 @@ def collect(db, access):
     """只向当前会话注册业务域明确发布的能力。"""
     from app.images.tools import declarations
     from app.audio.tools import declarations as audio_declarations
+    from app.videos.tools import declarations as videos
 
     result = {}
-    for provider in (declarations, audio_declarations):
+    for provider in (declarations, audio_declarations, videos):
         for tool in provider(db, access):
             if tool.name in result:
                 raise ValueError(f"业务工具名称重复：{tool.name}")

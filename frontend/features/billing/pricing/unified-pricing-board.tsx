@@ -779,6 +779,7 @@ function SpecEditor({ specs, busy, creditLabel, change, standard, operation }: {
 /** 单位标识的中文名。 */
 function unitName(unit: PriceUnit) {
   if (unit === "tokens") return "Token";
+  if (unit === "seconds") return "秒（按生成时长）";
   if (unit === "images") return "张（按成功张数）";
   if (unit === "requests") return "次（按调用）";
   if (unit === "spec") return "按规格";

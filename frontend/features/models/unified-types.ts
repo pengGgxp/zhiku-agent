@@ -52,6 +52,8 @@ export const capabilityLabels: Record<ModelCapability, string> = {
   chat: "对话",
   image_generation: "图片生成",
   image_edit: "图片编辑",
+  video_generation: "视频生成",
+  video_edit: "视频编辑",
   embedding: "向量化",
   rerank: "重排",
 };
@@ -61,6 +63,8 @@ export const capabilityHints: Record<ModelCapability, string> = {
   ...Object.fromEntries(Object.keys(audioLabels).map(key => [key, "按实际用量合计，免费请输入 0。"])) as Record<AudioKey, string>,
   chat: "缓存读取和创建默认价留空时继承输入价；5 分钟和 1 小时留空时继承创建默认价。填 0 不继承。",
   image_generation: "按成功生成的张数计价，也可为不同规格单独定价。",
+  video_generation: "OpenAI Videos，按成功生成的视频秒数计价。",
+  video_edit: "OpenAI Videos Edits，按成功编辑次数计价。上游根据原片决定输出规格和模型。",
   image_edit: "按成功编辑的张数计价，也可为不同规格单独定价。",
   embedding: "按 Token 或调用次计价，可设为免费。",
   rerank: "按调用次或 Token 计价，可设为免费。",
@@ -71,6 +75,8 @@ export const capabilityUnits: Record<ModelCapability, readonly PriceUnit[]> = {
   ...Object.fromEntries(Object.keys(audioLabels).map(key => [key, ["spec"]])) as Record<AudioKey, PriceUnit[]>,
   chat: ["tokens"],
   image_generation: ["images", "spec"],
+  video_generation: ["seconds"],
+  video_edit: ["requests"],
   image_edit: ["images", "spec"],
   embedding: ["tokens", "requests"],
   rerank: ["requests", "tokens"],
@@ -327,7 +333,7 @@ export function unitLabel(unit: string, unitSize: number) {
   }
   unit = ({ ms: "毫秒", characters: "字符", voices: "个音色", songs: "首" } as Record<string, string>)[unit] ?? unit;
   if (unit === "spec") return "按规格";
-  const base = unit === "tokens" ? "Token" : unit === "images" ? "张" : unit === "requests" ? "次" : unit;
+  const base = unit === "seconds" ? "秒" : unit === "tokens" ? "Token" : unit === "images" ? "张" : unit === "requests" ? "次" : unit;
   return unitSize > 1 ? `每 ${unitSize.toLocaleString()} ${base}` : `每${base}`;
 }
 

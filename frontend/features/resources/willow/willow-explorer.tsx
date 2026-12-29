@@ -92,7 +92,7 @@ function readDeepLink(
  * Returns:
  *   资源库界面；两种模式的视觉与交互保持一致，差别只在上面这些语义。
  */
-export function WillowExplorer({ select }: { select?: (item: api.ResourceFile) => Promise<void> } = {}) {
+export function WillowExplorer({ select, accept }: { accept?: (item: api.DirectItem) => boolean; select?: (item: api.ResourceFile) => Promise<void> } = {}) {
   const picking = Boolean(select);
   // data 只在这里创建一次：换了新数组会让 SVAR 重建整棵树并丢掉已加载的分页。
   const [tree] = useState<IEntity[]>([]);
@@ -181,7 +181,7 @@ export function WillowExplorer({ select }: { select?: (item: api.ResourceFile) =
           target.lazy = append;
           await directory.exec("provide-data", {
             id: toId(path),
-            data: listing.items.map((item) => ({
+            data: (accept ? listing.items.filter(item => item.kind === "directory" || accept(item)) : listing.items).map((item) => ({
               id: toId(item.path),
               type: item.kind === "directory" ? "folder" : "file",
               lazy: item.kind === "directory",
@@ -206,7 +206,7 @@ export function WillowExplorer({ select }: { select?: (item: api.ResourceFile) =
         setBusy(null);
       }
     },
-    [refreshPager],
+    [accept, refreshPager],
   );
 
   /** 读取指定的若干层；已不在树里的路径跳过。 */
@@ -318,7 +318,7 @@ export function WillowExplorer({ select }: { select?: (item: api.ResourceFile) =
           directory.getStores().data.setState({ mode: "search", search: next.query });
           await directory.exec("provide-data", {
             id: "/",
-            data: listing.items.map((item) => ({
+            data: (accept ? listing.items.filter(item => item.kind === "directory" || accept(item)) : listing.items).map((item) => ({
               id: toId(item.path),
               type: item.kind === "directory" ? "folder" : "file",
               lazy: false,
@@ -340,7 +340,7 @@ export function WillowExplorer({ select }: { select?: (item: api.ResourceFile) =
       // 应用完再放开：set-path 触发的 request-data 已经走完，不会被回写成裸路径。
       applying.current = false;
     }
-  }, [loadFolder, picking]);
+  }, [accept, loadFolder, picking]);
   applyLocationRef.current = (next) => { void applyLocation(next); };
 
   /**
@@ -539,7 +539,7 @@ export function WillowExplorer({ select }: { select?: (item: api.ResourceFile) =
         directory.getStores().data.setState({ mode: "search", search: keyword });
         await directory.exec("provide-data", {
           id: "/",
-          data: listing.items.map((item) => ({
+          data: (accept ? listing.items.filter(item => item.kind === "directory" || accept(item)) : listing.items).map((item) => ({
             id: toId(item.path),
             type: item.kind === "directory" ? "folder" : "file",
             lazy: false,
@@ -557,7 +557,7 @@ export function WillowExplorer({ select }: { select?: (item: api.ResourceFile) =
         setBusy(null);
       }
     },
-    [currentPath, loadFolder],
+    [accept, currentPath, loadFolder],
   );
 
   // 写入成功后清掉旧的成功提示，避免用户把上一条结果误当成新结果。

@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { Star, Download, Pencil, ImagePlus, Columns2, LoaderCircle } from "lucide-react";
+import { Film, Star, Download, Pencil, ImagePlus, Columns2, LoaderCircle } from "lucide-react";
 import { Dialog } from "../../components/ui/dialog";
 import { downloadFile, request } from "../../lib/http/api";
 import { GeneratedImagePreview } from "./generated-image-preview";
@@ -80,6 +80,7 @@ export function StudioBoard({ account, tasks, update, filter, setFilter, disable
         {file && <>
           <button title="编辑图片" aria-label="编辑图片" disabled={disabled} onClick={() => { setCompare(false); edit(file); }}><Pencil size={15}/></button>
           {canEdit && <button title="用作参考图" aria-label="用作参考图" disabled={disabled} onClick={() => { setCompare(false); onReference(file); }}><ImagePlus size={16}/></button>}
+          <Link title="生成视频" aria-label="生成视频" href={`/video-studio?file=${encodeURIComponent(file.id)}&version=${file.version}&revision=${encodeURIComponent(file.revision ?? "")}`}><Film size={15}/></Link>
           <button title="下载原图" aria-label="下载原图" onClick={async () => {
             setError("");
             try { await downloadFile(`/resources/${file.id}/download`, file.path.split("/").at(-1) || "图片"); }

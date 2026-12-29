@@ -7,7 +7,7 @@ from sqlalchemy import String, case, cast, or_, select
 from sqlalchemy.orm import aliased
 
 from app.models import (BillingSnapshot, Conversation, ConversationExecution, ConversationTitleTask, Document,
-                        ImageTask, IngestionJob, KnowledgeBase, LLMProviderConfig, ModelCallUsage,
+                        VideoTask, ImageTask, IngestionJob, KnowledgeBase, LLMProviderConfig, ModelCallUsage,
                         ModelUsageRequest, SiteAuditEvent, SiteModelProvider, ThinkingTest)
 
 FINISHED_IMAGE_TASKS = ("completed", "partial", "failed", "cancelled", "uncertain", "save_failed")
@@ -141,6 +141,9 @@ def mapping_removal_blockers(db, mapping_id: UUID, *, viewer_id: UUID | None = N
             add("active_embedding_index", identifier, state=status, active=("READY",), invalid=invalid,
                 library=library, account=account)
 
+    for identifier, status in db.execute(select(VideoTask.id, VideoTask.status).where(
+            VideoTask.mapping_id == mapping_id, VideoTask.status.not_in(("completed", "failed", "cancelled")))):
+        add("video_task", identifier, state=status, active=("queued", "submitting", "running", "saving"))
     from app.models import AudioTask
     for identifier, status in db.execute(select(AudioTask.id, AudioTask.status).where(
             AudioTask.status.in_(("queued", "running", "checking", "uncertain", "saving", "save_failed")),

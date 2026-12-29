@@ -76,6 +76,8 @@ export function normalizePriceDraft(source: ModelPrices): ModelPrices {
     }
   }
   if (source.embedding) prices.embedding = normalizeBlankTokenRate(source.embedding);
+  if (source.video_generation) prices.video_generation = source.video_generation;
+  if (source.video_edit) prices.video_edit = source.video_edit;
   if (source.rerank) prices.rerank = normalizeBlankTokenRate(source.rerank);
   // 回读的空规格数组与切换草稿对齐，避免切回原方式被误判为改价。
   if (source.image_generation) prices.image_generation = cleanImagePrice(source.image_generation);

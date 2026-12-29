@@ -6,7 +6,7 @@ from pydantic import Field, BaseModel, ConfigDict
 AudioCapability = Literal["speech_synthesis", "speech_recognition", "voice_cloning", "voice_design",
                           "music_generation", "sound_generation", "audio_edit", "audio_separation"]
 AUDIO = get_args(AudioCapability)
-Capability = Literal["chat", "image_generation", "image_edit", "embedding", "rerank", AudioCapability]
+Capability = Literal["chat", "image_generation", "image_edit", "video_generation", "video_edit", "embedding", "rerank", AudioCapability]
 
 
 class AudioProtocol(BaseModel):

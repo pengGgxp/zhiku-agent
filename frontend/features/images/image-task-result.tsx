@@ -11,7 +11,7 @@ import "./image-tasks.css";
 export type ImageTaskResult = {
   batch?: string;
   task_id: string; status: string; terminal: boolean; summary: string; credits: string;
-  cancel_requested: boolean; files: { id: string; path: string; version: number }[];
+  cancel_requested: boolean; files: { id: string; path: string; version: number; revision?: string }[];
   updated_at?: string;
 };
 

@@ -26,6 +26,7 @@ export type RemovalBlockerCode =
   | "ingestion_job"
   | "chat_execution"
   | "image_task"
+  | "video_task"
   | "thinking_test"
   | "paid_probe"
   | "title_task"
@@ -95,6 +96,7 @@ export function blockerLabel(code: string): string {
     ingestion_job: "排队或处理中的摄取任务",
     chat_execution: "正在进行的对话",
     image_task: "正在进行的图片生成",
+    video_task: "尚未完成的视频任务",
     thinking_test: "正在进行的思考测试",
     paid_probe: "正在进行的付费能力探测",
     title_task: "正在生成的会话标题",
@@ -115,6 +117,7 @@ export function blockerAction(code: string): string {
     ingestion_job: "等待任务结束，或先取消这些任务",
     chat_execution: "等待这些对话结束",
     image_task: "等待这些图片生成结束",
+    video_task: "请先完成视频任务或核对异常结果",
     thinking_test: "等待这些思考测试结束",
     paid_probe: "等待这次探测结束",
     title_task: "等待标题生成结束",

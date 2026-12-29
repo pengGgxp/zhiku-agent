@@ -22,7 +22,7 @@ from app.model_catalog.removal_blockers import (
 from app.models import (
     AudioTask,
     BillingSnapshot, CatalogModel, CatalogModelSource, ContextOperation, Conversation, ConversationExecution,
-    ConversationTitleTask, Document, DocumentStatus, ImageModelSettings, ImageTask, IngestionJob, JobState,
+    ConversationTitleTask, Document, DocumentStatus, ImageModelSettings, ImageTask, VideoTask, IngestionJob, JobState,
     LLMProviderConfig, ModelBillingSettings, ModelConnection, ModelUsageRequest, SearchModelSettings,
     SiteAuditEvent, SiteModelProvider, ThinkingTest, UsagePolicy, UserModelPolicy,
 )
@@ -34,7 +34,7 @@ RESET_VERSION = 1
 _LOCK_TABLES = sorted({model.__tablename__ for model in (
     AudioTask,
     BillingSnapshot, CatalogModel, CatalogModelSource, ContextOperation, Conversation, ConversationExecution,
-    ConversationTitleTask, Document, ImageModelSettings, ImageTask, IngestionJob, LLMProviderConfig,
+    ConversationTitleTask, Document, ImageModelSettings, ImageTask, VideoTask, IngestionJob, LLMProviderConfig,
     ModelBillingSettings, ModelConnection, ModelUsageRequest, SearchModelSettings, SiteAuditEvent,
     SiteModelProvider, ThinkingTest, UsagePolicy, UserModelPolicy,
 )})
@@ -59,6 +59,7 @@ def _blockers(db, now):
             _not_finished(ConversationTitleTask.status, FINISHED_TITLES)),
         "context_operations": select(ContextOperation.request_id).where(
             _not_finished(ContextOperation.status, ("completed", "failed", "interrupted", "cancelled"))),
+        "video_tasks": select(VideoTask.id).where(VideoTask.status.not_in(("completed", "failed", "cancelled"))),
         "audio_tasks": select(AudioTask.id).where(AudioTask.request["operation"].as_string() == "generate",
             AudioTask.status.not_in(("completed", "cancelled", "failed"))),
         "image_tasks": select(ImageTask.id).where(or_(

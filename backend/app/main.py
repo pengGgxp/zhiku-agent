@@ -53,6 +53,7 @@ from .identity.wechat_auth import router as wechat_auth_router
 from .images.routes import router as image_tasks_router
 from .audio.routes import router as audio_router
 from .images.studio import router as image_studio_router
+from .videos.studio import router as video_studio_router
 from .knowledge.ingestion import failures as document_failures
 from .knowledge.ingestion.uploads import router as document_uploads_router
 from .knowledge.routes import router as knowledge_router
@@ -252,6 +253,7 @@ app.include_router(suggestions_router)
 app.include_router(image_tasks_router)
 app.include_router(audio_router)
 app.include_router(image_studio_router)
+app.include_router(video_studio_router)
 app.include_router(cloud_computer_router)
 app.include_router(cloud_preview_router)
 app.include_router(admin_router)

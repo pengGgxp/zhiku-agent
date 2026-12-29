@@ -355,9 +355,14 @@ def detail(identifier: UUID, db=Depends(get_db), access: Access=Depends(get_acce
 
 @router.api_route("/{identifier}/download", methods=["GET", "HEAD"])
 def download(identifier: UUID, request: Request, version: int | None = Query(None, ge=1),
+        revision: str | None = None,
         preview: bool = False, db=Depends(get_db), access: Access=Depends(get_access)):
     from app.files.downloads import download_response
     row, selected = workspace_files.resolve_input(db, access, {"id": str(identifier)})
+    if revision is not None:
+        from app.files.operations import file_revision
+        if revision != file_revision(row):
+            raise HTTPException(409, "文件已更新，请重新选择")
     # Active HTML/SVG/JavaScript are always attachments, never same-origin executable previews.
     inline = preview and (selected.content_type in {"image/png", "image/jpeg", "image/webp", "application/pdf"}
         or selected.content_type.startswith("text/plain"))
