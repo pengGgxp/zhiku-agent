@@ -13,7 +13,7 @@ export type DisplayBlock = { id: string; type: "text"; text: string; stage?: "pe
   | { id: string; type: "thinking"; round: number; status: string; text?: string };
 export type ToolEvent = {
   audio_task?: { work_id: string; task_id: string };
-  work_change?: import("../workspace/work-reference").WorkReference;
+  work_change?: import("../workspace/work-reference").WorkReference & { created?: boolean };
   call_id: string; execution_id?: string; name: string; label: string; kind: string; status: string;
   outcome?: "success" | "feedback" | "blocked" | "failed" | "uncertain";
   summary?: string; result_count?: number;

@@ -21,15 +21,21 @@
   padding: 8px 12px;
   gap: 4px;
 }
-.work-toolbar { border-bottom: 1px solid var(--line); }
-.work-toolbar h2 {
-  margin: 0;
+.work-editor[hidden] { display: none; }
+.work-toolbar { border-bottom: 1px solid var(--line); min-width: 0; }
+.work-tabs {
+  display: flex;
   flex: 1;
-  font-size: 14px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  min-width: 0;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: thin;
 }
+.work-tabs > div { display: flex; flex: none; align-items: center; border-radius: 8px; color: var(--muted); }
+.work-tabs > div[data-active=true], .work-toolbar > button[aria-pressed=true] { background: var(--brand-soft); color: var(--ink); }
+.work-tabs span { max-width: 168px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.work-tabs > div button { color: inherit; }
+.work-tabs > div button:first-child { padding-left: 12px; }
 .work-toolbar button, .work-chat-tools button {
   display: inline-flex;
   align-items: center;
@@ -62,8 +68,10 @@
 .work-surface[data-layout="hidden"] > .chat-main { display: none; }
 .work-surface .chat-main > .composer-area { padding: 0 10px 10px; }
 .work-surface .composer-meta { display: none; }
-@container work (width < 840px) {
+@media (width < 1064px) {
   .work-toolbar .work-layout { display: none; }
+}
+@container work (width < 840px) {
   .work-surface:not([data-layout="hidden"]) > .work-editor > .work-body { padding-bottom: 175px; }
 }
 @container work (width >= 840px) {

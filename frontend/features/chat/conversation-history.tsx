@@ -157,7 +157,8 @@ export function ConversationHistory({ children, items, selected, onSelect, onRen
   </>;
 }
 
-export function ConversationSearch({ libraries, onSelect, onClose }: {
+export function ConversationSearch({ libraries, onSelect, onClose, recent }: {
+  recent?: HistoryItem[];
   libraries?: { id: string; name: string }[]; onSelect: (id: string, message?: string) => void; onClose: () => void;
 }) {
   const [options, setOptions] = useState<{ id: string; name: string }[]>([]);
@@ -180,6 +181,8 @@ export function ConversationSearch({ libraries, onSelect, onClose }: {
   const [hoveredResult, setHoveredResult] = useState<string | null>(null);
   const requestEpoch = useRef(0);
   const results = useRef<HTMLDivElement>(null);
+  const items = !query.trim() && recent
+    ? recent.map(item => ({ ...item, message_id: null, snippet: "" })) : page.items;
   useEffect(() => { setCursor(null); setActive(0); setPage({ items: [], next_cursor: null }); }, [query, period, library, attachments]);
   useEffect(() => {
     const controller = new AbortController();
@@ -206,18 +209,18 @@ export function ConversationSearch({ libraries, onSelect, onClose }: {
   return <Modal title="搜索对话" onClose={onClose} wide initialFocusSelector='input[type="search"]'><div className="conversation-search-panel" onKeyDown={event => {
     // 筛选浮层经 Portal 渲染，键盘事件仍会沿 React 树冒泡到这里；只处理面板自身的按键。
     if (event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return;
-    if (event.nativeEvent.isComposing || !page.items.length) return;
+    if (event.nativeEvent.isComposing || !items.length) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault(); setHoveredResult(null);
-      setActive(value => Math.max(0, Math.min(page.items.length - 1, value + (event.key === "ArrowDown" ? 1 : -1))));
+      setActive(value => Math.max(0, Math.min(items.length - 1, value + (event.key === "ArrowDown" ? 1 : -1))));
     }
     if (event.key === "Enter" && event.target instanceof HTMLInputElement && event.target.type === "search") {
-      event.preventDefault(); const item = page.items[active]; onSelect(item.id, item.message_id ?? undefined);
+      event.preventDefault(); const item = items[active]; if (item) onSelect(item.id, item.message_id ?? undefined);
     }
   }}>
     <label className="conversation-search-input"><Search size={18} aria-hidden="true" /><input type="search" maxLength={200}
       placeholder="查找标题或聊天内容" aria-label="查找标题或聊天内容" value={query} onChange={event => setQuery(event.target.value)}
-      aria-controls="conversation-search-results" aria-activedescendant={page.items[active] ? `search-${page.items[active].id}` : undefined} />
+      aria-controls="conversation-search-results" aria-activedescendant={items[active] ? `search-${items[active].id}` : undefined} />
       {busy && <Loader2 size={16} className="spin" aria-label="正在搜索" />}</label>
     <div className="conversation-search-filters" role="group" aria-label="筛选条件">
       <FilterMenu label="时间范围" icon={<CalendarDays size={14} aria-hidden="true" />} value={period}
@@ -231,10 +234,10 @@ export function ConversationSearch({ libraries, onSelect, onClose }: {
     </div>
     <div className="conversation-search-results" id="conversation-search-results" ref={results}>
       {error && <div role="alert" className="search-state">{error}<button className="secondary" onClick={() => setAttempt(value => value + 1)}>重试</button></div>}
-      {!query.trim() && <p className="search-state">找回之前聊过的内容</p>}
+      {!query.trim() && !items.length && <p className="search-state">{recent ? "暂无最近对话" : "找回之前聊过的内容"}</p>}
       {!!query.trim() && !busy && !error && !page.items.length && <p className="search-state">没有找到相关对话</p>}
-      <SelectionHighlight value={hoveredResult ?? (page.items[active] ? `result:${page.items[active].id}` : null)} onValueChange={setHoveredResult}>
-        {page.items.map((item, index) => <SelectionHighlightItem key={item.id} value={`result:${item.id}`}>
+      <SelectionHighlight value={hoveredResult ?? (items[active] ? `result:${items[active].id}` : null)} onValueChange={setHoveredResult}>
+        {items.map((item, index) => <SelectionHighlightItem key={item.id} value={`result:${item.id}`}>
           <button data-search-result id={`search-${item.id}`} className={active === index ? "active" : ""} title={item.title}
             onFocus={() => setActive(index)} onClick={() => onSelect(item.id, item.message_id ?? undefined)}>
             <span className="search-result-heading"><strong>{item.title}</strong><time>{new Date(item.updated_at).toLocaleDateString()}</time></span>

@@ -27,14 +27,15 @@ import type { Conversation } from "./conversation-types";
 import { useConversationHistory } from "./use-conversation-history";
 import { useConversationInspector } from "./conversation-inspector";
 import { ApiError, request, streamRequest } from "../../lib/http/api";
-import { InlineConversationTitle } from "./conversation-history";
+import { ConversationSearch, InlineConversationTitle } from "./conversation-history";
 import { useAuth } from "../auth/session";
 import { listPublicModels, type PublicModelList } from "../../lib/unified-models";
 import { ConversationNavigation, updateConversation } from "./conversation-navigation";
 import { generationPhase } from "./generation-phase";
 import { WorkspaceNavigation, useWorkspaceInspector } from "../workspace/workspace-shell";
-import { WorkSurface, useWorkSurface, type WorkspaceWork } from "../workspace/work-surface";
-import { latestWorkChange, type WorkReference } from "../workspace/work-reference";
+import { WorkSurface, useWorkSurface } from "../workspace/work-surface";
+import { latestWorkChange, type WorkMention } from "../workspace/work-reference";
+import { audioWork } from "../audio/handoff";
 import { WorkspaceHeader, WorkspaceSkeleton } from "../workspace/workspace-header";
 import { useUiStore } from "../workspace/ui-store";
 import { AnimatePresence, Motion, springPress, springToast } from "../../components/ui/motion";
@@ -122,7 +123,6 @@ export type ReaderChat = {
 };
 
 export function ChatWorkspace({
-  initialWork,
   reader,
   libraries,
   conversationId,
@@ -130,7 +130,6 @@ export function ChatWorkspace({
   libraryLoading,
   libraryError,
 }: {
-  initialWork?: WorkspaceWork;
   reader?: ReaderChat;
   libraries: Library[];
   conversationId: string | null;
@@ -142,19 +141,28 @@ export function ChatWorkspace({
   const { session } = useAuth();
   const inspector = useWorkspaceInspector();
   const workScope = (id: string | null) => JSON.stringify([session?.user.id, id, libraryId]);
-  const surface = useWorkSurface(workScope(conversationId), initialWork);
-  const workOpen = !!surface.work;
+  const searchParams = useSearchParams();
+  const assist = !reader && !libraryId && !conversationId ? searchParams.get("assist") : null;
+  const account = session.user.id;
+  const surface = useWorkSurface(workScope(conversationId) + (assist ?? ""),
+    !reader && conversationId ? `work-scene:${account}:${conversationId}` : "",
+    item => item.kind === "audio" ? audioWork(account, item.id) : undefined);
+  const workOpen = !!surface.work && surface.layout !== "chat";
   useLayoutEffect(() => {
     if (!workOpen) return;
     inspector.setWorkOpen(true);
     return () => inspector.setWorkOpen(false);
   }, [workOpen, inspector.setWorkOpen]);
   const [conversation, setConversation] = useState<Conversation | null>(null);
-  const [referenceOverride, setReferenceOverride] = useState<WorkReference | null>();
-  const target = referenceOverride === undefined ? surface.reference : referenceOverride ?? undefined;
+  const [mention, setMention] = useState<WorkMention>();
+  const [choosing, setChoosing] = useState(false);
+  const transferTo = useRef<string | null>(null);
   useLayoutEffect(() => {
-    setReferenceOverride(undefined);
-  }, [conversationId, surface.work, surface.reference?.segment, surface.reference?.start, surface.reference?.end]);
+    if (!conversationId || transferTo.current !== conversationId) return;
+    transferTo.current = null;
+    surface.show("split");
+  }, [conversationId]);
+  const target = mention?.reference;
   const change = useMemo(() => conversation?.id === conversationId
     ? latestWorkChange(surface.work, conversation.messages) : undefined, [conversation, conversationId, surface.work]);
   const taskId = useMemo(() => surface.work && conversation?.id === conversationId
@@ -233,7 +241,7 @@ export function ChatWorkspace({
   const restoredModelFor = useRef<string | null>(null);
   const cache = useRef(new Map<string, Conversation>());
   const draftPrefix = `rag-chat-draft:${session.user.id}:`;
-  const draftRouteKey = draftPrefix + (conversationId ?? (initialWork ? `work:${initialWork.kind}:${initialWork.id}`
+  const draftRouteKey = draftPrefix + (conversationId ?? (assist ? `assist:${assist}`
     : reader?.extension ? `extension:${reader.extension.key}`
     : reader?.resources ? `resources:${reader.resources.map(r => r.id).join(",")}` : reader ? `reader:${reader.documents.map(d=>d.id).join(",")}` : libraryId ? `new-library:${libraryId}` : "new"));
   const draftLibrary = libraryId ? libraries.find(item => item.id === libraryId && item.status !== "archived") : undefined;
@@ -245,13 +253,13 @@ export function ChatWorkspace({
   const draftReady = useRef(false);
   const draftSending = useRef(false);
   const cacheScope = useRef(draftPrefix);
-  const liveDraft = useRef({ text: question, mentions: documentMentions, attachments: attachments.ready, scroll: 0, follow: true });
-  liveDraft.current = { text: question, mentions: documentMentions,
+  const liveDraft = useRef({ mention, text: question, mentions: documentMentions, attachments: attachments.ready, scroll: 0, follow: true });
+  liveDraft.current = { mention, text: question, mentions: documentMentions,
     attachments: attachments.ready.filter(item => !!item.resource_id), scroll: scrollArea.current?.scrollTop ?? 0, follow: follow.current };
   function restoreHeld(entries: HeldInput[], prepend = false) {
     const first = entries[0]?.workReference;
-    setReferenceOverride(entries.every(item => JSON.stringify(item.workReference) === JSON.stringify(first))
-      ? first ?? null : null);
+    setMention(first && entries.every(item => JSON.stringify(item.workReference) === JSON.stringify(first))
+      ? { reference: first, label: "音频作品" } : undefined);
     const draft = liveDraft.current;
     const { text, mentions } = mergeHeldText(draft, entries, prepend);
     liveDraft.current = { ...draft, text, mentions };
@@ -267,7 +275,6 @@ export function ChatWorkspace({
       report(new Error(rejection.error));
     }
   }
-  const searchParams = useSearchParams();
   const targetMessage = searchParams.get("message");
   const [highlightedMessage, setHighlightedMessage] = useState<string | null>(null);
   function saveDraft() {
@@ -282,7 +289,7 @@ export function ChatWorkspace({
   persistDraft.current = saveDraft;
   useEffect(() => {
     if (draftKey.current === draftRouteKey) saveDraft();
-  }, [question, documentMentions, attachments.ready.map(item => item.id).join(",")]);
+  }, [question, mention, documentMentions, attachments.ready.map(item => item.id).join(",")]);
   useEffect(() => {
     const save = () => persistDraft.current();
     window.addEventListener("pagehide", save);
@@ -443,7 +450,9 @@ export function ChatWorkspace({
         text += token + " ";
       }
     }
-    liveDraft.current = { text, mentions,
+    setChoosing(false);
+    setMention(draft?.mention);
+    liveDraft.current = { text, mentions, mention: draft?.mention,
       attachments: Array.isArray(draft?.attachments) ? draft.attachments : [],
       scroll: draft?.scroll ?? 0, follow: draft?.follow ?? true };
     setQuestion(text);
@@ -595,10 +604,8 @@ export function ChatWorkspace({
   }, [conversation?.id, conversation?.title_source, conversation?.title_task_status, conversation?.active_request_id, asking, refreshList]);
 
   function newChat() {
-    setReferenceOverride(undefined);
-    surface.close();
     saveDraft();
-    if (libraryId || (initialWork && !conversationId)) {
+    if (libraryId || assist) {
       setDraftExtensions(null);
       setSidebar(false);
       router.push("/?chat=1", { scroll: false });
@@ -614,9 +621,10 @@ export function ChatWorkspace({
     setConversationError("");
     setLoading(false);
     setQuestion("");
+    setMention(undefined);
     setDocumentMentions([]);
     draftKey.current = draftPrefix + "new";
-    liveDraft.current = { text: "", mentions: [], attachments: [], scroll: 0, follow: true };
+    liveDraft.current = { mention: undefined, text: "", mentions: [], attachments: [], scroll: 0, follow: true };
     try { sessionStorage.removeItem(draftKey.current); } catch { /* Optional persistence. */ }
     setAsking(false);
     setSidebar(false);
@@ -683,10 +691,10 @@ export function ChatWorkspace({
     const mentions = documentMentions.map(item => ({ ...item, start: item.start - leading, end: item.end - leading }));
     const entry: HeldInput = { id: crypto.randomUUID(), text, turn: mode === "steer" ? turn : undefined,
       attachments: attachments.ready, mentions, workReference: target };
-    setReferenceOverride(undefined);
+    setMention(undefined);
     setQuestion("");
     setDocumentMentions([]);
-    liveDraft.current = { ...liveDraft.current, text: "", mentions: [], attachments: [] };
+    liveDraft.current = { ...liveDraft.current, mention: undefined, text: "", mentions: [], attachments: [] };
     attachments.reset(false);
     if (mode === "interrupt") {
       await stop(entry);
@@ -854,11 +862,18 @@ export function ChatWorkspace({
           }
           if (epoch.current !== currentEpoch || controller.signal.aborted)
             return;
+          if (!reader && name === "tool_result") {
+            const event = data as ToolEvent;
+            const created = event.work_change;
+            if (event.status === "completed" && created?.kind === "audio" && created.created) {
+              surface.open(audioWork(account, created.work_id));
+            }
+          }
           if (name === "submitted") {
             if (queued) setHeld(items => items.filter(item => item.id !== queued.id));
             else {
               draftSending.current = false;
-              setReferenceOverride(undefined);
+              setMention(value => value?.reference === reference ? undefined : value);
               setDocumentMentions([]);
               attachments.reset(false);
             }
@@ -1115,9 +1130,28 @@ export function ChatWorkspace({
         </Tooltip>
       } />
       </>}
-      <WorkSurface surface={{ ...surface, change, taskId, embedded: !!reader, close: () => {
-        surface.close();
-        if (initialWork && !conversationId) router.replace("/?chat=1", { scroll: false });
+      {choosing && mention && <ConversationSearch libraries={libraries} recent={history.conversations} onClose={() => setChoosing(false)} onSelect={id => {
+        setChoosing(false);
+        try {
+          const key = draftPrefix + id;
+          const saved = JSON.parse(sessionStorage.getItem(key) || "{}");
+          if (saved.mention) throw Error("该对话草稿已引用其他作品，请先处理原引用。");
+          const merged = mergeHeldText({ text: saved.text ?? "", mentions: saved.mentions ?? [] },
+            [{ id, text: question, mentions: documentMentions }], false);
+          sessionStorage.setItem(key, JSON.stringify({ ...saved, ...merged, mention,
+            attachments: [...(saved.attachments ?? []), ...attachments.ready] }));
+          attachments.reset(false);
+          setQuestion("");
+          setDocumentMentions([]);
+          setMention(undefined);
+          transferTo.current = id;
+          router.push(`/?conversation=${encodeURIComponent(id)}`, { scroll: false });
+        } catch (error) { report(error); }
+      }}/>}
+      <WorkSurface surface={{ ...surface, change, taskId, embedded: !!reader, mention: value => {
+        setMention(value);
+        if (surface.layout === "hidden") surface.show("floating");
+        requestAnimationFrame(() => composerInput.current?.focus());
       } }} starting={starting && !reader} running={running}>
         {conversationError && <div className="workspace-request-error" role="alert">
           <CircleAlert size={16} /><span>{conversationError}</span>
@@ -1220,11 +1254,15 @@ export function ChatWorkspace({
               else void send();
             }}
           >
-            {target && <button type="button" className="text-button work-reference" onClick={() => setReferenceOverride(null)}
-              aria-label="取消本条消息的作品引用">
-              <span>{target.work_id === surface.work?.id ? surface.work.title : `作品 ${target.work_id.slice(0, 8)}`}</span>
-              {target.start != null ? " · 已选文字" : target.segment ? " · 已选片段" : ""} · v{target.version} <X size={14}/>
-            </button>}
+            {mention && target && <div className="work-reference">
+              <button type="button" className="text-button" title={mention.label}
+                onClick={() => surface.open(audioWork(account, target.work_id, target.segment, target.task_id))}>
+                <span>{mention.label}</span> · v{target.version}</button>
+              <button type="button" aria-label="取消本条消息的作品引用" onClick={() => setMention(undefined)}><X size={14}/></button>
+              {!conversationId && !conversation && <button type="button" className="text-button"
+                disabled={asking || attachments.blocked}
+                onClick={() => setChoosing(true)}>选择已有对话</button>}
+            </div>}
             <DraftAttachments items={attachments.items} disabled={draftReferencesDisabled} modes={draftMedia.modes}
               onRemove={attachments.remove} onRetry={item => void attachments.retry(item)} />
             {attachments.limitError && <p className="chat-attachment-warning" role="alert">{attachments.limitError}</p>}

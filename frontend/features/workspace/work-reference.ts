@@ -1,11 +1,20 @@
 export type WorkReference = {
   kind: "audio";
   work_id: string;
+  task_id?: string;
   version: number;
   segment?: string;
   start?: number;
   end?: number;
 };
+
+export type WorkMention = { reference: WorkReference; label: string };
+
+export function stageWork(account: string, mention: WorkMention) {
+  const token = crypto.randomUUID();
+  sessionStorage.setItem(`rag-chat-draft:${account}:assist:${token}`, JSON.stringify({ mention }));
+  return `/?chat=1&assist=${token}`;
+}
 
 export function latestWorkChange(work: { kind: string; id: string } | undefined,
   messages: { tool_events?: { status: string; work_change?: WorkReference }[] }[]) {

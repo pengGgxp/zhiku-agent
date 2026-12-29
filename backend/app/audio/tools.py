@@ -47,6 +47,8 @@ def change(db, access, payload, *, runtime, agent_tool_execution_id=None, **_):
     if isinstance(payload, records.Script):
         result = records.save_script(db, access.user_id, payload, "agent")
         result["work_change"] = {"kind": "audio", "work_id": result["work_id"], "version": result["version"]}
+        if payload.work_id is None:
+            result["work_change"]["created"] = True
         return result
     if isinstance(payload, records.Edit):
         result = records.edit(db, access.user_id, payload, "agent")

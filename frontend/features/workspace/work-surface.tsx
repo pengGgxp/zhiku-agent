@@ -1,8 +1,9 @@
 "use client";
 
 import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { WorkReference } from "./work-reference";
-import { ChevronDown, ChevronUp, Maximize2, MessageCircle, PanelsTopLeft, X } from "lucide-react";
+import type { WorkMention, WorkReference } from "./work-reference";
+import { closeTab, openTab, readScene, saveScene, type Layout, type WorkIdentity } from "./work-scene";
+import { ChevronDown, ChevronUp, Maximize2, MessageCircle, PanelsTopLeft, PanelRightClose, X } from "lucide-react";
 import "./work-surface.css";
 
 export type WorkspaceWork = {
@@ -12,47 +13,50 @@ export type WorkspaceWork = {
   editor: ReactNode;
 };
 
-type Layout = "split" | "floating" | "hidden";
-type Entry = { scope: string; work: WorkspaceWork; layout: Layout; expanded: boolean; reference?: WorkReference };
-
-// 首次发送只改变会话标识，不重新装载独立创作中的编辑器。
-export function useWorkSurface(scope: string, initialWork?: WorkspaceWork) {
-  const [entry, setEntry] = useState<Entry | null>(() => initialWork
-    ? { scope, work: initialWork, layout: "hidden", expanded: false } : null);
+export function useWorkSurface(scope: string, storageKey: string, resolve: (item: WorkIdentity) => WorkspaceWork | undefined) {
+  const [entry, setEntry] = useState(() => ({ scope, scene: readScene(storageKey, resolve) }));
   const adopted = useRef<string | null>(null);
-  const active = entry && (entry.scope === scope || adopted.current === scope) ? entry : null;
+  const scene = entry.scene;
   useLayoutEffect(() => {
-    if (adopted.current === scope) {
+    if (entry.scope !== scope) {
+      const next = adopted.current === scope ? scene : readScene(storageKey, resolve);
       adopted.current = null;
-      setEntry(old => old && { ...old, scope });
-    } else if (entry && entry.scope !== scope) {
-      adopted.current = null;
-      setEntry(null);
+      setEntry({ scope, scene: next });
+    } else {
+      saveScene(storageKey, scene);
     }
-  }, [scope, entry]);
+  }, [scope, storageKey, entry]);
 
-  const publish = useCallback((reference: WorkReference | undefined, title?: string) => {
-    setEntry(old => old && (!reference || (old.work.id === reference.work_id && old.work.kind === reference.kind))
-      ? { ...old, reference, work: title && title !== old.work.title ? { ...old.work, title } : old.work } : old);
+  const publishTitle = useCallback((kind: string, id: string, title: string) => {
+    setEntry(old => {
+      const tabs = old.scene.tabs.map(tab => tab.kind === kind && tab.id === id ? { ...tab, title } : tab);
+      return { ...old, scene: { ...old.scene, tabs } };
+    });
+  }, []);
+  const open = useCallback((work: WorkspaceWork) => {
+    setEntry(old => {
+      const next = openTab(old.scene, work);
+      const tabs = next.tabs.map((tab, index) => index === next.active ? { ...tab, editor: work.editor } : tab);
+      return { ...old, scene: { ...next, tabs, layout: "split" } };
+    });
   }, []);
   return {
-    publish,
-    reference: active?.reference,
-    work: active?.work,
-    layout: active?.layout,
-    expanded: active?.expanded,
-    adopt(nextScope: string) { if (active) adopted.current = nextScope; },
-    open(work: WorkspaceWork) {
-      setEntry({ scope, work, layout: "split", expanded: false });
+    publishTitle, open, ...scene,
+    work: scene.tabs[scene.active],
+    adopt(nextScope: string) { adopted.current = nextScope; },
+    select(index: number) {
+      setEntry(old => ({ ...old, scene: { ...old.scene, active: index,
+        layout: old.scene.layout === "chat" ? "split" : old.scene.layout } }));
     },
-    close() { adopted.current = null; setEntry(null); },
+    close(index: number) { setEntry(old => ({ ...old, scene: closeTab(old.scene, index) })); },
     show(layout: Layout, expanded = false) {
-      setEntry(old => old && { ...old, layout, expanded });
+      setEntry(old => ({ ...old, scene: { ...old.scene, layout, expanded } }));
     },
   };
 }
 
-type Surface = ReturnType<typeof useWorkSurface> & { change?: WorkReference; taskId?: string; embedded?: boolean };
+type Surface = ReturnType<typeof useWorkSurface> & { change?: WorkReference; taskId?: string; embedded?: boolean;
+  mention: (value: WorkMention) => void };
 const WorkContext = createContext<Surface | null>(null);
 export function useWorkspaceWork() { return useContext(WorkContext); }
 
@@ -61,7 +65,7 @@ export function WorkSurface({ surface, children, starting, running }: {
 }) {
   const { work, layout, expanded, show } = surface;
   const chat = useRef<HTMLDivElement>(null);
-  const title = useRef<HTMLHeadingElement>(null);
+  const title = useRef<HTMLButtonElement>(null);
   const key = work && JSON.stringify([work.kind, work.id]);
   const previous = useRef(key);
   useLayoutEffect(() => {
@@ -75,9 +79,26 @@ export function WorkSurface({ surface, children, starting, running }: {
     requestAnimationFrame(() => chat.current?.querySelector("textarea")?.focus());
   }
   return <WorkContext.Provider value={surface}>
-    <div className={work ? "work-surface" : "work-passthrough"} data-layout={layout} data-expanded={expanded}>
-      <div ref={chat} className={`chat-main${starting && !work ? " chat-start" : ""}`}>
-        {work && <div className="work-chat-tools">
+    {work && <nav className="work-toolbar" aria-label="工作台标签">
+      <button aria-label="专注对话" title="专注对话" aria-pressed={layout === "chat"} onClick={() => {
+        show("chat"); requestAnimationFrame(() => chat.current?.querySelector("textarea")?.focus());
+      }}><PanelRightClose size={16}/></button>
+      <div className="work-tabs">
+        {surface.tabs.map((tab, index) => <div key={`${tab.kind}:${tab.id}`} data-active={surface.active === index && layout !== "chat"}>
+          <button ref={surface.active === index ? title : undefined} title={tab.title}
+            aria-pressed={surface.active === index && layout !== "chat"} onClick={() => surface.select(index)}>
+            <span>{tab.title}</span></button>
+          <button aria-label={`关闭 ${tab.title}`} onClick={() => surface.close(index)}><X size={14}/></button>
+        </div>)}
+      </div>
+      {layout === "hidden" && <button type="button" onClick={focusChat}><MessageCircle size={16}/>对话</button>}
+      {layout !== "chat" && <button className="work-layout" type="button" onClick={() => show(layout === "split" ? "floating" : "split")}>
+        {layout === "split" ? <><Maximize2 size={16}/>全屏</> : <><PanelsTopLeft size={16}/>分栏</>}
+      </button>}
+    </nav>}
+    <div className={work && layout !== "chat" ? "work-surface" : "work-passthrough"} data-layout={layout} data-expanded={expanded}>
+      <div ref={chat} className={`chat-main${starting && (!work || layout === "chat") ? " chat-start" : ""}`}>
+        {work && layout !== "chat" && <div className="work-chat-tools">
           <button type="button" aria-expanded={expanded} onClick={() => show("floating", !expanded)}>
             {expanded ? <ChevronDown size={16}/> : <ChevronUp size={16}/>}
             {expanded ? "收起消息" : "展开消息"}
@@ -89,16 +110,7 @@ export function WorkSurface({ surface, children, starting, running }: {
         </div>}
         {children}
       </div>
-      {work && <section key={key} className="work-editor" aria-label={work.title}>
-        <div className="work-toolbar">
-          <h2 ref={title} tabIndex={-1}>{work.title}</h2>
-          {layout === "hidden" && <button type="button" onClick={focusChat}>
-            <MessageCircle size={16}/>询问 Agent</button>}
-          <button className="work-layout" type="button" onClick={() => show(layout === "split" ? "floating" : "split")}>
-            {layout === "split" ? <><Maximize2 size={16}/>全屏</> : <><PanelsTopLeft size={16}/>分栏</>}
-          </button>
-          <button type="button" onClick={surface.close}><X size={16}/>返回对话</button>
-        </div>
+      {work && <section key={key} className="work-editor" hidden={layout === "chat"} aria-label={work.title}>
         <div className="work-body">{work.editor}</div>
       </section>}
     </div>
