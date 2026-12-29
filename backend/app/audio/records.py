@@ -115,7 +115,7 @@ def save_script(db, uid, payload, actor="user"):
         db.add(work)
     for line in payload.lines:
         current = work.segments.get(line.segment, {})
-        fields = line.model_dump(mode="json", exclude={"segment", "text"})
+        fields = line.model_dump(mode="json", exclude={"segment", "text"}, exclude_unset=bool(current))
         fields["position"] = current.get("position", len(work.segments))
         if current.get("text") != line.text or any(current.get(k) != v for k, v in fields.items()):
             revise(work, line.segment, line.text, current.get("candidate_id"), actor, **fields)
