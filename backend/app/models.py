@@ -362,6 +362,18 @@ class ImageModelOption(Base):
     user_selectable: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
+class BusinessFile(Base):
+    """业务私有的不可变文件，业务对象通过对象键复用。"""
+    __tablename__ = "business_files"
+    object_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    account_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    domain: Mapped[str] = mapped_column(String(48))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    content_type: Mapped[str] = mapped_column(String(255))
+    content_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class AudioVoice(Base):
     """账号独立的声音资产与模型映射。"""
     __tablename__ = "audio_voices"
@@ -374,7 +386,7 @@ class AudioVoice(Base):
     favorite: Mapped[bool] = mapped_column(default=False)
     settings: Mapped[dict] = mapped_column(JSON)
     bindings: Mapped[dict] = mapped_column(JSON, default=dict)
-    object_key: Mapped[str | None] = mapped_column(Text)
+    object_key: Mapped[str | None] = mapped_column(Text, ForeignKey("business_files.object_key", name="fk_audio_voices_file"))
     size_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
     content_type: Mapped[str | None] = mapped_column(String(120))
     content_hash: Mapped[str | None] = mapped_column(String(64))
@@ -403,7 +415,7 @@ class AudioTask(Base):
     status: Mapped[str] = mapped_column(String(24), index=True)
     error: Mapped[str | None] = mapped_column(Text)
     receipt: Mapped[dict] = mapped_column(JSON, default=dict)
-    object_key: Mapped[str | None] = mapped_column(Text)
+    object_key: Mapped[str | None] = mapped_column(Text, ForeignKey("business_files.object_key", name="fk_audio_tasks_file"))
     size_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
     content_type: Mapped[str | None] = mapped_column(String(120))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

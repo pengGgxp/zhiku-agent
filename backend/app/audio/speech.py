@@ -136,7 +136,8 @@ class Speech:
         model = route.provider_model
         meters = receipt["meters"]
         if source:
-            audio = f"data:{source.content_type};base64," + base64.b64encode(voices.sample(source)).decode()
+            mime, transcript, sample = source
+            audio = f"data:{mime};base64," + base64.b64encode(sample).decode()
         if cap in (CLONE, DESIGN):
             fields = dict(action="create_voice", target_model=model, prefix=prefix(identifier))
             if cap == CLONE:
@@ -150,7 +151,7 @@ class Speech:
             return result, usage(route, text, {}, meters)
         if receipt.get("instant"):
             response = post(route, "/audio/speech", {"model": model, "input": text, "speed": opts["rate"],
-                "references": [{"audio": audio, "text": source.settings["transcript"]}], "response_format": "wav"})
+                "references": [{"audio": audio, "text": transcript}], "response_format": "wav"})
             return {"data": base64.b64encode(response.content).decode()}, usage(route, text, {}, meters)
         response = post(route, "/services/audio/tts/SpeechSynthesizer", {"model": model, "input": {
             "voice": receipt["remote"], "text": text, "rate": opts["rate"], "pitch": opts["pitch"],

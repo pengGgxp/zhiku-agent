@@ -1,6 +1,5 @@
 """账号声音库：录音授权、样音、兼容性与模型映射。"""
 import hashlib
-import io
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -8,10 +7,9 @@ from fastapi import HTTPException
 from pydantic import Field
 from sqlalchemy import select
 
-from app.files import workspace
-from app.files.quotas import lock_workspace, check_capacity
+from app.files import business, workspace
+from app.files.quotas import lock_workspace
 from app.identity.auth import now
-from app.infra import storage
 from app.model_catalog.routing import public_models, resolve_candidates
 from app.models import AudioTask, AudioVoice
 from .records import Input, owned
@@ -50,14 +48,6 @@ def get(db, uid, key):
     raise HTTPException(404, "声音不存在")
 
 
-def sample(row):
-    with storage.download_fileobj(row.object_key) as stream:
-        data = stream.read(row.size_bytes + 1)
-    if hashlib.sha256(data).hexdigest() != row.content_hash:
-        raise HTTPException(409, "录音已变化")
-    return data
-
-
 def change(db, access, value, *, agent=False):
     from .tasks import read_source
     uid = access.user_id
@@ -74,7 +64,7 @@ def change(db, access, value, *, agent=False):
         db.commit()
         return {"voice_id": row.voice_key}
     key = str(uuid4())
-    data, mime = None, None
+    asset = None
     row = AudioVoice(account_id=uid, voice_key=key, name=value.name, bindings={})
     if value.action == "reference":
         if agent or not value.authorized:
@@ -87,6 +77,10 @@ def change(db, access, value, *, agent=False):
             raise HTTPException(409, "录音已变化，请重新选择并确认授权")
         data, mime = read_source(db, access, {"source": source})
         lock_workspace(db, uid)
+        existing = db.scalar(select(AudioVoice.object_key).where(
+            AudioVoice.account_id == uid, AudioVoice.content_hash == hashlib.sha256(data).hexdigest(),
+            AudioVoice.content_type == mime, AudioVoice.object_key.is_not(None)))
+        asset = business.get(db, uid, "audio", existing) if existing else business.put(db, uid, "audio", data, mime)
         row.kind = "clone"
         row.settings = {"authorized_at": now().isoformat(), "transcript": value.transcript,
                         "source": str(file.id), "revision": value.revision, "origin": key}
@@ -94,8 +88,7 @@ def change(db, access, value, *, agent=False):
         task = owned(db, uid, AudioTask, value.task_id)
         if task.status != "completed" or task.request.get("capability") != DESIGN or not task.receipt.get("remote"):
             raise HTTPException(409, "请先生成设计样音")
-        row.object_key, row.size_bytes = task.object_key, task.size_bytes
-        row.content_hash, row.content_type = task.receipt["sha256"], task.content_type
+        asset = business.get(db, uid, "audio", task.object_key)
         row.kind = "design"
         row.settings = {"description": task.request["parameters"]["description"], "task_id": str(task.id)}
         row.bindings = {task.receipt["binding"]["upstream"]: task.receipt["remote"]}
@@ -103,31 +96,13 @@ def change(db, access, value, *, agent=False):
         original = get(db, uid, value.voice_id)
         row.kind, row.settings, row.bindings = original.kind, original.settings, original.bindings
         if original.object_key:
-            row.object_key, row.size_bytes = original.object_key, original.size_bytes
-            row.content_hash, row.content_type = original.content_hash, original.content_type
+            asset = business.get(db, uid, "audio", original.object_key)
     row.settings = {**row.settings, "rate": value.rate, "pitch": value.pitch}
-    if data:
-        digest = hashlib.sha256(data).hexdigest()
-        existing = db.scalar(select(AudioVoice).where(
-            AudioVoice.account_id == uid, AudioVoice.content_hash == digest,
-            AudioVoice.object_key.is_not(None)))
-        if existing:
-            row.object_key, row.size_bytes = existing.object_key, len(data)
-            row.content_hash, row.content_type = digest, mime
-            data = None
-    if data:
-        check_capacity(db, uid, len(data))
-        row.object_key = f"accounts/{uid}/voices/{key}"
-        row.size_bytes, row.content_type, row.content_hash = len(data), mime, digest
-        storage.upload_fileobj(io.BytesIO(data), row.object_key, mime)
+    if asset:
+        row.object_key, row.size_bytes = asset.object_key, asset.size_bytes
+        row.content_hash, row.content_type = asset.content_hash, asset.content_type
     db.add(row)
-    try:
-        db.commit()
-    except Exception:
-        db.rollback()
-        if data and not db.scalar(select(AudioVoice.id).where(AudioVoice.voice_key == key)):
-            storage.delete_object(f"accounts/{uid}/voices/{key}")
-        raise
+    db.commit()
     return {"voice_id": key}
 
 

@@ -6,8 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from app.files.quotas import lock_workspace
-from app.infra import storage
-from app.models import AccountCleanupObject, AudioTask, AudioVoice, AudioWork
+from app.files import business
+from app.models import AudioTask, AudioVoice, AudioWork
 
 
 class Input(BaseModel):
@@ -111,23 +111,13 @@ def remove(db, uid, identifier, version):
     # 声音与设计任务共用不可变样音，删除作品时保留仍在使用的对象。
     keys.difference_update(db.scalars(select(AudioVoice.object_key).where(
         AudioVoice.account_id == uid, AudioVoice.object_key.in_(keys))))
-    for key in keys:
-        db.add(AccountCleanupObject(object_key=key))
     for row in rows:
         # 保留请求摘要，避免删除后迟到的请求再次扣费。
         row.work_id, row.object_key, row.size_bytes = None, None, 0
         row.request, row.receipt, row.status, row.error = {}, {}, "deleted", None
     db.flush()
+    business.release(db, uid, "audio", keys)
     db.delete(work)
     db.commit()
-    for key in keys:
-        pending = db.get(AccountCleanupObject, key, with_for_update=True)
-        if pending:
-            try:
-                storage.delete_object(key)
-            except Exception:
-                # 复用账号清理队列重试对象删除。
-                continue
-            db.delete(pending)
-    db.commit()
+    business.cleanup(db, keys)
     return {"deleted": True}

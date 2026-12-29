@@ -3,7 +3,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 
-from app.files.downloads import download_response
+from app.files import business
 from app.identity.auth import get_access
 from app.infra.db import get_db
 from app.models import AudioTask
@@ -27,8 +27,8 @@ def sample(key: str, request: Request, db=Depends(get_db), access=Depends(get_ac
     row = voices.get(db, access.user_id, key)
     if not row.object_key:
         raise HTTPException(404, "尚无样音")
-    return download_response(db, access, request, object_key=row.object_key, size=row.size_bytes,
-        filename="sample", content_type=row.content_type, resource=f"voice:{row.id}", inline=True)
+    return business.download(db, access, request, "audio", row.object_key,
+        filename="sample", resource=f"voice:{row.id}", inline=True)
 
 
 @router.get("/works")
@@ -73,6 +73,6 @@ def content(identifier: UUID, request: Request, inline: bool = False, db=Depends
     row = records.owned(db, access.user_id, AudioTask, identifier)
     if not row.object_key:
         raise HTTPException(404, "素材不存在")
-    return download_response(db, access, request, object_key=row.object_key, size=row.size_bytes,
+    return business.download(db, access, request, "audio", row.object_key,
         filename=f"{identifier}{guess_extension(row.content_type) or '.audio'}",
-        content_type=row.content_type, resource=f"audio:{identifier}", inline=inline)
+        resource=f"audio:{identifier}", inline=inline)

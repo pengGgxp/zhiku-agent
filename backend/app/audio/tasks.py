@@ -1,7 +1,6 @@
 """音频任务准入、交付和恢复。只有新领取的生成任务允许调用上游。"""
 from datetime import timedelta
 import hashlib
-import io
 import json
 import logging
 from typing import Literal, Protocol
@@ -12,7 +11,7 @@ from pydantic import Field, model_validator
 from sqlalchemy import select
 
 from app.billing.audio import reserve_audio, settle_audio
-from app.files import cache, shared, workspace
+from app.files import business, cache, shared, workspace
 from app.files.integrity import object_fingerprint
 from app.files.quotas import check_capacity, lock_workspace
 from app.identity.auth import Access, aware, now
@@ -174,12 +173,8 @@ def submit(db, access, payload, key, *, conversation=None, retry_of=None):
     return task_view(row)
 
 
-def load_asset(row):
-    with storage.download_fileobj(row.object_key) as stream:
-        data = stream.read(workspace.MAX_BYTES + 1)
-    if len(data) != row.size_bytes or hashlib.sha256(data).hexdigest() != row.receipt["sha256"]:
-        raise HTTPException(409, "作品素材校验失败")
-    return data
+def load_asset(db, row):
+    return business.read(db, row.account_id, "audio", row.object_key, limit=workspace.MAX_BYTES)
 
 
 def read_source(db, access, request):
@@ -221,7 +216,7 @@ def save(db, row):
         data, mime = read_source(db, access, request)
     elif request["operation"] == "save":
         source = candidate(db, work, UUID(request["candidate_id"]))
-        data, mime = load_asset(source), source.content_type
+        data, mime = load_asset(db, source), source.content_type
     else:
         adapter, route = provider(db, uid, request, row.receipt["binding"], recovering=True)
         data, mime = adapter.fetch(route, row.receipt["result_id"])
@@ -240,12 +235,9 @@ def save(db, row):
             resource = export_resource(db, access, f"audio/{identifier}{suffix}", data, mime, uploaded)
             row.receipt = {**row.receipt, "resource": resource}
         else:
-            check_capacity(db, uid, len(data))
-            key = f"accounts/{uid}/audio/{work.id}/{identifier}"
-            storage.upload_fileobj(io.BytesIO(data), key, mime)
-            uploaded.append(key)
-            row.object_key, row.size_bytes, row.content_type = key, len(data), mime
-            row.receipt = {**row.receipt, "sha256": hashlib.sha256(data).hexdigest()}
+            file = business.put(db, uid, "audio", data, mime)
+            row.object_key, row.size_bytes, row.content_type = file.object_key, file.size_bytes, file.content_type
+            row.receipt = {**row.receipt, "sha256": file.content_hash}
             current = work.segments.get(request["segment"])
             if current is None or request["replace"] and current["version"] == request["segment_version"]:
                 revise(work, request["segment"], request["text"], identifier, request["actor"])
@@ -289,10 +281,12 @@ def run(identifier, factory=None):
                     else:
                         work = owned(db, uid, AudioWork, row.work_id)
                         assets = reference_assets(db, work, request["references"])
-                        references = [load_asset(asset) for asset in assets]
+                        references = [load_asset(db, asset) for asset in assets]
                         source = None
                         if row.receipt.get("origin") or row.receipt.get("instant"):
-                            source = voices.get(db, uid, request["parameters"]["voice_id"])
+                            voice = voices.get(db, uid, request["parameters"]["voice_id"])
+                            source = (voice.content_type, voice.settings["transcript"], business.read(
+                                db, uid, "audio", voice.object_key, limit=voices.MAX_SAMPLE))
                         db.commit()
                         sent = True
                         if adapter is speech.adapter:

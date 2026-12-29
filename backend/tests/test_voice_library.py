@@ -48,6 +48,20 @@ def library(studio, monkeypatch):
     return s
 
 
+def test_multiple_voices_share_only_the_fixed_copy(library):
+    s = library
+    file = upload(s.client, "three.wav", b"original")
+    voices = [s.change(action="reference", name=name, resource_id=file["id"],
+                       revision=file["revision"], authorized=True).json()["voice_id"]
+              for name in ("甲", "乙", "丙")]
+    assert len(set(voices)) == 3
+    assert inventory(s.db, s.uid)["used_bytes"] == 16
+    assert s.client.delete("/resources/" + file["id"]).is_success
+    assert inventory(s.db, s.uid)["used_bytes"] == 8
+    for key in voices:
+        assert s.client.get(f"/audio/voices/{key}/sample").content == b"original"
+
+
 def test_reference_lifetime_and_duplicate_registration(library, accounts):
     s = library
     other = accounts[0][1]
@@ -59,7 +73,7 @@ def test_reference_lifetime_and_duplicate_registration(library, accounts):
     key = s.change(**args, authorized=True).json()["voice_id"]
     assert s.client.delete("/resources/" + file["id"]).is_success
     assert inventory(s.db, s.uid)["used_bytes"] == 8
-    assert any("/voices/" in k for k in manifest(s.db))
+    assert any("/business/audio/" in k for k in manifest(s.db))
     path = f"/audio/voices/{key}/sample"
     assert other.get(path).status_code == 404
     assert s.client.get(path).content == b"original"

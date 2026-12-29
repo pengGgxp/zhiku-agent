@@ -47,6 +47,7 @@ backend/app/
 | --- | --- |
 | 后台 | `admin/router.py` 登记各域的管理路由，`admin/audit_routes.py` 查询全站审计 |
 | 文件 | `files/workspace.py`、`resources.py`、`shared.py` 管理工作区文件和共享对象，`quotas.py` 管理额度 |
+| 业务文件 | `files/business.py` 管理按账号和业务域隔离的不可变文件，统一登记、读写、下载、计量和失败清理。与资源目录之间或跨业务使用时复制；同业务内由业务决定复用和释放。 |
 | 云电脑 | `cloud_computer/runtime.py` 管理会话与命令，`adapter.py` 接入供应商，`preview.py` 管理预览授权 |
 | Skill | `skills/catalog.py`、`personal.py`、`uploads.py` 管理平台目录、个人 Skill 和直传 |
 | 外部接入 | `integrations/runtime.py` 装配会话可用工具，`mcp_client.py` 接入 MCP；`integrations/plugins/` 校验、预览和安装用户插件 |
