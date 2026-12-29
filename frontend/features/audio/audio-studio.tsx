@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { AudioLines, Star, Download } from "lucide-react";
+import { ArrowLeft, AudioLines, Star, Download, Play, Pause, SlidersHorizontal, Mic2, WandSparkles, Check } from "lucide-react";
+import { Dialog } from "../../components/ui/dialog";
+import { ChoiceMenu } from "../../components/ui/choice-menu";
 import { API_URL, request } from "../../lib/http/api";
 import { audioMeters } from "../models/unified-types";
 import { Reference } from "./reference";
@@ -46,7 +48,22 @@ function post<T>(path: string, data: object, key?: string) {
   });
 }
 
-export function AudioStudio({ account }: { account: string }) {
+type Picker = {
+  current: string;
+  onPick: (voice: Voice | undefined, library: Library) => void;
+  onClose: () => void;
+};
+
+export function voiceSettings(v?: Voice, models: Model[] = [], preferred?: string | null) {
+  const available = models.filter(m => v?.models[m.id] && v.models[m.id] !== "register");
+  const model = available.find(m => m.id === preferred) ?? available[0];
+  return { voice_id: v?.voice_id ?? "", model_id: model?.id ?? null, rate: v?.rate ?? 1, pitch: model?.instant ? 1 : v?.pitch ?? 1 };
+}
+
+export function AudioStudio({ account, picker }: { account: string; picker?: Picker }) {
+  const [browse, setBrowse] = useState(!!picker);
+  const player = useRef<HTMLAudioElement>(null);
+  const [playing, setPlaying] = useState("");
   const [library, setLibrary] = useState<Library>({ models: [], voices: [] });
   const [history, setHistory] = useState<Work[]>([]);
   const [selected, setSelected] = useState("");
@@ -69,7 +86,7 @@ export function AudioStudio({ account }: { account: string }) {
   const model = choices.find((m) => m.id === filter) ?? choices[0];
   const method = model && voice?.models[model.id];
   const cap = design ? "voice_design" : method === "register" ? "voice_cloning" : "speech_synthesis";
-  const storageKey = `audio:${account}`;
+  const storageKey = picker ? `voice-library:${account}` : `audio:${account}`;
   const running = !!task && !task.terminal;
   const disabled = busy || running;
   function select(v: Voice) {
@@ -82,7 +99,7 @@ export function AudioStudio({ account }: { account: string }) {
   async function refresh(key?: string) {
     const [data, works] = await Promise.all([
       request<Library>("/audio/voices"),
-      request<{ items: Work[] }>("/audio/works"),
+      picker ? { items: [] } : request<{ items: Work[] }>("/audio/works"),
     ]);
     setLibrary(data);
     setHistory(works.items);
@@ -109,11 +126,11 @@ export function AudioStudio({ account }: { account: string }) {
       } catch {
         draft = {};
       }
-      setText(draft.text ?? "");
+      setText(draft.text ?? (picker ? example : ""));
       setDescription(draft.description ?? "");
       setPreview(draft.preview ?? example);
       await refresh(draft.selected);
-      const id = new URLSearchParams(location.search).get("task") || draft.task;
+      const id = (!picker && new URLSearchParams(location.search).get("task")) || draft.task;
       if (id) setTask(await request<Task>(`/audio/tasks/${encodeURIComponent(id)}`));
     });
   }, [account]);
@@ -156,6 +173,7 @@ export function AudioStudio({ account }: { account: string }) {
     setTab("配音");
     setFilter("");
     await refresh(item.voice_id);
+    if (picker) setBrowse(true);
   }
   function generate(script: string) {
     if (!model) return;
@@ -179,11 +197,14 @@ export function AudioStudio({ account }: { account: string }) {
   const list = library.voices
     .filter((v) => !filter || v.models[filter])
     .sort((a, b) => Number(b.favorite) - Number(a.favorite));
-  return (
-    <div className="workspace-body au-studio">
+  const content = (
+    <div className={picker ? "au-picker" : "workspace-body au-studio"}>
       <div className="au-layout">
-        <main>
-          <nav className="au-row" aria-label="创作方式">
+        {!browse && <main>
+          {picker ? <div className="au-row">
+            <button disabled={busy} onClick={() => { setBrowse(true); setFilter(""); }}><ArrowLeft size={16}/>返回</button>
+            <strong>{tab === "配音" ? voice?.name : tab}</strong>
+          </div> : <nav className="au-row" aria-label="创作方式">
             {["配音", "声音复刻", "声音设计"].map((t) => (
               <button
                 key={t}
@@ -197,7 +218,7 @@ export function AudioStudio({ account }: { account: string }) {
                 {t}
               </button>
             ))}
-          </nav>
+          </nav>}
           {tab === "声音复刻" ? (
             <Reference account={account} save={save} />
           ) : (
@@ -215,9 +236,9 @@ export function AudioStudio({ account }: { account: string }) {
                 </label>
               )}
               <label>
-                {design ? "试听文案" : "配音文稿"}
+                {design || picker ? "试听文案" : "配音文稿"}
                 <textarea
-                  rows={design ? 3 : 7}
+                  rows={design || picker ? 3 : 7}
                   maxLength={50000}
                   value={design ? preview : text}
                   onChange={(e) => (design ? setPreview : setText)(e.target.value)}
@@ -225,19 +246,10 @@ export function AudioStudio({ account }: { account: string }) {
                 />
               </label>
               <div className="au-row">
-                {!design && <strong>{voice?.name || "先从声音库选择声音"}</strong>}
-                <select
-                  aria-label="配音模型"
-                  value={model?.id ?? ""}
-                  onChange={(e) => setFilter(e.target.value)}
-                >
-                  {!choices.length && <option value="">暂无兼容模型</option>}
-                  {choices.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name}
-                    </option>
-                  ))}
-                </select>
+                {!design && !picker && <strong>{voice?.name || "先从声音库选择声音"}</strong>}
+                {choices.length ? <ChoiceMenu label="配音模型" width={300} triggerClass="au-model"
+                  value={model?.id ?? ""} onChange={setFilter}
+                  options={choices.map(m => ({ value: m.id, label: m.name }))}/> : <small>暂无兼容模型</small>}
               </div>
               {!design && voice && (
                 <>
@@ -316,7 +328,7 @@ export function AudioStudio({ account }: { account: string }) {
               {cap === "voice_cloning" && <p>首次使用需在此模型注册声音，注册后再生成配音。</p>}
               {design && <p>生成样音会在当前模型创建新音色，试听后可另存。</p>}
               <div className="au-row">
-                {!design && method && method !== "register" && (
+                {!picker && !design && method && method !== "register" && (
                   <button disabled={disabled} onClick={() => generate(example)}>
                     生成试听
                   </button>
@@ -333,7 +345,7 @@ export function AudioStudio({ account }: { account: string }) {
                   onClick={() => generate(design ? preview : text)}
                 >
                   <AudioLines size={17} />
-                  {design ? "生成样音" : method === "register" ? "注册声音" : "生成配音"}
+                  {design ? "生成样音" : method === "register" ? "注册声音" : picker ? "生成试听" : "生成配音"}
                 </button>
               </div>
             </>
@@ -351,7 +363,7 @@ export function AudioStudio({ account }: { account: string }) {
                         ? "声音已注册"
                         : "试听结果")}
               </h3>
-              {task.work_id && <button type="button" disabled={disabled} onClick={() => void act(async () => {
+              {!picker && task.work_id && <button type="button" disabled={disabled} onClick={() => void act(async () => {
                 const work = await request<Work & { version: number }>(`/audio/works/${encodeURIComponent(task.work_id)}`);
                 location.assign(stageWork(account, { label: `${work.title} · 音频任务`, reference: {
                   kind: "audio", work_id: work.work_id, version: work.version, task_id: task.task_id,
@@ -443,24 +455,27 @@ export function AudioStudio({ account }: { account: string }) {
               ))}
             </section>
           )}
-        </main>
-        <aside>
-          <h2>声音库</h2>
-          <select
-            aria-label="按模型筛选声音"
-            value={filter}
-            onChange={(e) => {
-              setFilter(e.target.value);
-              if (e.target.value && !voice?.models[e.target.value]) setSelected("");
-            }}
-          >
-            <option value="">全部模型</option>
-            {library.models.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name}
-              </option>
-            ))}
-          </select>
+        </main>}
+        {(!picker || browse) && <aside>
+          {!picker && <h2>声音库</h2>}
+          <div className="au-row">
+            <ChoiceMenu label="按模型筛选声音" triggerClass="au-model" width={300}
+              value={filter || "all"} options={[{ label: "全部模型", value: "all" },
+                ...library.models.map(m => ({ label: m.name, value: m.id }))]}
+              onChange={id => {
+                setFilter(id === "all" ? "" : id);
+                if (!picker && id !== "all" && !voice?.models[id]) setSelected("");
+              }}/>
+            {picker?.current && <button onClick={() => picker.onPick(undefined, library)}>清除选择</button>}
+          </div>
+          {picker && error && <p role="alert">{error}</p>}
+          {picker && task && <button onClick={() => {
+            setTab(task.request.capability === "voice_design" ? "声音设计" : "配音");
+            setBrowse(false);
+          }}>{running ? "查看处理中任务" : "查看上次结果"}</button>}
+          {!loaded && !error && <p role="status">正在加载声音…</p>}
+          <audio ref={player} onEnded={() => setPlaying("")} onPause={() => setPlaying("")}
+            onError={() => { setPlaying(""); setError("样音暂时无法播放"); }}/>
           {loaded && !list.length && (
             <p>
               {library.models.length
@@ -468,7 +483,32 @@ export function AudioStudio({ account }: { account: string }) {
                 : "暂未配置配音模型，可先保存授权录音。"}
             </p>
           )}
-          {list.map((v) => (
+          {list.map((v) => picker ? (
+            <div className="au-choice" key={v.voice_id} data-picked={picker.current === v.voice_id}>
+              {v.sample ? <button className="au-wave" aria-label={`${playing === v.voice_id ? "暂停" : "试听"}${v.name}`}
+                onClick={() => {
+                  const audio = player.current!;
+                  if (playing === v.voice_id) { audio.pause(); return; }
+                  audio.src = API_URL + v.sample;
+                  void audio.play().then(() => setPlaying(v.voice_id)).catch(e => {
+                    if (e.name !== "AbortError") setError("样音暂时无法播放");
+                  });
+                }}>{playing === v.voice_id ? <Pause size={16}/> : <Play size={16}/>}</button>
+                : <span className="au-wave"><AudioLines size={19}/></span>}
+              <div><strong>{v.name}</strong><small>{labels[v.kind]}{v.description && ` · ${v.description}`}</small></div>
+              <button aria-label={`管理${v.name}`} title="试听与管理" onClick={() => {
+                select(v); setTab("配音"); setBrowse(false); setPlaying("");
+              }}><SlidersHorizontal size={16}/></button>
+              <button aria-label={`${v.favorite ? "取消收藏" : "收藏"}${v.name}`} disabled={busy}
+                onClick={() => void toggleFavorite(v)}><Star size={16} fill={v.favorite ? "currentColor" : "none"}/></button>
+              <button className="au-use" disabled={busy} onClick={() => {
+                if (picker.current === v.voice_id) picker.onClose();
+                else if (voiceSettings(v, library.models).model_id) picker.onPick(v, library);
+                else { select(v); setTab("配音"); setBrowse(false); setPlaying(""); }
+              }}>{picker.current === v.voice_id ? <><Check size={14}/>已选用</> :
+                voiceSettings(v, library.models).model_id ? "用此声音" : "适配声音"}</button>
+            </div>
+          ) : (
             <div className="au-voice" key={v.voice_id}>
               <div className="au-row">
                 <button
@@ -484,16 +524,7 @@ export function AudioStudio({ account }: { account: string }) {
                 <button
                   aria-label={`${v.favorite ? "取消收藏" : "收藏"}${v.name}`}
                   disabled={busy}
-                  onClick={() =>
-                    void act(async () => {
-                      await post("voices", {
-                        action: "favorite",
-                        voice_id: v.voice_id,
-                        favorite: !v.favorite,
-                      });
-                      await refresh();
-                    })
-                  }
+                  onClick={() => void toggleFavorite(v)}
                 >
                   <Star size={16} fill={v.favorite ? "currentColor" : "none"} />
                 </button>
@@ -503,8 +534,20 @@ export function AudioStudio({ account }: { account: string }) {
               )}
             </div>
           ))}
-        </aside>
+          {picker && <footer>
+            {["声音复刻", "声音设计"].map((t, i) => <button key={t} onClick={() => {
+              setTab(t); setFilter(""); setBrowse(false); setPlaying("");
+            }}>{i ? <WandSparkles size={16}/> : <Mic2 size={16}/>}{i ? "设计声音" : "复刻声音"}</button>)}
+          </footer>}
+        </aside>}
       </div>
     </div>
   );
+  function toggleFavorite(v: Voice) {
+    return act(async () => {
+      await post("voices", { action: "favorite", voice_id: v.voice_id, favorite: !v.favorite });
+      await refresh();
+    });
+  }
+  return picker ? <Dialog title="声音库" busy={busy} onClose={picker.onClose}>{content}</Dialog> : content;
 }

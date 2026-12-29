@@ -7,7 +7,8 @@ import { stageWork } from "../workspace/work-reference";
 import { useRouter } from "next/navigation";
 import { API_URL, request } from "../../lib/http/api";
 import { audioMeters } from "../models/unified-types";
-import type { Library } from "./audio-studio";
+import { AudioStudio, type Library, voiceSettings } from "./audio-studio";
+import { ChoiceMenu } from "../../components/ui/choice-menu";
 import { splitScript, type Line } from "./script";
 import { SoundArt } from "./audio-home";
 import "./creation.css";
@@ -42,6 +43,7 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
   const [draft, setDraft] = useState<Draft>();
   const [active, setActive] = useState(initialSegment);
   const [settings, setSettings] = useState("");
+  const [picking, setPicking] = useState(false);
   const [track, setTrack] = useState(0);
   const player = useRef<HTMLAudioElement>(null);
   const [error, setError] = useState("");
@@ -190,7 +192,13 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
     {error && <p role="alert">{error} <button onClick={() => act(async () => setWork(await request<Work>(endpoint)))}>重新读取</button></p>}
     {stale && <p role="alert">作品已有新版本。本地修改仍保留，请复制需要的内容后再
       <button onClick={clearDraft}>放弃本地修改并打开新版</button></p>}
-    {lines.map((row, i) => <article key={row.segment} data-current={row === line && settings === row.segment}>
+    {picking && <AudioStudio account={account} picker={{ current: line.voice_id, onClose: () => setPicking(false),
+      onPick(v, data) {
+        setLibrary(data);
+        edit(voiceSettings(v, data.models, line.model_id));
+        setPicking(false);
+      } }}/>}
+    {lines.map((row, i) => <article key={row.segment} data-current={active === row.segment}>
       <div className="sound-line">
         <button aria-label={`选择第 ${i + 1} 段`} aria-pressed={active === row.segment} onClick={() => {
           setSelection(undefined); setActive(active === row.segment ? "" : row.segment);
@@ -205,28 +213,26 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
             setSelection({ segment: row.segment, start: offset(input.selectionStart), end: offset(input.selectionEnd) });
           }}
           onChange={e => update(lines.map(item => item === row ? { ...row, text: e.target.value } : item))}/>
-        <button aria-expanded={row === line && settings === row.segment} onClick={() => {
-          setSettings(row === line && settings === row.segment ? "" : row.segment);
+        <button aria-expanded={active === row.segment && settings === row.segment} onClick={() => {
+          setSettings(active === row.segment && settings === row.segment ? "" : row.segment);
           setActive(row.segment);
         }}><AudioLines size={15}/>{row.role || library.voices.find(v => v.voice_id === row.voice_id)?.name || "选声音"}</button>
       </div>
-      {row === line && settings === row.segment && <fieldset disabled={busy} className="sound-settings">
-        <div className="sound-row">
-          <input aria-label="角色" placeholder="角色（可选）" value={line.role} maxLength={80} onChange={e => edit({ role: e.target.value })}/>
-          <select aria-label="声音" value={line.voice_id} onChange={e => {
-            const v = library.voices.find(item => item.voice_id === e.target.value);
-            const m = library.models.find(item => v?.models[item.id] && v.models[item.id] !== "register");
-            edit({ voice_id: e.target.value, model_id: m?.id ?? null, rate: v?.rate ?? 1, pitch: m?.instant ? 1 : v?.pitch ?? 1 });
-          }}><option value="">选择声音</option>{library.voices.map(v => <option key={v.voice_id} value={v.voice_id}>{v.name}</option>)}</select>
-          <select aria-label="模型" value={model?.id ?? ""} onChange={e => edit({ model_id: e.target.value,
-            pitch: models.find(m => m.id === e.target.value)?.instant ? 1 : line.pitch })}>
-            <option value="" disabled>选择模型</option>{models.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</select>
-          <a href="/audio-studio?voices=1">声音库</a>
+      {active === row.segment && settings === row.segment && <fieldset disabled={busy} className="sound-settings">
+        <div className="sound-fields">
+          <label>角色<input placeholder="可选" value={line.role} maxLength={80} onChange={e => edit({ role: e.target.value })}/></label>
+          <div>声音库<button aria-haspopup="dialog" onClick={() => setPicking(true)}>
+            <AudioLines size={16}/>{voice?.name ?? "选择声音"}</button></div>
+          <div>模型{models.length ? <ChoiceMenu label="模型" width={300} triggerClass="au-model" placeholder="选择模型"
+            value={model?.id ?? ""} options={models.map(m => ({ label: m.name, value: m.id }))}
+            onChange={id => edit({ model_id: id, pitch: models.find(m => m.id === id)?.instant ? 1 : line.pitch })}/>
+            : <button disabled>{voice ? "暂无兼容模型" : "请先选择声音"}</button>}</div>
         </div>
-        <div className="sound-row">
+        <div className="sound-row sound-tuning">
           {(["rate", "pitch"] as const).map(k => k === "pitch" && model?.instant ? null :
-            <label key={k}>{k === "rate" ? "语速" : "音调"} {line[k].toFixed(1)}
-              <input type="range" min=".5" max="2" step=".1" value={line[k]} onChange={e => edit({ [k]: Number(e.target.value) })}/></label>)}
+            <label key={k}>{k === "rate" ? "语速" : "音调"}
+              <input type="range" min=".5" max="2" step=".1" value={line[k]} onChange={e => edit({ [k]: Number(e.target.value) })}/>
+              {line[k].toFixed(1)}</label>)}
           {voice && <button onClick={() => update(lines.map(item => item.role !== line.role ? item : { ...item,
             voice_id: line.voice_id, model_id: line.model_id, rate: line.rate, pitch: line.pitch }))}>
             {line.role ? "应用到同角色" : "应用到所有无角色段落"}</button>}

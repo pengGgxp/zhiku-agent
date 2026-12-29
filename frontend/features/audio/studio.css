@@ -146,6 +146,37 @@
 .au-layout [role="alert"] {
   color: var(--warning);
 }
+.au-picker { container-type: inline-size; padding: 16px 12px 4px; }
+.au-picker .au-layout { grid-template-columns: minmax(0, 1fr); }
+.au-picker .au-layout aside { max-height: none; overflow: visible; border: 0; padding: 0; }
+.au-layout button.au-model { border: 1px solid var(--line); justify-content: space-between; text-align: left; min-width: 0; }
+.au-layout button.au-model svg { flex: none; }
+:is(.au-layout, .sound-fields) .choice-menu[popover] button[aria-selected=true] {
+  color: var(--reference); background: var(--reference-soft);
+}
+.au-picker aside > .au-row { justify-content: space-between; margin-bottom: 8px; }
+.au-choice { display: grid; grid-template-columns: auto minmax(0,1fr) auto auto auto; align-items: center; gap: 4px; padding: 10px 8px; border-radius: 12px; }
+.au-choice:hover { background: var(--surface-muted); }
+.au-choice[data-picked=true] { background: var(--reference-soft); }
+.au-choice strong, .au-choice small { display: block; overflow-wrap: anywhere; }
+.au-choice small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.au-picker .au-choice button { padding: 7px; min-height: 32px; color: var(--muted); font-size: 13px; }
+.au-picker .au-choice .au-wave {
+  display: grid; place-items: center; border-radius: 50%; width: 38px; height: 38px; margin-right: 8px;
+  color: var(--reference); background: color-mix(in srgb, currentColor 16%, var(--surface));
+}
+.au-picker .au-choice:nth-of-type(3n) .au-wave { color: var(--success); }
+.au-picker .au-choice:nth-of-type(3n+1) .au-wave { color: var(--warning); }
+.au-picker .au-choice .au-use { color: var(--ink); margin-left: 6px; border: 1px solid var(--line); border-radius: 20px; min-width: 78px; }
+.au-picker .au-choice[data-picked=true] .au-use { color: var(--reference); border-color: transparent; }
+.au-picker footer { display: flex; justify-content: space-evenly; padding-top: 12px; border-top: 1px solid var(--line); margin-top: 10px; }
+@container (width < 370px) {
+  .au-choice { grid-template-columns: auto minmax(0,1fr) auto auto; padding-inline: 4px; }
+  .au-choice .au-use { grid-column: 3 / -1; grid-row: 1; }
+  .au-choice > button[aria-label]:not(.au-wave) { grid-row: 2; }
+  .au-choice > div { grid-row: 1 / 3; grid-column: 2; }
+  .au-choice .au-wave { grid-row: 1 / 3; }
+}
 .au-layout :focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;

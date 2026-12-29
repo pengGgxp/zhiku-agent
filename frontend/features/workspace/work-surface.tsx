@@ -78,8 +78,7 @@ export function WorkSurface({ surface, children, starting, running }: {
     show("floating");
     requestAnimationFrame(() => chat.current?.querySelector("textarea")?.focus());
   }
-  return <WorkContext.Provider value={surface}>
-    {work && <nav className="work-toolbar" aria-label="工作台标签">
+  const toolbar = work && <nav className="work-toolbar" aria-label="工作台标签">
       <button aria-label="专注对话" title="专注对话" aria-pressed={layout === "chat"} onClick={() => {
         show("chat"); requestAnimationFrame(() => chat.current?.querySelector("textarea")?.focus());
       }}><PanelRightClose size={16}/></button>
@@ -95,7 +94,9 @@ export function WorkSurface({ surface, children, starting, running }: {
       {layout !== "chat" && <button className="work-layout" type="button" onClick={() => show(layout === "split" ? "floating" : "split")}>
         {layout === "split" ? <><Maximize2 size={16}/>全屏</> : <><PanelsTopLeft size={16}/>分栏</>}
       </button>}
-    </nav>}
+    </nav>;
+  return <WorkContext.Provider value={surface}>
+    {layout === "chat" && toolbar}
     <div className={work && layout !== "chat" ? "work-surface" : "work-passthrough"} data-layout={layout} data-expanded={expanded}>
       <div ref={chat} className={`chat-main${starting && (!work || layout === "chat") ? " chat-start" : ""}`}>
         {work && layout !== "chat" && <div className="work-chat-tools">
@@ -111,6 +112,7 @@ export function WorkSurface({ surface, children, starting, running }: {
         {children}
       </div>
       {work && <section key={key} className="work-editor" hidden={layout === "chat"} aria-label={work.title}>
+        {layout !== "chat" && toolbar}
         <div className="work-body">{work.editor}</div>
       </section>}
     </div>

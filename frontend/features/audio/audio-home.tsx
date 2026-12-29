@@ -4,6 +4,7 @@ import { memo, useEffect, useState } from "react";
 import { ArrowRight, AudioLines, BookOpen, FileUp, Users, Mic2 } from "lucide-react";
 import { request } from "../../lib/http/api";
 import { splitScript } from "./script";
+import { AudioStudio, voiceSettings } from "./audio-studio";
 import "./creation.css";
 
 // 装饰曲线与录音的实际波形分开。
@@ -31,7 +32,13 @@ const modes = [
 type Summary = { work_id: string; title: string; updated_at: string };
 const hero = <SoundArt/>;
 
-export function AudioHome({ account }: { account: string }) {
+export function AudioHome({ account, openLibrary }: { account: string; openLibrary: boolean }) {
+  const [libraryOpen, setLibraryOpen] = useState(openLibrary);
+  const [voice, setVoice] = useState<{ name: string; settings: ReturnType<typeof voiceSettings> }>();
+  function closeLibrary() {
+    setLibraryOpen(false);
+    if (openLibrary) history.replaceState(history.state, "", "/audio-studio");
+  }
   const [mode, setMode] = useState(0);
   const [drafts, setDrafts] = useState<string[]>([]);
   const [items, setItems] = useState<Summary[]>([]);
@@ -66,7 +73,7 @@ export function AudioHome({ account }: { account: string }) {
     setBusy(true);
     setError("");
     try {
-      const lines = splitScript(drafts[mode], mode === 2);
+      const lines = splitScript(drafts[mode], mode === 2).map(row => ({ ...row, ...voice?.settings }));
       if (lines.length > 500) throw new Error("单篇最多 500 段，请分篇导入。");
       const work = await request<Summary>("/audio/script", { method: "PUT",
         headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lines }) });
@@ -75,7 +82,12 @@ export function AudioHome({ account }: { account: string }) {
     } catch (e) { setError((e as Error).message); setBusy(false); }
   }
   return <div className="workspace-body sound-page"><main className="sound-home">
-    <nav><a href="/audio-studio?voices=1"><Mic2 size={16}/>声音库 · 复刻与设计</a></nav>
+    <nav><button disabled={busy} onClick={() => setLibraryOpen(true)}><Mic2 size={16}/>声音库</button></nav>
+    {libraryOpen && <AudioStudio account={account} picker={{ current: voice?.settings.voice_id ?? "",
+      onClose: closeLibrary, onPick(v, library) {
+        setVoice(v && { name: v.name, settings: voiceSettings(v, library.models) });
+        closeLibrary();
+      } }}/>}
     <div className="sound-hero"><div><h1>声音创作</h1><p>从一句话、一篇文章或一段对话开始</p></div>{hero}</div>
     <div className="sound-paper">
       <div className="sound-row">{modes.map(({ title, Icon }, i) =>
@@ -94,6 +106,7 @@ export function AudioHome({ account }: { account: string }) {
             catch { setError("无法读取文稿，请粘贴文字。"); } finally { setBusy(false); }
           }}/>
         </label>
+        {voice && <button disabled={busy} onClick={() => setLibraryOpen(true)}><AudioLines size={16}/>{voice.name}</button>}
         <button className="sound-primary" disabled={busy || !drafts[mode]?.trim()} onClick={create}>
           进入文稿<ArrowRight size={17}/></button>
       </div>

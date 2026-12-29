@@ -22,8 +22,8 @@ function AudioRoute() {
     <WorkspaceShell screen="audio">
       <WorkspaceHeader title="音频工作台" />
       {work ? <ScriptEditor key={`${account}:${work}`} account={account} id={work}/>
-        : params.has("voices") || params.has("task") ? <AudioStudio key={account} account={account}/>
-        : <AudioHome key={account} account={account}/>}
+        : params.has("task") ? <AudioStudio key={account} account={account}/>
+        : <AudioHome key={account} account={account} openLibrary={params.has("voices")}/>}
     </WorkspaceShell>
   );
 }
