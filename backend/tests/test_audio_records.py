@@ -14,7 +14,7 @@ from app.files.quotas import inventory
 from app.infra import storage
 from app.integrations.business_tools import collect
 from app.model_catalog.removal_blockers import mapping_removal_blockers
-from app.models import AgentToolExecution, AudioTask, Conversation, CreditLedgerEntry, User, UserCreditAccount
+from app.models import AgentToolExecution, AudioTask, Conversation, CreditLedgerEntry, ModelConnection, User, UserCreditAccount
 from app.operations.migrate_storage import manifest
 from test_audio_catalog import audio
 from test_auth import accounts, register
@@ -128,7 +128,8 @@ def test_recovery_and_version_guard(studio, monkeypatch):
     args = dict(operation="generate", model_id=s.model, capability="speech_synthesis", text="旧稿", replace=True)
     balance = s.db.get(UserCreditAccount, s.uid).balance
     row = s.submit("1", **args)
-    mapping = UUID(s.db.get(AudioTask, UUID(row["task_id"])).receipt["binding"]["mapping_id"])
+    binding = s.db.get(AudioTask, UUID(row["task_id"])).receipt["binding"]
+    mapping = UUID(binding["mapping_id"])
     assert mapping_removal_blockers(s.db, mapping)
     assert s.submit("1", **args)["task_id"] == row["task_id"]
     assert s.run(row)["status"] == "uncertain"
@@ -137,10 +138,24 @@ def test_recovery_and_version_guard(studio, monkeypatch):
     assert s.client.put("/audio/segments", json=edit).is_success
     assert s.client.put("/audio/segments", json=edit).status_code == 409
     retry = dict(task_id=row["task_id"], action="retry")
+    connection = s.db.get(ModelConnection, UUID(binding["connection_id"]))
+    original = connection.base_url
+    connection.base_url = "https://other.example.com"
+    connection.version += 1
+    s.db.commit()
+    assert s.client.post("/audio/tasks/control", json=retry).is_success
+    assert s.run(row)["status"] == "uncertain" and adapter.lookups == 0
+    connection.base_url = original
+    connection.timeout_seconds += 1
+    connection.version += 1
+    s.db.commit()
     assert s.client.post("/audio/tasks/control", json=retry).json()["status"] == "checking"
     with monkeypatch.context() as patch:
         patch.setattr(storage, "upload_fileobj", lambda *_: (_ for _ in ()).throw(OSError()))
         assert s.run(row)["status"] == "save_failed"
+    connection.timeout_seconds += 1
+    connection.version += 1
+    s.db.commit()
     assert s.client.post("/audio/tasks/control", json=retry).json()["status"] == "saving"
     assert s.run(row)["status"] == "completed"
     assert s.run(row)["status"] == "completed"
@@ -157,6 +172,69 @@ def test_recovery_and_version_guard(studio, monkeypatch):
     assert adapter.calls == adapter.lookups == 1
     assert float(balance - s.db.get(UserCreditAccount, s.uid).balance) == 1.5
     assert len(s.db.scalars(select(CreditLedgerEntry).where(CreditLedgerEntry.kind == "usage_settlement")).all()) == 1
+
+
+def test_new_candidate_invalidates_delete_without_revising_segment(studio):
+    s = studio
+    draft = s.submit("draft", operation="draft", text="现稿")
+    path = draft["view_url"]
+    before = s.client.get(path).json()
+    resource = upload(s.client, "candidate.mp3", b"candidate")
+    result = s.run(s.submit("import", operation="import", resource_id=resource["id"],
+                            work_id=draft["work_id"], version=before["version"]))
+    assert result["status"] == "completed"
+    assert s.client.delete(path, params={"version": before["version"]}).status_code == 409
+    assert s.client.get(path).json()["segments"] == before["segments"]
+    assert s.client.get(result["download_url"]).content == b"candidate"
+
+
+def test_reference_budget_before_reservation(studio, monkeypatch):
+    s = studio
+    monkeypatch.setitem(tasks.adapters, ("bailian_audio", "speech_synthesis"), Provider())
+    resource = upload(s.client, "reference.mp3", b"123456")
+    row = s.run(s.submit("import", operation="import", resource_id=resource["id"]))
+    work = s.client.get(row["view_url"]).json()
+    monkeypatch.setattr(tasks.workspace, "MAX_BYTES", 10)
+    balance = s.db.get(UserCreditAccount, s.uid).balance
+    response = s.client.post("/audio/tasks", headers={"Idempotency-Key": "large"}, json=dict(
+        operation="generate", work_id=row["work_id"], version=work["version"], model_id=s.model,
+        capability="speech_synthesis", references=[row["task_id"]] * 2))
+    assert response.status_code == 422 and "总大小" in response.text
+    s.db.expire_all()
+    assert s.db.get(UserCreditAccount, s.uid).balance == balance and len(s.queue) == 1
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_export_after_worker_loss(studio, monkeypatch, changed):
+    s = studio
+    resource = upload(s.client, "sample.mp3", b"sound")
+    row = s.run(s.submit("import", operation="import", resource_id=resource["id"]))
+    work = s.client.get(row["view_url"]).json()
+    export = s.submit("export", operation="save", work_id=row["work_id"],
+                      version=work["version"], candidate_id=row["task_id"])
+    store = tasks.shared.backend(s.db)
+    writes = []
+
+    def interrupted_put(key, stream, content_type, *, create):
+        assert create and key not in store.objects
+        writes.append(key)
+        store.objects[key] = stream.read()
+        raise SystemExit()
+
+    monkeypatch.setattr(store, "conditional_create", True, raising=False)
+    monkeypatch.setattr(store, "put", interrupted_put)
+    with pytest.raises(SystemExit):
+        s.run(export)
+    key, = writes
+    if changed:
+        store.objects[key] = b"other"
+    result = s.run(export)
+    if changed:
+        assert result["status"] == "save_failed" and store.objects[key] == b"other"
+    else:
+        assert result["status"] == "completed"
+        assert s.client.get(result["resource"]["download_url"]).content == b"sound"
+        assert inventory(s.db, s.uid)["used_bytes"] == 15
 
 
 def test_retry_rejected_generation(studio, monkeypatch):

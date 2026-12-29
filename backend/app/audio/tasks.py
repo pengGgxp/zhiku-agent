@@ -12,7 +12,8 @@ from pydantic import Field, model_validator
 from sqlalchemy import select
 
 from app.billing.audio import reserve_audio, settle_audio
-from app.files import cache, workspace
+from app.files import cache, shared, workspace
+from app.files.integrity import object_fingerprint
 from app.files.quotas import check_capacity, lock_workspace
 from app.identity.auth import Access, aware, now
 from app.infra import storage
@@ -81,15 +82,33 @@ def dispatch(identifier):
         logger.warning("音频任务等待重新派发：%s", identifier)
 
 
-def provider(db, uid, request, binding=None):
+def upstream_identity(route):
+    """仅记录原单所属的线路和上游身份，不保存凭据。"""
+    fields = [str(route.mapping_id), str(route.connection_id), route.platform, route.api_protocol,
+              route.base_url.rstrip("/"), route.provider_model]
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
+def provider(db, uid, request, binding=None, *, recovering=False):
     route = resolve_candidates(db, account_id=uid, model_id=UUID(request["model_id"]),
         capability=request["capability"], preferred_mapping_id=UUID(binding["mapping_id"]) if binding else None)[0]
     adapter = adapters.get((route.api_protocol, route.capability))
-    if not adapter or binding and (route.mapping_version != binding["mapping_version"]
-                                   or str(route.connection_id) != binding["connection_id"]
-                                   or route.connection_version != binding["connection_version"]):
+    if binding:
+        same_version = (route.mapping_version == binding["mapping_version"]
+                        and route.connection_version == binding["connection_version"])
+        if upstream_identity(route) != binding["upstream"] or not (recovering or same_version):
+            raise HTTPException(409, "音频线路已变更")
+    if not adapter:
         raise HTTPException(409, "音频服务尚未接通或线路已变更")
     return adapter, route
+
+
+def reference_assets(db, work, identifiers):
+    """先按实际引用次数累计大小，通过后才能下载或冻结额度。"""
+    assets = [candidate(db, work, UUID(ref)) for ref in identifiers]
+    if sum(asset.size_bytes for asset in assets) > workspace.MAX_BYTES:
+        raise HTTPException(422, "参考音频总大小不能超过 200 MiB")
+    return assets
 
 
 def submit(db, access, payload, key, *, conversation=None, retry_of=None):
@@ -126,8 +145,7 @@ def submit(db, access, payload, key, *, conversation=None, retry_of=None):
         candidate(db, work, payload.candidate_id)
     else:
         lock_model_admission(db)
-        for reference in payload.references:
-            candidate(db, work, reference)
+        reference_assets(db, work, request["references"])
         adapter, route = provider(db, uid, request)
         estimate = adapter.validate(route, request)
         snapshot = reserve_audio(db, uid, uid, identifier, payload.model_id, payload.capability, estimate)
@@ -135,6 +153,7 @@ def submit(db, access, payload, key, *, conversation=None, retry_of=None):
         if str(route.mapping_id) != price["mapping_id"]:
             raise HTTPException(409, "线路已变化，请重试")
         receipt["binding"] = {k: price[k] for k in ("mapping_id", "mapping_version", "connection_id", "connection_version")}
+        receipt["binding"]["upstream"] = upstream_identity(route)
         receipt["timeout"] = route.timeout_seconds
     if not payload.work_id:
         db.add(work)
@@ -169,6 +188,23 @@ def read_source(db, access, request):
     return data, source["content_type"]
 
 
+def export_resource(db, access, path, data, mime, uploaded):
+    """上传后进程中断时，只接回同账号、同任务路径且内容一致的对象。"""
+    store = shared.backend(db)
+    key = shared.object_key(access.user_id, path)
+    metadata = store.head(key) if store is not None else None
+    if metadata is None:
+        return workspace.stage_generated_file(db, access, path, data, mime, uploaded=uploaded)
+    digest = hashlib.sha256(data).hexdigest()
+    if (str(metadata.get("Type")).lower() == "symlink"
+            or metadata.get("Content-Length") != len(data)
+            or object_fingerprint(store, key) != (len(data), digest)
+            or store.head(key) != metadata):
+        raise HTTPException(409, "另存目标已变化")
+    check_capacity(db, access.user_id, len(data), exclude_key=key)
+    return shared.index_file(db, access, path, size=len(data), content_type=mime, digest=digest)
+
+
 def save(db, row):
     uid, request, identifier = row.account_id, row.request, row.id
     access = Access(uid, "")
@@ -181,7 +217,7 @@ def save(db, row):
         source = candidate(db, work, UUID(request["candidate_id"]))
         data, mime = load_asset(source), source.content_type
     else:
-        adapter, route = provider(db, uid, request, row.receipt["binding"])
+        adapter, route = provider(db, uid, request, row.receipt["binding"], recovering=True)
         data, mime = adapter.fetch(route, row.receipt["result_id"])
     if not data or len(data) > workspace.MAX_BYTES or not mime.startswith("audio/"):
         raise HTTPException(422, "音频结果无效或过大")
@@ -195,8 +231,7 @@ def save(db, row):
         if request["operation"] == "save":
             from mimetypes import guess_extension
             suffix = guess_extension(mime) or ".audio"
-            resource = workspace.stage_generated_file(db, access, f"audio/{identifier}{suffix}", data, mime,
-                                                       uploaded=uploaded)
+            resource = export_resource(db, access, f"audio/{identifier}{suffix}", data, mime, uploaded)
             row.receipt = {**row.receipt, "resource": resource}
         else:
             check_capacity(db, uid, len(data))
@@ -208,6 +243,9 @@ def save(db, row):
             current = work.segments.get(request["segment"])
             if current is None or request["replace"] and current["version"] == request["segment_version"]:
                 revise(work, request["segment"], request["text"], identifier, request["actor"])
+            else:
+                # 新候选改变作品，但没有改动当前片段的文稿和采用版本。
+                work.version += 1
         work.updated_at = now()
         row.status, row.error = "completed", None
         db.flush()
@@ -237,12 +275,13 @@ def run(identifier, factory=None):
                     user = db.get(User, uid)
                     if not user or user.is_suspended:
                         raise HTTPException(403, "账号已停用")
-                    adapter, route = provider(db, uid, request, row.receipt["binding"])
+                    adapter, route = provider(db, uid, request, row.receipt["binding"], recovering=checking)
                     if checking:
                         result_id, usage = adapter.lookup(route, identifier)
                     else:
                         work = owned(db, uid, AudioWork, row.work_id)
-                        references = [load_asset(candidate(db, work, UUID(ref))) for ref in request["references"]]
+                        assets = reference_assets(db, work, request["references"])
+                        references = [load_asset(asset) for asset in assets]
                         db.commit()
                         sent = True
                         result_id, usage = adapter.generate(route, identifier, request, references)
