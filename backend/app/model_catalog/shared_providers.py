@@ -36,6 +36,7 @@ from app.model_catalog.thinking import ThinkingConfig
 from app.model_catalog.capabilities import ChatProtocol, ImageConfig, effective_image_config
 
 from app.model_catalog.audio import AUDIO, AudioProtocol, Capability
+from app.model_catalog.video import VideoProtocol, protocol_for, specifications
 
 router = APIRouter(prefix="/site/admin/llm-providers", tags=["site-admin"])
 mapping_router = APIRouter(prefix="/site/admin/model-mappings", tags=["site-admin"])
@@ -55,6 +56,7 @@ def provider_writer(request: Request, db=Depends(get_db), actor=Depends(site_adm
 
 
 class MappingParameters(TechnicalParameters):
+    video_protocol: VideoProtocol | None = None
     audio: AudioProtocol | None = None
 
 
@@ -127,7 +129,7 @@ def legacy_capabilities(supports_chat, image_config):
 def effective_protocol(row, connection, capability):
     """检索协议按能力覆盖；旧线路继续读取当前连接。"""
     if capability in ("video_generation", "video_edit"):
-        return "openai_videos"
+        return protocol_for(row)
     if capability in AUDIO:
         return ((row.technical_parameters or {}).get("audio") or {}).get("protocol")
     if capability == "chat":
@@ -143,6 +145,10 @@ def configuration_error(row, connection, capability):
     if capability not in mapping_capabilities(row):
         return "请先为标准模型和线路选择对应能力"
     protocol = effective_protocol(row, connection, capability)
+    if capability == "video_edit" and protocol != "openai_videos":
+        return "此视频协议仅支持文字生成，请取消该线路的视频编辑能力"
+    if capability == "video_generation" and not specifications(row.catalog_model, protocol):
+        return "标准模型与视频线路没有共同规格，请检查时长、分辨率和画幅"
     if capability in AUDIO and protocol not in {"bailian_audio", "volcengine_audio", "siliconflow_audio"}:
         return "请选择音频原生协议"
     if capability == "embedding":
@@ -167,7 +173,7 @@ def configured_capabilities(row, connection):
     for operation, capability in (("generate", "image_generation"), ("edit", "image_edit")):
         if not image.get(operation):
             values.discard(capability)
-    for capability in values & {"embedding", "rerank", *AUDIO}:
+    for capability in values & {"embedding", "rerank", "video_generation", "video_edit", *AUDIO}:
         if configuration_error(row, connection, capability):
             values.discard(capability)
     return values

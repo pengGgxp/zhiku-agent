@@ -14,7 +14,7 @@ from app.billing.workspace import context_for_workspace, multiplier, operation_s
 from app.files.operations import file_revision
 from app.files.quotas import check_capacity
 from app.files.workspace import resolve_input
-from app.model_catalog.parameters import VideoConfig
+from app.model_catalog.video import specifications
 from app.model_catalog.providers import lock_model_admission
 from app.model_catalog.routing import resolve_candidates
 from app.models import BillingSnapshot, CatalogModel, SiteModelProvider, VideoTask
@@ -50,8 +50,13 @@ class Submission(Options):
     confirmed_credits: Decimal = Field(ge=0, decimal_places=4)
 
 
-def config(model):
-    return VideoConfig.model_validate((model.technical_parameters or {}).get("video_config") or {})
+def combinations(model, lines):
+    pairs = {}
+    for line in lines:
+        for size, seconds, frame in specifications(model, line.api_protocol):
+            pairs[size, seconds] = frame or pairs.get((size, seconds), False)
+    return [{"size": size, "seconds": seconds, "first_frame": frame}
+            for (size, seconds), frame in pairs.items()]
 
 
 def models(db, access):
@@ -64,13 +69,18 @@ def models(db, access):
             if capability not in (model.capabilities or []):
                 continue
             try:
-                resolve_candidates(db, capability=capability, model_id=model.id, account_id=access.user_id)
+                lines = resolve_candidates(db, capability=capability, model_id=model.id, account_id=access.user_id)
             except HTTPException as exc:
                 if exc.status_code != 503:
                     raise
                 continue
-            result.append({"model_id": str(model.id), "name": model.name, "capability": capability,
-                           **(config(model).model_dump() if capability == "video_generation" else {})})
+            item = {"model_id": str(model.id), "name": model.name, "capability": capability}
+            if capability == "video_generation":
+                specs = combinations(model, lines)
+                item.update(specs=specs, sizes=list(dict.fromkeys(s["size"] for s in specs)),
+                            seconds=list(dict.fromkeys(s["seconds"] for s in specs)),
+                            first_frame=any(s["first_frame"] for s in specs))
+            result.append(item)
     return {"models": result}
 
 
@@ -90,18 +100,18 @@ def source_file(db, access, payload):
 
 
 def route(db, access, options):
-    line = resolve_candidates(db, account_id=access.user_id, model_id=options.model_id,
-                              capability=options.capability)[0]
+    lines = resolve_candidates(db, account_id=access.user_id, model_id=options.model_id,
+                               capability=options.capability)
     if options.video:
         if options.first_frame or options.seconds is not None or options.size is not None:
             raise HTTPException(422, "视频编辑仅需原片和提示词")
-    else:
-        spec = config(db.get(CatalogModel, options.model_id))
-        if options.seconds not in spec.seconds or options.size not in spec.sizes:
-            raise HTTPException(422, "请选择当前模型支持的时长和尺寸")
-        if options.first_frame and not spec.first_frame:
-            raise HTTPException(422, "当前模型不支持首帧图片")
-    return line
+        return lines[0]
+    model = db.get(CatalogModel, options.model_id)
+    for line in lines:
+        for size, seconds, frame in specifications(model, line.api_protocol):
+            if (options.size, options.seconds) == (size, seconds) and (frame or not options.first_frame):
+                return line
+    raise HTTPException(422, "当前模型不支持该时长、画面尺寸或素材组合，请重新选择")
 
 
 def quote(db, access, options, **_):
@@ -156,6 +166,7 @@ def create(db, access, options, key, execution=None, request_id=None):
                         mapping_id=line.mapping_id, agent_tool_execution_id=execution, idempotency_key=key,
                         status="queued", payload=payload, held_credits=held,
                         snapshot={"name": line.model_name, "model": line.provider_model, "base_url": line.base_url,
+                                  "protocol": line.api_protocol,
                                   "connection_id": str(line.connection_id), "mapping_version": line.mapping_version,
                                   "capability": options.capability})
         db.add(row)

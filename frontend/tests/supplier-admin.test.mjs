@@ -216,6 +216,16 @@ const mapping = {
   unavailable_reason: "model_disabled", version: 2,
 };
 
+test("修改视频线路优先级时保留专属协议，允许切回标准请求", () => {
+  const saved = { ...mapping, effective_capabilities: ["video_generation"],
+    technical_parameters: { video_protocol: "dragonapi_minimax_h3" } };
+  const draft = { ...draftOf(saved), priority: "15" };
+  const write = mappingPayload(draft, readbackOf(saved), 2);
+  assert.equal(write.technical_parameters.video_protocol, "dragonapi_minimax_h3");
+  const reset = mappingPayload({ ...draft, video_protocol: "openai_videos" }, readbackOf(saved), 2);
+  assert.equal(reset.technical_parameters.video_protocol, "openai_videos");
+});
+
 test("检索协议保留线路覆盖，恢复继承时提交空值而非生效值", () => {
   const enabled = { ...draftOf(mapping), enabled: true };
   assert.match(draftError(enabled, []), /至少一项能力/);

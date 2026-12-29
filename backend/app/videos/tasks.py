@@ -62,7 +62,8 @@ def submit(db, row):
     with client_for(db, row) as client:
         row.status = "submitting"
         db.commit()
-        remote = openai.submit(client, row.snapshot["model"], row.payload, source)
+        remote = openai.submit(client, row.snapshot["model"], row.payload, source,
+                               row.snapshot.get("protocol", "openai_videos"))
     row = db.get(VideoTask, row.id, populate_existing=True, with_for_update=True)
     row.upstream_request_id, row.status, row.error = remote, "running", None
     db.commit()

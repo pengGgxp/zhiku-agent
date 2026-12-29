@@ -43,8 +43,8 @@ class TechnicalParameters(BaseModel):
 class VideoConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     seconds: list[Literal[4, 8, 12]] = Field(default_factory=lambda: [4, 8, 12], min_length=1, max_length=3)
-    sizes: list[Literal["1280x720", "720x1280", "1792x1024", "1024x1792"]] = Field(
-        default_factory=lambda: ["1280x720", "720x1280"], min_length=1, max_length=4)
+    sizes: list[Literal["1280x720", "720x1280", "1792x1024", "1024x1792", "768p:16:9"]] = Field(
+        default_factory=lambda: ["1280x720", "720x1280"], min_length=1, max_length=5)
     first_frame: bool = True
 
 

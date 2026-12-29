@@ -19,7 +19,7 @@ from app.identity.site_auth import site_admin
 from app.infra.db import get_db
 from app.model_catalog import connections
 from app.model_catalog.connections import CHAT_PROTOCOLS, ConnectionVersion, discovered_catalog, discovery_config, lock_connection
-from app.model_catalog.parameters import TechnicalParameters
+from app.model_catalog.shared_providers import MappingParameters
 from app.model_catalog.shared_providers import (Capability, apply_mapping_limits, check_mapping_enable, configured_capabilities,
     lock_provider, mapping_router, new_mapping, provider_writer, validate_mapping_capabilities, validate_mapping_limits)
 from app.models import CatalogModel, CatalogModelSource, SiteAuditEvent, SiteModelProvider, User
@@ -38,7 +38,7 @@ class SyncSelection(BaseModel):
     enabled: bool | None = Field(default=None, strict=True)
     priority: int | None = Field(default=None, ge=-100000, le=100000, strict=True)
     multiplier_override: ModelMultiplier | None = None
-    technical_parameters: TechnicalParameters | None = None
+    technical_parameters: MappingParameters | None = None
 
 
 class SyncApply(ConnectionVersion):

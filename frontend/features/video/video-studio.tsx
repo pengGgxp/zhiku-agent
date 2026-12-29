@@ -15,7 +15,7 @@ import "@svar-ui/react-filemanager/all.css";
 import "../resources/willow/willow.css";
 import "../resources/willow/willow-menu.css";
 import "../images/image-studio.css";
-import { reference, useQuote, useVideoTasks, VideoHistory, type VideoTask } from "./video-tasks";
+import { reference, sizeLabel, useQuote, useVideoTasks, VideoHistory, type VideoTask } from "./video-tasks";
 import "./video-studio.css";
 
 const Picker = dynamic(() => import("../resources/willow/willow-explorer").then(m => m.WillowExplorer),
@@ -54,12 +54,15 @@ export function VideoStudio({ account }: { account: string }) {
   const capability = assets.原片 ? "video_edit" : "video_generation";
   const choices = historyState.models?.filter(m => m.capability === capability) ?? [];
   const model = selection[capability] ? choices.find(m => m.model_id === selection[capability]) : choices[0];
-  const seconds = duration ?? model?.seconds?.[0];
-  const dimensions = size ?? model?.sizes?.[0];
+  const specs = model?.specs?.filter(s => !assets.首帧 || s.first_frame) ?? [];
+  const sizes = [...new Set(specs.map(s => s.size))];
+  const dimensions = size ?? sizes[0];
+  const durations = specs.filter(s => s.size === dimensions).map(s => s.seconds);
+  const seconds = duration ?? durations[0];
   const issue = !historyState.models ? "" : !model ? (choices.length ? "原模型已不可用，请重新选择。" :
     assets.原片 ? "暂无可用的视频编辑模型。" : "暂无可用的视频生成模型。") :
     assets.首帧 && !model.first_frame ? "当前模型不支持首帧，请更换模型或移除图片。" :
-    !assets.原片 && (!model.seconds?.includes(seconds!) || !model.sizes?.includes(dimensions!)) ? "当前模型不支持原规格，请重新选择。" : "";
+    !assets.原片 && (!durations.includes(seconds!) || !sizes.includes(dimensions!)) ? "当前模型不支持原规格，请重新选择。" : "";
   const spec = { model_id: model?.model_id, ...(assets.原片 ? { video: reference(assets.原片) } :
     { seconds, size: dimensions, first_frame: reference(assets.首帧) }) };
   const quote = useQuote(model && !issue ? JSON.stringify(spec) : "", historyState.revision);
@@ -198,13 +201,15 @@ export function VideoStudio({ account }: { account: string }) {
           <div className="studio-toolbar">
             <StudioMenu label="视频模型" placeholder="选择模型" value={model?.model_id ?? ""} disabled={busy}
               options={choices.map(m => ({ value: m.model_id, label: m.name }))}
-              onChange={id => { setSelection({ ...selection, [capability]: id }); setError(""); }}/>
+              onChange={id => {
+                if (!assets.原片) { setSize(dimensions); setDuration(seconds); }
+                setSelection({ ...selection, [capability]: id }); setError("");
+              }}/>
             {!assets.原片 && <>
               <StudioMenu label="时长" value={String(seconds)} placeholder={`${seconds} 秒（不可用）`} disabled={busy}
-                options={(model?.seconds ?? []).map(n => ({ value: String(n), label: `${n} 秒` }))} onChange={v => setDuration(Number(v))}/>
-              <StudioMenu label="画面尺寸" width={218} value={dimensions ?? ""} placeholder={`${dimensions}（不可用）`} disabled={busy}
-                options={(model?.sizes ?? []).map(s => { const [w,h] = s.split("x").map(Number);
-                  return { value: s, label: `${w > h ? "横屏" : "竖屏"} ${w} × ${h}` }; })} onChange={setSize}/>
+                options={durations.map(n => ({ value: String(n), label: `${n} 秒` }))} onChange={v => setDuration(Number(v))}/>
+              <StudioMenu label="画面尺寸" width={218} value={dimensions ?? ""} placeholder={dimensions && `${sizeLabel(dimensions)}（不可用）`} disabled={busy}
+                options={sizes.map(s => ({ value: s, label: sizeLabel(s) }))} onChange={setSize}/>
             </>}
             <button className="studio-submit" disabled={locked || !text.trim() || preview !== undefined || !quote?.credits}
               onClick={() => historyState.perform(JSON.stringify({ ...spec, prompt: text.trim(), confirmed_credits: quote?.credits }))}>

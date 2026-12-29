@@ -17,6 +17,7 @@ import { automaticThinking, thinkingDraftOf, thinkingWrite, type ThinkingDraft }
 /** 映射编辑草稿：全部为界面可编辑字段的字符串/枚举表示。 */
 export type MappingDraft = {
   audio?: ModelTechnicalParameters["audio"];
+  video_protocol?: ModelTechnicalParameters["video_protocol"];
   name: string;
   model: string;
   enabled: boolean;
@@ -56,6 +57,7 @@ export function draftOf(mapping: SupplierMapping): MappingDraft {
   return {
     name: mapping.name,
     ...(mapping.technical_parameters?.audio && { audio: mapping.technical_parameters.audio }),
+    ...(mapping.technical_parameters?.video_protocol && { video_protocol: mapping.technical_parameters.video_protocol }),
     model: mapping.model,
     enabled: mapping.enabled,
     published: mapping.published,
@@ -230,7 +232,8 @@ export function mappingPayload(draft: MappingDraft, readback: MappingReadback, v
       embedding_revision: draft.embedding_revision.trim() || null,
       embedding_dimension: draft.embedding_dimension.trim() ? Number(draft.embedding_dimension.trim()) : null,
     } : {}),
-    technical_parameters: { ...parseLimits(draft.limits).parameters, ...(draft.audio && { audio: draft.audio }) },
+    technical_parameters: { ...parseLimits(draft.limits).parameters, ...(draft.audio && { audio: draft.audio }),
+      ...(draft.video_protocol && { video_protocol: draft.video_protocol }) },
     version,
   };
 }

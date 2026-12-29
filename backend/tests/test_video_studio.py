@@ -1,3 +1,4 @@
+import json
 from uuid import UUID, uuid4
 
 import httpx
@@ -15,17 +16,22 @@ from test_shared_providers import setup_site
 
 
 @pytest.fixture
-def studio(accounts, monkeypatch, resource_store):
+def studio(accounts, monkeypatch, resource_store, request):
     client, db, identity = setup_site(accounts, monkeypatch)
     c = connection(client)
+    protocol = getattr(request, "param", None)
+    config = {"seconds": [4, 8]}
+    if protocol:
+        config["sizes"] = ["1280x720", "768p:16:9", "720x1280"]
     created = client.post("/site/admin/unified-models", json={
         "name": "Video", "model_key": "my-video", "capabilities": ["video_generation", "video_edit"],
-        "technical_parameters": {"video_config": {"seconds": [4, 8]}},
+        "technical_parameters": {"video_config": config},
         "prices": {"video_generation": {"credits_per_unit": "1.25"}, "video_edit": {"credits_per_unit": "3"}}})
     assert created.status_code == 201, created.text
     identifier = created.json()["id"]
     saved = client.post(f"/site/admin/model-connections/{c['id']}/models", json={"connection_version": 1,
-        "models": [{**model(c, enabled=True), "model_id": identifier, "supports_chat": False}]})
+        "models": [{**model(c, enabled=True), "model_id": identifier, "supports_chat": False,
+                    "technical_parameters": {"video_protocol": protocol}}]})
     assert saved.status_code == 201, saved.text
     monkeypatch.setattr(tasks, "dispatch", lambda *_: None)
     calls = []
@@ -159,3 +165,68 @@ def test_agent_and_user_share_history(studio):
     result = tools["video_status"].invoke(runtime, {"task_id": created["task_id"]})
     assert result["resource"] and result == client.get("/video-studio/tasks/" + created["task_id"]).json()
     assert len(calls) == 3
+
+
+@pytest.mark.parametrize("studio,size,fields", [
+    ("dragonapi_minimax_h3", "768p:16:9", {"resolution": "768p", "aspect_ratio": "16:9"}),
+    ("pixel_seedance_25", "1280x720", {"resolution": "720p", "ratio": "16:9"}),
+], indirect=["studio"])
+def test_json_video_mapping(studio, size, fields):
+    client, db, owner, options, factory, calls = studio
+    models = client.get("/video-studio/models").json()["models"]
+    assert len(models) == 1 and models[0]["capability"] == "video_generation"
+    assert models[0]["specs"] == [{"size": size, "seconds": 4, "first_frame": False}]
+    options["size"] = size
+    for invalid in ({"seconds": 8}, {"size": "1280x720" if size != "1280x720" else "768p:16:9"},
+                    {"first_frame": {"id": str(uuid4()), "version": 1, "revision": "sample"}}):
+        assert client.post("/video-studio/quote", json={**options, **invalid}).status_code == 422
+    credits = client.post("/video-studio/quote", json=options).json()["credits"]
+    payload = dict(options, prompt="海浪", confirmed_credits=credits, request_id=str(uuid4()))
+    created = client.post("/video-studio/tasks", json=payload).json()
+    for _ in range(3):
+        tasks.run(created["task_id"], factory)
+    assert [r.method for r in calls] == ["POST", "GET", "GET"]
+    assert calls[0].url.path == "/v1/videos" and calls[0].headers["content-type"] == "application/json"
+    assert json.loads(calls[0].content) == dict(model="model-a", prompt="海浪", seconds=4, **fields)
+    assert client.get("/video-studio/tasks/" + created["task_id"]).json()["status"] == "completed"
+
+
+@pytest.mark.parametrize("studio", ["dragonapi_minimax_h3"], indirect=True)
+def test_mixed_lines_select_by_requested_size_before_submission(studio):
+    client, db, owner, options, factory, calls = studio
+    path = "/site/admin/model-mappings"
+    dragon = client.get(path).json()[0]
+    assert dragon["technical_parameters"]["video_protocol"] == "dragonapi_minimax_h3"
+    second = client.post(path, json={
+        "connection_id": dragon["connection_id"], "connection_version": dragon["connection_version"],
+        "name": "pixel", "model": "seedance2.5-A", "model_id": options["model_id"], "enabled": True,
+        "supports_chat": False, "priority": -100, "technical_parameters": {"video_protocol": "pixel_seedance_25"}})
+    assert second.status_code == 201, second.text
+    assert set(client.get("/video-studio/models").json()["models"][0]["sizes"]) == {"1280x720", "768p:16:9"}
+    result = client.post("/video-studio/tasks", json=dict(options, prompt="海浪", request_id=str(uuid4()),
+                         confirmed_credits="5"))
+    assert result.status_code == 202, result.text
+    tasks.run(result.json()["task_id"], factory)
+    assert len(calls) == 1 and json.loads(calls[0].content)["model"] == "seedance2.5-A"
+
+
+@pytest.mark.parametrize("studio", ["pixel_seedance_25"], indirect=True)
+def test_json_rejection_is_redacted_without_replay(studio, monkeypatch):
+    client, db, owner, options, factory, calls = studio
+    balance = db.get(UserCreditAccount, owner).balance
+    def reject(req):
+        calls.append(req)
+        return httpx.Response(400, json={"error": {"message":
+            "secret https://private.example 海浪 unsupported model resolution or aspect_ratio; 该模型只接受 JSON 请求体"}})
+    monkeypatch.setattr(tasks, "client_for", lambda *_: httpx.Client(
+        base_url="https://provider.example/v1/", transport=httpx.MockTransport(reject)))
+    created = client.post("/video-studio/tasks", json=dict(options, prompt="海浪", request_id=str(uuid4()),
+                          confirmed_credits="5")).json()
+    for _ in range(2):
+        tasks.run(created["task_id"], factory)
+    result = client.get("/video-studio/tasks/" + created["task_id"]).json()
+    assert result["status"] == "failed" and len(calls) == 1
+    assert "分辨率" in result["summary"] and "JSON" in result["summary"]
+    assert not any(s in result["summary"] for s in ("secret", "private", "海浪"))
+    db.expire_all()
+    assert db.get(UserCreditAccount, owner).balance == balance
