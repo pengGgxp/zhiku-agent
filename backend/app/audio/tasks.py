@@ -337,7 +337,12 @@ def run(identifier, factory=None):
             row = db.get(AudioTask, identifier, with_for_update=True)
             if row and row.status == "saving":
                 row.status = "save_failed"
-                row.error = "存储空间不足" if isinstance(exc, HTTPException) and exc.status_code == 413 else "保存未完成，请重试"
+                if isinstance(exc, HTTPException) and exc.status_code == 413:
+                    row.error = "存储空间不足"
+                elif row.request["operation"] == "generate":
+                    row.error = "音频已生成，保存失败。重试只会重新保存，不会再次生成。"
+                else:
+                    row.error = "保存未完成，请重试"
                 db.commit()
                 logger.warning("音频交付失败：%s %s", identifier, type(exc).__name__)
 
