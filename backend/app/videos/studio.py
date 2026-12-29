@@ -1,13 +1,72 @@
 import json
 from typing import Literal
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import select
 
 from app.identity.auth import get_access
 from app.infra.db import get_db
 from app.model_runtime.studio_prompt import PromptInput, run_prompt
+from app.models import VideoTask
+from . import service, tasks
 
 router = APIRouter(prefix="/video-studio", tags=["videos"])
+
+
+class Request(service.Submission):
+    request_id: UUID
+
+
+@router.get("/models")
+def models(db=Depends(get_db), access=Depends(get_access)):
+    return service.models(db, access)
+
+
+@router.post("/quote")
+def quote(payload: service.Options, db=Depends(get_db), access=Depends(get_access)):
+    return service.quote(db, access, payload)
+
+
+@router.post("/tasks", status_code=202)
+def submit(payload: Request, db=Depends(get_db), access=Depends(get_access)):
+    options = service.Submission.model_validate(payload.model_dump(exclude={"request_id"}))
+    return service.create(db, access, options, f"studio:{payload.request_id}")
+
+
+@router.get("/tasks")
+def history(limit: int = Query(20, ge=1, le=200), db=Depends(get_db), access=Depends(get_access)):
+    rows = db.scalars(select(VideoTask).where(VideoTask.account_id == access.user_id)
+                      .order_by(VideoTask.created_at.desc(), VideoTask.id.desc()).limit(limit))
+    return {"tasks": [service.read(row) for row in rows]}
+
+
+@router.get("/tasks/{identifier}")
+def task(identifier: UUID, db=Depends(get_db), access=Depends(get_access)):
+    return service.read(service.owned(db, access, identifier))
+
+
+@router.post("/tasks/{identifier}/cancel")
+def cancel(identifier: UUID, db=Depends(get_db), access=Depends(get_access)):
+    row = service.owned(db, access, identifier, lock=True)
+    if row.status == "queued":
+        service.settle(db, row, "cancelled")
+        db.commit()
+    elif row.status != "cancelled":
+        raise HTTPException(409, "任务已提交，当前视频接口无法取消")
+    return service.read(row)
+
+
+@router.post("/tasks/{identifier}/resume")
+def resume(identifier: UUID, db=Depends(get_db), access=Depends(get_access)):
+    row = service.owned(db, access, identifier, lock=True)
+    if row.status not in ("save_failed", "paused", "queued", "running", "saving"):
+        raise HTTPException(409, "当前任务无法恢复")
+    row.status = {"save_failed": "saving", "paused": "running"}.get(row.status, row.status)
+    row.session_hash, row.error = access.session_hash, None
+    db.commit()
+    tasks.dispatch(row.id)
+    return service.read(row)
 
 
 class VideoPromptInput(PromptInput):

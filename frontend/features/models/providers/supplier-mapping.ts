@@ -264,10 +264,11 @@ export function readbackOf(mapping: SupplierMapping): MappingReadback {
 export function probeBlockedReason(mapping: SupplierMapping | undefined) {
   if (!mapping) return "映射尚未加载";
   if (!mapping.effective_capabilities?.length) return "请先为映射配置至少一项能力";
+  if (!probeCapabilities(mapping).length) return "视频为异步任务，请在视频工作台确认报价后测试";
   return "";
 }
 
 /** 可测能力列表；用于诊断下拉。 */
 export function probeCapabilities(mapping: SupplierMapping | undefined) {
-  return mapping?.effective_capabilities ?? [];
+  return (mapping?.effective_capabilities ?? []).filter(cap => !cap.startsWith("video_"));
 }

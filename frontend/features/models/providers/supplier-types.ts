@@ -154,6 +154,8 @@ export const capabilityLabels: Record<string, string> = {
   chat: "对话",
   image_generation: "图片生成",
   image_edit: "图片编辑",
+  video_generation: "视频生成",
+  video_edit: "视频编辑",
   embedding: "向量化",
   rerank: "重排",
 };

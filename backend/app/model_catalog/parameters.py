@@ -1,5 +1,5 @@
 """标准模型与供应商线路共用的技术参数。"""
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from .thinking import ThinkingConfig
@@ -40,10 +40,19 @@ class TechnicalParameters(BaseModel):
         return self
 
 
+class VideoConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    seconds: list[Literal[4, 8, 12]] = Field(default_factory=lambda: [4, 8, 12], min_length=1, max_length=3)
+    sizes: list[Literal["1280x720", "720x1280", "1792x1024", "1024x1792"]] = Field(
+        default_factory=lambda: ["1280x720", "720x1280"], min_length=1, max_length=4)
+    first_frame: bool = True
+
+
 class CatalogParameters(TechnicalParameters):
     """标准模型专属配置，不能通过线路的普通技术参数覆写。"""
     thinking: ThinkingConfig | None = None
     image_config: ImageConfig | None = None
+    video_config: VideoConfig | None = None
 
     @model_validator(mode="after")
     def check_defaults(self):

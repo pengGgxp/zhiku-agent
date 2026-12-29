@@ -25,7 +25,7 @@ from app.models import CatalogModel, CatalogModelSource, ModelConnection, Search
 from app.operations.site_audit import record
 
 router = APIRouter(prefix="/site/admin/unified-models", tags=["site-admin"])
-Capability = Literal["chat", "image_generation", "image_edit", "embedding", "rerank"]
+Capability = Literal["chat", "image_generation", "image_edit", "video_generation", "video_edit", "embedding", "rerank"]
 Rate = Annotated[Decimal, BeforeValidator(parse_decimal), Field(ge=0, le=2_147_483_647, decimal_places=4)]
 UnitSize = Annotated[int, Field(ge=1, le=2_147_483_647, strict=True)]
 TOKEN_UNIT_SIZE = 1_000_000
@@ -53,7 +53,7 @@ class Spec(Input):
 
 
 class Price(Input):
-    unit: Literal["tokens", "requests", "free", "images", "spec"]
+    unit: Literal["tokens", "requests", "free", "images", "seconds", "spec"]
     unit_size: UnitSize = 1
     credits_per_unit: Rate | None = None
     enabled: bool = True
@@ -115,6 +115,8 @@ class Prices(Input):
     chat: ChatPrices | None = None
     image_generation: Price | None = None
     image_edit: Price | None = None
+    video_generation: Price | None = None
+    video_edit: Price | None = None
     embedding: Price | None = None
     rerank: Price | None = None
 
@@ -127,13 +129,16 @@ class Prices(Input):
                       if unit and isinstance(price, dict) and "unit" not in price else price)
                 for key, price in data.items()
                  for unit, size in [({"embedding": ("tokens", TOKEN_UNIT_SIZE), "rerank": ("requests", 1),
-                                     "image_generation": ("images", 1), "image_edit": ("images", 1)}.get(key, (None, 1)))]}
+                                     "image_generation": ("images", 1), "image_edit": ("images", 1),
+                                     "video_generation": ("seconds", 1), "video_edit": ("requests", 1)}.get(key, (None, 1)))]}
 
     @model_validator(mode="after")
     def check_units(self):
-        for key in ("image_generation", "image_edit", "embedding", "rerank"):
+        for key in ("image_generation", "image_edit", "video_generation", "video_edit", "embedding", "rerank"):
             value = getattr(self, key)
             allowed = {"images", "spec"} if key.startswith("image_") else {"tokens", "requests", "free"}
+            if key.startswith("video_"):
+                allowed = {"seconds"} if key == "video_generation" else {"requests"}
             if value and value.unit not in allowed:
                 raise ValueError(f"{key} 的计价单位不受支持")
             if value and value.context_tiers:
@@ -179,13 +184,13 @@ class ModelChanges(Input):
 class ModelInput(ModelChanges):
     model_key: ModelKey
     name: str = Field(min_length=1, max_length=120)
-    capabilities: list[Capability] = Field(default_factory=list, max_length=5)
+    capabilities: list[Capability] = Field(default_factory=list, max_length=7)
 
 
 class ModelUpdate(ModelChanges):
     model_key: ModelKey | None = None
     name: str | None = Field(default=None, min_length=1, max_length=120)
-    capabilities: list[Capability] | None = Field(default=None, max_length=5)
+    capabilities: list[Capability] | None = Field(default=None, max_length=7)
     version: int = Field(ge=1, strict=True)
 
 
@@ -209,7 +214,7 @@ def wire_prices(prices, multiplier=Decimal(1)):
         return result
 
     result = {}
-    for key in ("image_generation", "image_edit", "embedding", "rerank"):
+    for key in ("image_generation", "image_edit", "video_generation", "video_edit", "embedding", "rerank"):
         value = prices.get(key)
         if value:
             result[key] = {**scalar(value), "specs": [{"key": item["key"], "label": item.get("label", ""),

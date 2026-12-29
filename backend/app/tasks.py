@@ -35,6 +35,12 @@ def run_cloud_command(identifier):
 
 
 @celery_app.task
+def process_video_task(identifier):
+    from .videos.tasks import run
+    run(identifier)
+
+
+@celery_app.task
 def process_image_task(identifier):
     from .images.tasks import run
     run(identifier)
@@ -48,7 +54,9 @@ def recover_image_tasks():
 
 @worker_ready.connect
 def image_tasks_on_worker_ready(**_):
+    from .videos.tasks import recover
     recover_image_tasks.delay()
+    recover()
     _start_worker_heartbeat()
 
 

@@ -72,6 +72,8 @@ export function creditKind(kind: string) {
 const usageLabel: Record<string, string> = {
   image_generation: "图片生成",
   image_edit: "图片编辑",
+  video_generation: "视频生成",
+  video_edit: "视频编辑",
   model_tokens: "模型用量结算",
   chat: "对话",
   embedding: "知识库向量处理",

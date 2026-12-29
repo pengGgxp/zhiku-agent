@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { ArrowLeftRight, Film, ImagePlus, Pencil, X } from "lucide-react";
+import { Film, ImagePlus, Pencil, X } from "lucide-react";
 import { Dialog } from "../../components/ui/dialog";
 import { API_URL, request } from "../../lib/http/api";
 import { GeneratedImagePreview } from "../images/generated-image-preview";
@@ -15,12 +15,13 @@ import "@svar-ui/react-filemanager/all.css";
 import "../resources/willow/willow.css";
 import "../resources/willow/willow-menu.css";
 import "../images/image-studio.css";
+import { reference, useQuote, useVideoTasks, VideoHistory, type VideoTask } from "./video-tasks";
 import "./video-studio.css";
 
 const Picker = dynamic(() => import("../resources/willow/willow-explorer").then(m => m.WillowExplorer),
   { ssr: false, loading: () => <p role="status">正在打开资源库…</p> });
 const sources = [{ value: "local", label: "从本地选择" }, { value: "library", label: "从资源库选择" }];
-type Role = "首帧" | "尾帧" | "参考图" | "原片";
+type Role = "首帧" | "原片";
 type Assets = Partial<Record<Role, ResourceFile>>;
 const images = (item: DirectItem) => item.content_type?.startsWith("image/") || /\.(jpe?g|png|webp|avif|gif)$/i.test(item.name);
 const videos = (item: DirectItem) => item.content_type?.startsWith("video/") || /\.(mp4|mov|webm|mkv|avi|m4v)$/i.test(item.name);
@@ -45,7 +46,41 @@ export function VideoStudio({ account }: { account: string }) {
   const local = useRef<HTMLInputElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const focus = () => requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
-  const source = assets.原片 ? "原片" : assets.参考图 ? "参考图" : assets.尾帧 ? "首尾帧" : assets.首帧 ? "首帧" : "文字";
+  const source = assets.原片 ? "原片" : assets.首帧 ? "首帧" : "文字";
+  const historyState = useVideoTasks(account, setError);
+  const [selection, setSelection] = useState({ video_generation: "", video_edit: "" });
+  const [duration, setDuration] = useState<number>();
+  const [size, setSize] = useState<string>();
+  const capability = assets.原片 ? "video_edit" : "video_generation";
+  const choices = historyState.models?.filter(m => m.capability === capability) ?? [];
+  const model = selection[capability] ? choices.find(m => m.model_id === selection[capability]) : choices[0];
+  const seconds = duration ?? model?.seconds?.[0];
+  const dimensions = size ?? model?.sizes?.[0];
+  const issue = !historyState.models ? "" : !model ? (choices.length ? "原模型已不可用，请重新选择。" :
+    assets.原片 ? "暂无可用的视频编辑模型。" : "暂无可用的视频生成模型。") :
+    assets.首帧 && !model.first_frame ? "当前模型不支持首帧，请更换模型或移除图片。" :
+    !assets.原片 && (!model.seconds?.includes(seconds!) || !model.sizes?.includes(dimensions!)) ? "当前模型不支持原规格，请重新选择。" : "";
+  const spec = { model_id: model?.model_id, ...(assets.原片 ? { video: reference(assets.原片) } :
+    { seconds, size: dimensions, first_frame: reference(assets.首帧) }) };
+  const quote = useQuote(model && !issue ? JSON.stringify(spec) : "", historyState.revision);
+  const locked = busy || uploading || historyState.pending;
+  async function reuse(task: VideoTask, edit: boolean) {
+    const original = task.payload;
+    const ref = edit ? task.resource : original.video ?? original.first_frame;
+    const isVideo = edit || !!original.video;
+    setUploading(true);
+    try {
+      const file = ref && await request<ResourceFile>(`/resources/${ref.id}`);
+      if (file && ref && (file.revision !== ref.revision || file.version !== ref.version)) throw Error("素材已更新，请重新选择。");
+      change(file ? isVideo ? { 原片: file } : { 首帧: file } : {});
+      setText(edit ? "" : original.prompt); setPreview(undefined);
+      if (!edit) {
+        setSelection({ ...selection, [isVideo ? "video_edit" : "video_generation"]: original.model_id });
+        if (!isVideo) { setDuration(original.seconds); setSize(original.size); }
+      }
+    } catch (e) { setError(message(e)); }
+    finally { setUploading(false); }
+  }
   const roles = Object.keys(assets) as Role[];
   useEffect(() => {
     let active = true;
@@ -72,7 +107,6 @@ export function VideoStudio({ account }: { account: string }) {
   function remove(role: Role) {
     const next = { ...assets };
     delete next[role];
-    if (role === "首帧" && next.尾帧) { next.首帧 = next.尾帧; delete next.尾帧; }
     change(next);
   }
   async function upload(file: File, role: Role) {
@@ -118,8 +152,8 @@ export function VideoStudio({ account }: { account: string }) {
       }} />;
   }
   return <div className="workspace-body image-studio video-studio">
-    <div className="studio-content" data-empty="true">
-      <h2 className="studio-intro"><Film size={32} strokeWidth={1.45}/>想让什么动起来？</h2>
+    <div className="studio-content" data-empty={!historyState.items.length}>
+      {historyState.items.length ? <VideoHistory history={historyState} disabled={locked} reuse={reuse}/> : <h2 className="studio-intro"><Film size={32} strokeWidth={1.45}/>想让什么动起来？</h2>}
       {picker && <Dialog wide title={picker === "原片" ? "选择要编辑的视频" : `选择${picker}`}
         onClose={() => setPicker(undefined)} restoreFocusSelector={`#video-${picker}`}>
         <Picker accept={picker === "原片" ? videos : images} select={async file => {
@@ -128,7 +162,7 @@ export function VideoStudio({ account }: { account: string }) {
         }}/>
       </Dialog>}
       <section className="studio-composer" aria-label="视频创作">
-        <fieldset disabled={uploading}>
+        <fieldset disabled={uploading || historyState.pending}>
           <div className="studio-refs studio-tools">
             {roles.map(role => {
               const file = assets[role]!;
@@ -142,13 +176,12 @@ export function VideoStudio({ account }: { account: string }) {
                 <button disabled={busy} aria-label={`移除${role}`} onClick={() => remove(role)}><X size={15}/></button>
               </div>;
             })}
-            {assets.尾帧 && <button disabled={busy} onClick={() => change({ 首帧: assets.尾帧, 尾帧: assets.首帧 })}><ArrowLeftRight size={15}/>交换首尾</button>}
             {undo && <button disabled={busy} onClick={() => { setAssets(undo); setUndo(undefined); setError(""); focus(); }}>撤销素材更改</button>}
           </div>
           <div className="studio-writing">
             <textarea aria-label="视频描述" ref={input} rows={preview === undefined ? 2 : 4} maxLength={12000}
               value={preview ?? text} readOnly={busy} onChange={e => preview === undefined ? setText(e.target.value) : setPreview(e.target.value)}
-              placeholder={assets.原片 ? "想改动原片的哪些地方？哪些要保留？" : assets.尾帧 ? "从开场到结束，画面如何变化？" :
+              placeholder={assets.原片 ? "想改动原片的哪些地方？哪些要保留？" :
                 assets.首帧 ? "描述接下来的动作和镜头运动…" : "描述画面、主体动作和镜头运动…"}/>
             <PromptAssist account={account} videoSource={source} text={text} references={roles.length} apply={setText}
               preview={preview} setPreview={setPreview} busy={busy} wait={setBusy} focus={focus}/>
@@ -161,11 +194,25 @@ export function VideoStudio({ account }: { account: string }) {
             }}/>
             {!roles.length && <>{choose("首帧", "添加图片")}{choose("原片", "编辑视频")}</>}
             {assets.原片 && <button disabled={busy} onClick={capture}>用当前帧作首帧</button>}
-            {source === "首帧" && <>{choose("尾帧", "尾帧")}<button disabled={busy} onClick={() => change({ 参考图: assets.首帧 })}>改作参考图</button></>}
-            {assets.参考图 && <button disabled={busy} onClick={() => change({ 首帧: assets.参考图 })}>改作首帧</button>}
+          </div>
+          <div className="studio-toolbar">
+            <StudioMenu label="视频模型" placeholder="选择模型" value={model?.model_id ?? ""} disabled={busy}
+              options={choices.map(m => ({ value: m.model_id, label: m.name }))}
+              onChange={id => { setSelection({ ...selection, [capability]: id }); setError(""); }}/>
+            {!assets.原片 && <>
+              <StudioMenu label="时长" value={String(seconds)} placeholder={`${seconds} 秒（不可用）`} disabled={busy}
+                options={(model?.seconds ?? []).map(n => ({ value: String(n), label: `${n} 秒` }))} onChange={v => setDuration(Number(v))}/>
+              <StudioMenu label="画面尺寸" width={218} value={dimensions ?? ""} placeholder={`${dimensions}（不可用）`} disabled={busy}
+                options={(model?.sizes ?? []).map(s => { const [w,h] = s.split("x").map(Number);
+                  return { value: s, label: `${w > h ? "横屏" : "竖屏"} ${w} × ${h}` }; })} onChange={setSize}/>
+            </>}
+            <button className="studio-submit" disabled={locked || !text.trim() || preview !== undefined || !quote?.credits}
+              onClick={() => historyState.perform(JSON.stringify({ ...spec, prompt: text.trim(), confirmed_credits: quote?.credits }))}>
+              {historyState.pending ? "正在提交…" : `生成视频${quote?.credits ? ` · ${Number(quote.credits)} 积分` : ""}`}
+            </button>
           </div>
         </fieldset>
-        <p role="status">视频模型尚未接入，可先准备素材和提示词。</p>
+        {(issue || quote?.error) && <p role="status">{issue || quote?.error}</p>}
         {uploading && <p role="status">正在准备素材…</p>}
         {error && <p role="alert">{error}</p>}
       </section>

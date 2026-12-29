@@ -362,6 +362,28 @@ class ImageModelOption(Base):
     user_selectable: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
+class VideoTask(Base):
+    __tablename__ = "video_tasks"
+    __table_args__ = (UniqueConstraint("account_id", "idempotency_key", name="uq_video_task_request"),)
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    agent_tool_execution_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True, unique=True)
+    account_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    mapping_id: Mapped[UUID] = mapped_column(ForeignKey("site_model_providers.id"))
+    session_hash: Mapped[str] = mapped_column(String(64))
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    status: Mapped[str] = mapped_column(String(32), default="queued", index=True)
+    payload: Mapped[dict] = mapped_column(JSON)
+    snapshot: Mapped[dict] = mapped_column(JSON)
+    held_credits: Mapped[Decimal] = mapped_column(Numeric(24, 4))
+    charged_credits: Mapped[Decimal] = mapped_column(Numeric(24, 4), default=0)
+    settled: Mapped[bool] = mapped_column(Boolean, default=False)
+    upstream_request_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    resource: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
 class ImageTask(Base):
     __tablename__ = "image_tasks"
     __table_args__ = (UniqueConstraint("account_id", "actor_user_id", "idempotency_key", name="uq_image_task_request"),)

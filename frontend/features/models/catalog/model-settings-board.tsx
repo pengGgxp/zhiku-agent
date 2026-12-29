@@ -39,13 +39,15 @@ import { imageConfigError } from "../providers/supplier-mapping";
 import "../providers/supplier-admin.css";
 import "../../billing/billing.css";
 
-type Draft = { name: string; modelKey: string; capabilities: ModelCapability[]; parameters: ParameterDraft;
+const defaultVideo = { seconds: [4, 8, 12], sizes: ["1280x720", "720x1280"], first_frame: true };
+type Draft = { video?: typeof defaultVideo; name: string; modelKey: string; capabilities: ModelCapability[]; parameters: ParameterDraft;
   thinking?: ThinkingConfig | null; image?: ImageConfig | null };
 
 const blank: Draft = { name: "", modelKey: "", capabilities: [], parameters: parameterDraft() };
 
 function fromModel(model: CatalogModel): Draft {
   return { name: model.name, modelKey: model.model_key, capabilities: [...model.capabilities],
+    video: model.technical_parameters.video_config ?? undefined,
     thinking: model.technical_parameters.thinking, image: model.technical_parameters.image_config,
     parameters: parameterDraft(model.technical_parameters) };
 }
@@ -99,6 +101,8 @@ export function ModelSettingsBoard({ id }: { id: string }) {
   }, [id, isNew, initialKey, reloadKey]);
 
   const dirty = JSON.stringify(draft) !== JSON.stringify(original);
+  const video = draft.video ?? defaultVideo;
+  const generation = draft.capabilities.includes("video_generation");
   const chat = draft.capabilities.includes("chat");
   const generate = draft.capabilities.includes("image_generation");
   const edit = draft.capabilities.includes("image_edit");
@@ -133,6 +137,7 @@ export function ModelSettingsBoard({ id }: { id: string }) {
       const { values } = parameterPayload(draft.parameters, original.parameters);
       const settings = { ...values,
         ...(draft.thinking !== original.thinking || (!chat && original.thinking) ? { thinking: chat ? draft.thinking : null } : {}),
+        ...(generation ? { video_config: video } : original.video ? { video_config: null } : {}),
         ...(draft.image !== original.image || (!(generate || edit) && original.image) ? { image_config: generate || edit ? draft.image : null } : {}) };
       const body = { name: draft.name.trim(), capabilities: draft.capabilities,
         ...(Object.keys(settings).length ? { technical_parameters: settings } : {}) };
@@ -202,6 +207,24 @@ export function ModelSettingsBoard({ id }: { id: string }) {
           </label>)}
         </div>
       </section>
+
+      {generation && <section className="unified-section">
+        <div className="unified-section-heading"><h2>视频生成规格</h2><p>选择所有已发布线路都支持的 OpenAI Videos 参数。</p></div>
+        <fieldset disabled={busy} className="provider-form-fields">
+          <legend>时长</legend>
+          {defaultVideo.seconds.map(n => <label key={n}><input type="checkbox" checked={video.seconds.includes(n)}
+            disabled={video.seconds.length === 1 && video.seconds.includes(n)} onChange={e => setDraft({ ...draft, video: { ...video,
+              seconds: e.target.checked ? [...video.seconds, n] : video.seconds.filter(v => v !== n) } })}/>{n} 秒</label>)}
+        </fieldset>
+        <fieldset disabled={busy} className="provider-form-fields">
+          <legend>画面尺寸</legend>
+          {[...defaultVideo.sizes, "1792x1024", "1024x1792"].map(s => <label key={s}><input type="checkbox" checked={video.sizes.includes(s)}
+            disabled={video.sizes.length === 1 && video.sizes.includes(s)} onChange={e => setDraft({ ...draft, video: { ...video,
+              sizes: e.target.checked ? [...video.sizes, s] : video.sizes.filter(v => v !== s) } })}/>{s.replace("x", " × ")}</label>)}
+          <label><input type="checkbox" checked={video.first_frame} onChange={e => setDraft({ ...draft,
+            video: { ...video, first_frame: e.target.checked } })}/>支持首帧图片</label>
+        </fieldset>
+      </section>}
 
       {chat && <section className="unified-section">
         <div className="unified-section-heading"><h2>思考设置</h2><p>自动继承的线路使用这里的可选档位和默认值。</p></div>

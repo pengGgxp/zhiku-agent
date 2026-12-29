@@ -38,7 +38,7 @@ from app.model_catalog.capabilities import ChatProtocol, ImageConfig, effective_
 router = APIRouter(prefix="/site/admin/llm-providers", tags=["site-admin"])
 mapping_router = APIRouter(prefix="/site/admin/model-mappings", tags=["site-admin"])
 selection_router = APIRouter(tags=["models"])
-Capability = Literal["chat", "image_generation", "image_edit", "embedding", "rerank"]
+Capability = Literal["chat", "image_generation", "image_edit", "video_generation", "video_edit", "embedding", "rerank"]
 IMAGE_PROTOCOLS = {"openai_images": "openai_images", "openai_responses_images": "responses", "gemini_images": "gemini"}
 
 
@@ -62,7 +62,7 @@ class SiteProviderInput(BaseModel):
     model_id: UUID | None = None
     enabled: bool = False
     published: bool | None = None
-    capabilities: list[Capability] | None = Field(default=None, max_length=5)
+    capabilities: list[Capability] | None = Field(default=None, max_length=7)
     priority: int | None = Field(default=None, strict=True, ge=-100000, le=100000)
     multiplier_override: ModelMultiplier | None = None
     embedding_protocol: Literal["openai_embeddings", "gemini_embeddings", "bailian_embeddings"] | None = None
@@ -121,6 +121,8 @@ def legacy_capabilities(supports_chat, image_config):
 
 def effective_protocol(row, connection, capability):
     """检索协议按能力覆盖；旧线路继续读取当前连接。"""
+    if capability in ("video_generation", "video_edit"):
+        return "openai_videos"
     if capability == "chat":
         return row.chat_protocol
     if capability in ("embedding", "rerank"):

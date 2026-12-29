@@ -18,7 +18,7 @@ from app.models import CatalogModel, ModelBillingSettings, ModelConnection, Site
 
 T = TypeVar("T")
 CHAT_PRICES = tuple(CHAT)
-CAPABILITIES = {"chat", "image_generation", "image_edit", "embedding", "rerank"}
+CAPABILITIES = {"chat", "image_generation", "image_edit", "video_generation", "video_edit", "embedding", "rerank"}
 
 
 def accepts_input(input_modalities, supports_attachments, required, require_attachments):

@@ -1,0 +1,116 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { API_URL, request } from "../../lib/http/api";
+import { message } from "../images/use-studio-task";
+import type { ResourceFile } from "../resources/willow/willow-api";
+
+type Model = { model_id: string; name: string; capability: "video_generation" | "video_edit";
+  seconds?: number[]; sizes?: string[]; first_frame?: boolean };
+type Reference = Pick<ResourceFile, "id" | "version" | "revision">;
+export type VideoTask = { task_id: string; active: boolean; status: string; summary: string;
+  model_name: string; credits: string; settled: boolean; resource?: ResourceFile;
+  payload: { prompt: string; model_id: string; seconds?: number; size?: string; video?: Reference; first_frame?: Reference } };
+const post = (body: string) => ({ method: "POST", body, headers: { "Content-Type": "application/json" } });
+const base = "/video-studio";
+export const reference = (file?: ResourceFile) => file && ({ id: file.id, version: file.version, revision: file.revision });
+
+export function useVideoTasks(account: string, report: (value: string) => void) {
+  const [models, setModels] = useState<Model[]>();
+  const [items, setItems] = useState<VideoTask[]>([]);
+  const [limit, setLimit] = useState(20);
+  const [pending, setPending] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const retry = useRef<{ body: string; id: string } | null>(null);
+  const epoch = useRef(0);
+  const refresh = useCallback(async () => {
+    const seq = ++epoch.current;
+    try {
+      const { tasks } = await request<{ tasks: VideoTask[] }>(`${base}/tasks?limit=${limit}`);
+      const id = new URLSearchParams(location.search).get("task");
+      if (id && !tasks.some(t => t.task_id === id)) {
+        try { tasks.push(await request<VideoTask>(`${base}/tasks/${encodeURIComponent(id)}`)); }
+        catch (e) { if (seq === epoch.current) report(message(e)); }
+      }
+      if (seq === epoch.current) setItems(tasks);
+    } catch (e) { if (seq === epoch.current) report(message(e)); }
+  }, [limit, report]);
+  useEffect(() => {
+    let active = true;
+    request<{ models: Model[] }>(`${base}/models`).then(r => { if (active) setModels(r.models); })
+      .catch(e => { if (active) report(message(e)); });
+    return () => { active = false; };
+  }, [account, report]);
+  useEffect(() => {
+    void refresh();
+    window.addEventListener("focus", refresh);
+    return () => { ++epoch.current; window.removeEventListener("focus", refresh); };
+  }, [refresh, account]);
+  const polling = items.some(t => t.active);
+  useEffect(() => {
+    if (!polling) return;
+    const id = setInterval(refresh, 5000);
+    return () => clearInterval(id);
+  }, [polling, refresh]);
+  async function perform(body: string, action?: string) {
+    if (pending) return;
+    setPending(true); report("");
+    try {
+      if (!action && retry.current?.body !== body) retry.current = { body, id: crypto.randomUUID() };
+      const task = await request<VideoTask>(`${base}/tasks${action ?? ""}`, action ? { method: "POST" } :
+        post(JSON.stringify({ ...JSON.parse(body), request_id: retry.current!.id })));
+      if (!action) retry.current = null;
+      ++epoch.current;
+      setItems(current => [task, ...current.filter(t => t.task_id !== task.task_id)]);
+    } catch (e) { report(message(e)); setRevision(v => v + 1); }
+    finally { setPending(false); }
+  }
+  return { items, models, pending, perform, revision, more: items.length >= limit && limit < 200 ? () => setLimit(limit + 20) : undefined };
+}
+
+export function useQuote(body: string, revision: number) {
+  const [result, setResult] = useState<{ body: string; revision: number; credits?: string; error?: string }>();
+  useEffect(() => {
+    if (!body) return;
+    let active = true;
+    request<{ credits: string }>(`${base}/quote`, post(body)).then(({ credits }) => {
+      if (active) setResult({ body, revision, credits });
+    }).catch(e => { if (active) setResult({ body, revision, error: message(e) }); });
+    return () => { active = false; };
+  }, [body, revision]);
+  return result?.body === body && result.revision === revision ? result : undefined;
+}
+
+export function VideoHistory({ history, disabled, reuse }: { history: ReturnType<typeof useVideoTasks>;
+  disabled: boolean; reuse: (task: VideoTask, edit: boolean) => void }) {
+  const [filter, setFilter] = useState("全部");
+  const target = useRef<string | null>(null);
+  useEffect(() => {
+    const id = new URLSearchParams(location.search).get("task");
+    const node = id && document.getElementById(`task-${id}`);
+    if (node && target.current !== id) { node.scrollIntoView({ block: "nearest" }); target.current = id; }
+  }, [history.items]);
+  return <div className="video-history">
+    <div className="studio-switches">{["全部", "进行中", "已完成"].map(label =>
+      <button key={label} aria-pressed={filter === label} onClick={() => setFilter(label)}>{label}</button>)}</div>
+    {history.items.filter(t => filter === "全部" || (filter === "进行中" ? t.active : !!t.resource)).map(t => {
+      const file = t.resource;
+      const url = file && `${API_URL}/resources/${file.id}/download?revision=${encodeURIComponent(file.revision)}`;
+      return <section className="studio-batch" key={t.task_id} id={`task-${t.task_id}`}>
+        <div className="studio-batch-head">
+          <h3 title={t.payload.prompt}>{t.payload.prompt}</h3>
+          <span>{t.model_name} · {t.payload.seconds ? `${t.payload.seconds} 秒 · ${t.payload.size}` : "视频编辑"} · {t.settled ? "" : "预占 "}{Number(t.credits)} 积分</span>
+        </div>
+        {file && <video controls playsInline crossOrigin="use-credentials" preload="metadata" src={url} aria-label={t.payload.prompt}/>}
+        <div className="studio-switches">
+          {!file && <span role="status">{t.summary}</span>}
+          {t.status === "queued" && <button disabled={disabled} onClick={() => history.perform("", `/${t.task_id}/cancel`)}>取消排队</button>}
+          {["save_failed", "paused"].includes(t.status) && <button disabled={disabled} onClick={() => history.perform("", `/${t.task_id}/resume`)}>
+            {t.status === "paused" ? "继续查询" : "重试保存"}</button>}
+          {t.status !== "uncertain" && <button disabled={disabled} onClick={() => reuse(t, false)}>复用原请求</button>}
+          {file && <><button disabled={disabled} onClick={() => reuse(t, true)}>编辑此视频</button>
+            <a href={url} download>下载</a><a href={`/resources?path=videos&q=${encodeURIComponent(file.path.split("/").at(-1)!)}`}>在资源库查看</a></>}
+        </div>
+      </section>;
+    })}
+    {history.more && <button onClick={history.more}>加载更多</button>}
+  </div>;
+}

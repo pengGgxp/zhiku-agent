@@ -192,6 +192,9 @@ export function MappingDialog({ connection, mapping, catalog, existingAliases, r
 
         <div className="supplier-dialog-section">
           <h3>路由与启停</h3>
+          {effective.some(cap => cap.startsWith("video_")) && <p className="supplier-field-hint">
+            视频使用 OpenAI Videos 协议，沿用连接的 API 地址与密钥。生成使用上游模型名，编辑由上游根据原片决定模型。
+          </p>}
           {(needsEmbedding || effective.includes("rerank")) && <div className="supplier-grid">
             {(["embedding", "rerank"] as const).filter((key) => effective.includes(key)).map((key) => {
               const field = `${key}_protocol` as const;

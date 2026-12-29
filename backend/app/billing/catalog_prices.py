@@ -18,7 +18,7 @@ CHAT_FALLBACK = {
     CACHE_CREATION[1]: CACHE_CREATION[0],
     CACHE_CREATION[2]: CACHE_CREATION[0],
 }
-CAPABILITIES = ("chat", "image_generation", "image_edit", "embedding", "rerank")
+CAPABILITIES = ("chat", "image_generation", "image_edit", "video_generation", "video_edit", "embedding", "rerank")
 
 
 def token_rate(price):

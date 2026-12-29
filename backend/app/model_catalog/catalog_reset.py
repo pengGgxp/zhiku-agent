@@ -21,7 +21,7 @@ from app.model_catalog.removal_blockers import (
 )
 from app.models import (
     BillingSnapshot, CatalogModel, CatalogModelSource, ContextOperation, Conversation, ConversationExecution,
-    ConversationTitleTask, Document, DocumentStatus, ImageModelSettings, ImageTask, IngestionJob, JobState,
+    ConversationTitleTask, Document, DocumentStatus, ImageModelSettings, ImageTask, VideoTask, IngestionJob, JobState,
     LLMProviderConfig, ModelBillingSettings, ModelConnection, ModelUsageRequest, SearchModelSettings,
     SiteAuditEvent, SiteModelProvider, ThinkingTest, UsagePolicy, UserModelPolicy,
 )
@@ -32,7 +32,7 @@ AUDIT_ACTION = "models.catalog_reset"
 RESET_VERSION = 1
 _LOCK_TABLES = sorted({model.__tablename__ for model in (
     BillingSnapshot, CatalogModel, CatalogModelSource, ContextOperation, Conversation, ConversationExecution,
-    ConversationTitleTask, Document, ImageModelSettings, ImageTask, IngestionJob, LLMProviderConfig,
+    ConversationTitleTask, Document, ImageModelSettings, ImageTask, VideoTask, IngestionJob, LLMProviderConfig,
     ModelBillingSettings, ModelConnection, ModelUsageRequest, SearchModelSettings, SiteAuditEvent,
     SiteModelProvider, ThinkingTest, UsagePolicy, UserModelPolicy,
 )})
@@ -57,6 +57,7 @@ def _blockers(db, now):
             _not_finished(ConversationTitleTask.status, FINISHED_TITLES)),
         "context_operations": select(ContextOperation.request_id).where(
             _not_finished(ContextOperation.status, ("completed", "failed", "interrupted", "cancelled"))),
+        "video_tasks": select(VideoTask.id).where(VideoTask.status.not_in(("completed", "failed", "cancelled"))),
         "image_tasks": select(ImageTask.id).where(or_(
             _not_finished(ImageTask.status, FINISHED_IMAGE_TASKS), ImageTask.settled.is_not(True))),
         "ingestion_jobs": select(IngestionJob.id).where(_not_finished(

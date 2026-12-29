@@ -34,7 +34,7 @@ class SyncSelection(BaseModel):
     action: Literal["map", "ignore"]
     model_id: UUID | None = None
     name: str | None = Field(default=None, min_length=1, max_length=120)
-    capabilities: list[Capability] | None = Field(default=None, max_length=5)
+    capabilities: list[Capability] | None = Field(default=None, max_length=7)
     enabled: bool | None = Field(default=None, strict=True)
     priority: int | None = Field(default=None, ge=-100000, le=100000, strict=True)
     multiplier_override: ModelMultiplier | None = None
@@ -332,6 +332,8 @@ def _model_probe(call, timeout, capability):
 @mapping_router.post("/{identifier}/test")
 def test_mapping(identifier: UUID, payload: ModelTest, db=Depends(get_db), actor=Depends(site_admin)):
     """经管理员明确确认后测试保存的映射，固定请求键防止重复计费。"""
+    if payload.capability in ("video_generation", "video_edit"):
+        raise HTTPException(422, "视频为异步任务，请在视频工作台确认报价后测试")
     if not payload.confirm_paid:
         raise HTTPException(422, "模型测试可能产生上游费用，请明确确认后继续")
     actor_id = actor.id

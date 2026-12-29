@@ -3,13 +3,15 @@ export const MODEL_CAPABILITIES = [
   "chat",
   "image_generation",
   "image_edit",
+  "video_generation",
+  "video_edit",
   "embedding",
   "rerank",
 ] as const;
 
 export type ModelCapability = (typeof MODEL_CAPABILITIES)[number];
 export type DecimalString = string;
-export type PriceUnit = "tokens" | "requests" | "free" | "images" | "spec";
+export type PriceUnit = "tokens" | "requests" | "free" | "images" | "seconds" | "spec";
 
 /** 单次总输入严格超过此门槛后，采用本档单价和该报价的单位量。 */
 export type ContextPriceTier = { above_tokens: number; credits_per_unit: DecimalString };
@@ -63,6 +65,7 @@ export type CatalogModel = {
   name: string;
   technical_parameters: ModelTechnicalParameters & {
     thinking?: import("../../features/models/model-types").ThinkingConfig | null;
+    video_config?: { seconds: number[]; sizes: string[]; first_frame: boolean } | null;
     image_config?: import("../../features/models/model-types").ImageConfig | null;
   };
   capabilities: ModelCapability[];
