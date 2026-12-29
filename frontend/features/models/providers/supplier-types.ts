@@ -6,6 +6,7 @@
 
 import type { ModelConnection, ModelMapping } from "../../../lib/unified-models/types";
 import type { ImageConfig, ThinkingConfig } from "../model-types";
+import { audioLabels } from "../unified-types";
 import type { ThinkingSource } from "./supplier-thinking";
 
 /** 连接协议的中文名，按能力分组；与后端 ConnectionProtocol 一一对应。 */
@@ -151,6 +152,7 @@ export function trimDecimal(value: string) {
 
 /** 能力的中文名；与标准模型页面保持同一套命名。 */
 export const capabilityLabels: Record<string, string> = {
+  ...audioLabels,
   chat: "对话",
   image_generation: "图片生成",
   image_edit: "图片编辑",

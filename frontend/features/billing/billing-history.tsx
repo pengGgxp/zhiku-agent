@@ -8,6 +8,7 @@ import { request } from "../../lib/http/api";
 import { formatCredits as count } from "../../lib/credit-format";
 import type { CreditUsage } from "./billing-panel";
 import { CloudComputerUsage } from "../cloud-computer/cloud-computer-usage";
+import { audioLabels, audioMeters, audioUnit } from "../models/unified-types";
 
 type Entry = CreditUsage["entries"][number];
 type Ledger = {
@@ -19,6 +20,13 @@ type Ledger = {
 const shortDate = (date: string) => date.slice(5).replace("-", "/");
 const stamp = (date: string) => new Date(date).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" });
 const change = (value: number) => `${value > 0 ? "+" : ""}${count(value)}`;
+function quantity(key: string, units: number) {
+  if (key === "cloud_computer") return `${count(units)} 秒`;
+  if (!Object.hasOwn(audioMeters, key)) return count(units);
+  const suffix: Record<string, string> = { ms: "秒", characters: "字符", tokens: "Token", songs: "首", voices: "个", requests: "次" };
+  const unit = audioUnit(key);
+  return `${count(unit === "ms" ? units / 1000 : units)} ${suffix[unit]}`;
+}
 
 export function BillingHistory({ usage, labels, kindLabel, day, setDay, current, children }: {
   usage: CreditUsage; labels: Record<string, string>; kindLabel: (kind: string) => string;
@@ -55,6 +63,11 @@ export function BillingHistory({ usage, labels, kindLabel, day, setDay, current,
   const title = (entry: Entry) => labels[String(entry.metadata.capability)] ?? kindLabel(entry.kind);
   const ready = ledger && loaded === query;
   const units = Object.entries(usage.usage?.units ?? {});
+  const usageName = (key: string) => {
+    const [name, ...parts] = key.split(":");
+    const meter = parts.join(":");
+    return audioLabels[name] && audioMeters[meter] ? `${audioLabels[name]} · ${audioMeters[meter]}` : labels[key] ?? "其他能力";
+  };
   const loading = <div className="settings-skeleton" role="status" aria-label="加载中"><span /><span /></div>;
   return <>
     {failed && <p role="alert">流水加载失败 <button className="text-button" onClick={() => setRetry(retry + 1)}>重试</button></p>}
@@ -83,7 +96,7 @@ export function BillingHistory({ usage, labels, kindLabel, day, setDay, current,
           </select>}
           {tab === "ledger" && capability && <button className="text-button" onClick={() => {
             setCapability(""); setPage(1);
-          }}>{labels[capability] ?? "其他能力"}相关 <X size={14} /></button>}
+          }}>{usageName(capability)}相关 <X size={14} /></button>}
           {day && <button className="text-button" onClick={() => selectDay("")} aria-label="清除日期">{shortDate(day)} <X size={14} /></button>}
           {tab === "ledger" && ready && <span>{ledger.total} 笔 · 消耗 {count(ledger.spent)} 积分</span>}
         </div>
@@ -109,7 +122,7 @@ export function BillingHistory({ usage, labels, kindLabel, day, setDay, current,
           {units.map(([key, value]) => <button key={key} onClick={() => {
             setCapability(key); setDirection("debit"); setPage(1); setTab("ledger");
           }}>
-            <span><span>{labels[key] ?? "其他能力"}<small>{day ? shortDate(day) : "累计"} · {count(value.units)}{key === "cloud_computer" ? " 秒" : ""}</small></span></span>
+            <span><span>{usageName(key)}<small>{day ? shortDate(day) : "累计"} · {quantity(key.slice(key.indexOf(":") + 1), value.units)}</small></span></span>
             <strong>{count(value.credits)}</strong><span>{value.events}</span><ChevronRight size={14} />
           </button>)}
         </div> : <p className="billing-muted">暂无使用量</p>}
@@ -121,6 +134,8 @@ export function BillingHistory({ usage, labels, kindLabel, day, setDay, current,
       <dl className="settings-details credit-detail">
         <div><dt>时间（北京时间）</dt><dd>{stamp(detail.created_at)}</dd></div>
         {typeof detail.metadata.units === "number" && <div><dt>使用量</dt><dd>{count(detail.metadata.units)}</dd></div>}
+        {Object.entries(detail.metadata.meters ?? {}).map(([key, value]) => typeof value === "number" &&
+          <div key={key}><dt>{audioMeters[key]}</dt><dd>{quantity(key, value)}</dd></div>)}
         {typeof detail.metadata.order_id === "string" && <div><dt>充值订单号</dt><dd>{detail.metadata.order_id.replaceAll("-", "")}</dd></div>}
         <div><dt>变动前余额</dt><dd>{count(detail.balance_after - detail.amount)}</dd></div>
         <div><dt>积分变动</dt><dd>{change(detail.amount)}</dd></div>
