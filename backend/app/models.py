@@ -362,6 +362,18 @@ class ImageModelOption(Base):
     user_selectable: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
+class BusinessFile(Base):
+    """业务私有的不可变文件，业务对象通过对象键复用。"""
+    __tablename__ = "business_files"
+    object_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    account_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    domain: Mapped[str] = mapped_column(String(48))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    content_type: Mapped[str] = mapped_column(String(255))
+    content_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class AudioVoice(Base):
     """账号独立的声音资产与模型映射。"""
     __tablename__ = "audio_voices"

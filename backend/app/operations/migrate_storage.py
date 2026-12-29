@@ -8,7 +8,7 @@ from sqlalchemy import select, text
 
 from app.infra.db import SessionLocal
 from ..models import (
-    AudioTask, AudioVoice, ChatAttachment, CloudComputerCommand, CloudComputerSession, Conversation, Document,
+    AudioTask, AudioVoice, BusinessFile, ChatAttachment, CloudComputerCommand, CloudComputerSession, Conversation, Document,
     DocumentUpload, SkillUpload, ImageTask, IngestionJob, JobState, SiteStorageSettings,
     StorageMigration, StorageMigrationObject, WorkspaceExecutionJob, WorkspaceFileVersion, WorkspaceFile,
 )
@@ -29,6 +29,8 @@ def manifest(db):
             raise ValueError("同一对象的文件记录摘要不一致，请先修复数据")
         objects.setdefault(row.object_key, item)
 
+    for row in db.scalars(select(BusinessFile)):
+        add(row)
     for row in db.scalars(select(Document)):
         add(row)
     for row in db.scalars(select(WorkspaceFileVersion).where(
