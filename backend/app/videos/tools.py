@@ -26,7 +26,7 @@ def submit(db, access, payload, *, runtime, agent_tool_execution_id=None, check_
 def declarations(db, access):
     if not service.models(db, access)["models"]:
         return
-    yield BusinessTool("video_studio_models", "查询视频模型", "查看可用的视频模型和规格。", Models,
+    yield BusinessTool("video_studio_models", "查询视频模型", "查看可用的视频模型。请从同一条 specs 选择 size 和 seconds，带首帧时只选 first_frame 为真的组合。", Models,
                        lambda db, access, payload, **_: service.models(db, access))
     yield BusinessTool("quote_video", "查询视频报价", "按模型、时长和尺寸报价；编辑只传模型和原片。", service.Options,
                        service.quote)

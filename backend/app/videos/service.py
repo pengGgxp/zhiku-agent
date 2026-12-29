@@ -53,8 +53,8 @@ class Submission(Options):
 def combinations(model, lines):
     pairs = {}
     for line in lines:
-        for size, seconds, frame in specifications(model, line.api_protocol):
-            pairs[size, seconds] = frame or pairs.get((size, seconds), False)
+        for spec in specifications(model, line.video_adapter):
+            pairs[spec.size, spec.seconds] = spec.first_frame or pairs.get((spec.size, spec.seconds), False)
     return [{"size": size, "seconds": seconds, "first_frame": frame}
             for (size, seconds), frame in pairs.items()]
 
@@ -108,8 +108,8 @@ def route(db, access, options):
         return lines[0]
     model = db.get(CatalogModel, options.model_id)
     for line in lines:
-        for size, seconds, frame in specifications(model, line.api_protocol):
-            if (options.size, options.seconds) == (size, seconds) and (frame or not options.first_frame):
+        for spec in specifications(model, line.video_adapter):
+            if (options.size, options.seconds) == (spec.size, spec.seconds) and (spec.first_frame or not options.first_frame):
                 return line
     raise HTTPException(422, "当前模型不支持该时长、画面尺寸或素材组合，请重新选择")
 
@@ -166,7 +166,7 @@ def create(db, access, options, key, execution=None, request_id=None):
                         mapping_id=line.mapping_id, agent_tool_execution_id=execution, idempotency_key=key,
                         status="queued", payload=payload, held_credits=held,
                         snapshot={"name": line.model_name, "model": line.provider_model, "base_url": line.base_url,
-                                  "protocol": line.api_protocol,
+                                  "protocol": line.api_protocol, "adapter": line.video_adapter,
                                   "connection_id": str(line.connection_id), "mapping_version": line.mapping_version,
                                   "capability": options.capability})
         db.add(row)

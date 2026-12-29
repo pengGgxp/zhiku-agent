@@ -13,7 +13,8 @@ export type VideoTask = { task_id: string; active: boolean; status: string; summ
 const post = (body: string) => ({ method: "POST", body, headers: { "Content-Type": "application/json" } });
 const base = "/video-studio";
 export function sizeLabel(size: string) {
-  if (size === "768p:16:9") return "横屏 768p（16:9）";
+  const [resolution, width, height] = size.split(":");
+  if (width && height) return `${Number(width) > Number(height) ? "横屏" : "竖屏"} ${resolution}（${width}:${height}）`;
   const [w, h] = size.split("x").map(Number);
   return `${w > h ? "横屏" : "竖屏"} ${w} × ${h}`;
 }

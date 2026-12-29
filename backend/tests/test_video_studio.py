@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import httpx
@@ -6,6 +7,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
+from app.model_catalog.video import adapter_for, specifications
 from app.models import UsageEvent, UserCreditAccount
 from app.videos import tasks
 from test_auth import register
@@ -13,6 +15,36 @@ from test_image_tasks import png
 from test_model_connections import connection, model
 from test_resources import resource_store, upload
 from test_shared_providers import setup_site
+
+
+def test_adapter_selection_requires_exact_supplier_and_model():
+    mapping = SimpleNamespace(model="minimax-h3", technical_parameters={})
+    connection = SimpleNamespace(base_url="https://newapi.dragon3api.com/v1")
+    assert adapter_for(mapping, connection) == "dragonapi_minimax_h3"
+    assert [s.size for s in specifications(mapping, adapter_for(mapping, connection))] == ["768p:16:9"]
+    connection.base_url = "https://newapi.dragon3api.com.example/v1"
+    assert adapter_for(mapping, connection) == "openai_videos"
+    connection.base_url = "https://api.ai-pixel.online/v1"
+    assert adapter_for(mapping, connection) == "openai_videos"
+    mapping.model = "seedance2.5-A"
+    assert adapter_for(mapping, connection) == "pixel_seedance_25"
+    mapping.technical_parameters = {"video_protocol": "openai_videos"}
+    assert adapter_for(mapping, connection) == "openai_videos"
+
+
+def test_admin_video_catalog_and_invalid_adapter(studio):
+    client, _, _, options, _, calls = studio
+    data = client.get("/site/admin/model-connections/video-adapters").json()
+    profiles = {item["id"]: item for item in data["adapters"]}
+    assert profiles[data["default"]]["edit"]
+    assert profiles["dragonapi_minimax_h3"]["specs"] == [
+        {"size": "768p:16:9", "seconds": 4, "first_frame": False}]
+    path = "/site/admin/model-mappings"
+    line = client.get(path).json()[0]
+    result = client.post(path, json={"connection_id": line["connection_id"], "connection_version": line["connection_version"],
+        "name": "unknown", "model": "alias", "model_id": options["model_id"], "supports_chat": False,
+        "technical_parameters": {"video_protocol": "unknown"}})
+    assert result.status_code == 422 and not calls
 
 
 @pytest.fixture
