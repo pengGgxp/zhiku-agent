@@ -4,7 +4,7 @@ import { API_URL } from "../../lib/http/api";
 
 type Clip = { duration: number; bars: number[] };
 const stamp = (t: number) => `${Math.floor(t/60)}:${String(Math.floor(t%60)).padStart(2,"0")}`;
-const src = (url: string) => `${API_URL}${url}?inline=true`;
+const src = (url: string) => url.startsWith("blob:") ? url : `${API_URL}${url}${url.includes("?")?"&":"?"}inline=true`;
 
 // 逐段解码，只保留峰值，长文不同时持有所有段落的 PCM。
 async function peaks(url: string, signal: AbortSignal): Promise<Clip> {

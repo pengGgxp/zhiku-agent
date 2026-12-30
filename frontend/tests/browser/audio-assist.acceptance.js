@@ -20,6 +20,8 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
   await page.unrouteAll();
   const recording = {name:"访谈.wav",path:"访谈.wav",kind:"file",size_bytes:2048,
     content_type:"audio/wav",source:"resource_upload",updated_at:"2026-12-01T00:00:00Z"};
+  let cloned, registered=false;
+  const cloneCalls=[];
   await page.route(`${base}/api/**`, route => {
     const request = route.request();
     const path = new URL(request.url()).pathname.slice(4);
@@ -27,6 +29,14 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
     if (clip) return route.fulfill({contentType:"audio/wav",body:samples[+clip[1]],
       headers: new URL(request.url()).searchParams.has("inline") ? {} : {"Content-Disposition":"attachment; filename=audio.wav"}});
     const send = json => route.fulfill({ json });
+    if(path==="/resources/recording/download" && samples.length)
+      return route.fulfill({contentType:"audio/wav",body:samples[0]});
+    if(path==="/audio/voices" && request.method()==="POST" && request.postDataJSON().action==="reference"){
+      const item=request.postDataJSON();
+      if(!item.authorized || item.revision!=="r1")throw Error("未确认录音授权或版本");
+      cloned={voice_id:"clone",kind:"clone",name:item.name,rate:1,pitch:1,sample:"/audio/tasks/test-0/content"};
+      return send(cloned);
+    }
     if (path === "/resources/browse") {
       const query = new URL(request.url()).searchParams.get("q") || "";
       return send({items:recording.name.includes(query)?[recording]:[],mode:"oss",
@@ -48,11 +58,12 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
     })), next_offset: null });
     if (path === "/audio/voices") return send({
       models: ["flash", "plus"].map(id => ({ id, name: `qwen-audio-3.1-tts-${id}`, instant: id === "flash",
-        prices: { speech_synthesis: { specs: [
+        prices: { ...(id==="plus"?{voice_cloning:{specs:[{key:"created:voices",unit_size:1,credits_per_unit:"3"}]}}:{}),speech_synthesis: { specs: [
           { key: "input:tokens", unit_size: 1000, credits_per_unit: "0.15" },
           { key: "output:tokens", unit_size: 1000, credits_per_unit: "1.2" }] } } })),
       voices: ["龙安灵心", "龙安欢", "龙安风悦","清晨旁白","深夜电台","晚风来信"].map((name, i) => ({ name, voice_id: `v${i}`,
-        kind: i<3?"preset":i===3?"clone":"design", models: { flash: "preset", plus: "preset" }, rate: 1, pitch: 1 })),
+        kind: i<3?"preset":i===3?"clone":"design", models: { flash: "preset", plus: "preset" }, rate: 1, pitch: 1 }))
+        .concat(cloned?[{...cloned,models:{plus:registered?"ready":"register"}}]:[]),
     });
     if (path === "/models/available") return send({ default_model_id: "model", models: [
       { id: "model", name: "验收模型", version: 1, capabilities: ["chat"], prices: {}, available: true,
@@ -284,6 +295,17 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
   await button("复刻声音").click();
   await focused(button("开始录音"));
   await screenshot("record");
+  await button("换一段").click();
+  await page.getByText(/还记得那家旧书店/).waitFor();
+  await page.setViewportSize({width:390,height:844});
+  await screenshot("clone-mobile");
+  await page.setViewportSize({width:1360,height:850});
+  if(samples.length){
+    await page.locator(".clone-page input[type=file]").setInputFiles({name:"试音.wav",mimeType:"audio/wav",buffer:samples[0]});
+    await page.locator(".clone-page .sound-peaks").waitFor();
+    await page.getByRole("checkbox",{name:/拥有复刻/}).check();
+    await button("重新选择").click();
+  }
   await button("从资源库选择").press("Enter");
   await page.getByRole("dialog",{name:"选择参考录音"}).waitFor();
   const recordingRow = page.getByRole("option",{name:recording.name,exact:true});
@@ -294,8 +316,10 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
   await focused(button("从资源库选择"));
   await button("从资源库选择").click();
   await recordingRow.locator(".resource-item-name").click();
-  await page.getByText(recording.name,{exact:true}).waitFor();
-  await button("返回").click();
+  await page.getByRole("group",{name:recording.name}).waitFor();
+  if(await page.getByRole("checkbox",{name:/拥有复刻/}).isChecked())throw Error("替换样音后仍沿用原授权");
+  if(await button("复刻声音 · 3 积分").isEnabled())throw Error("未授权可提交");
+  await button("返回声音库").click();
   await focused(button("创建声音"));
   await button("创建声音").click();
   await button("设计声音").click();
@@ -515,6 +539,49 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
     if(!content.includes("小满：那天发生了什么")) throw Error("下载遗漏说话人");
     await button("返回创作首页").click();
     await button("上传录音").waitFor();
+    await page.setViewportSize({width:1360,height:850});
+    await page.locator(".narration-mode").click();
+    await page.getByRole("option",{name:"文字配音"}).click();
+    const original="配音原稿不会被试读文字替换。";
+    await page.getByRole("textbox",{name:"文字配音"}).fill(original);
+    await page.locator(".narration-controls>button").first().click();
+    await button("创建声音").click();
+    await button("复刻声音").click();
+    await button("从资源库选择").click();
+    await recordingRow.locator(".resource-item-name").click();
+    await page.getByRole("textbox",{name:"声音名称"}).fill("夏日旁白");
+    await page.getByRole("checkbox",{name:/拥有复刻/}).check();
+    await page.locator(".clone-page .sound-peaks").waitFor();
+    await screenshot("clone-review");
+    await page.route(`${base}/api/audio/tasks/clone-pending`,route=>{
+      registered=true;
+      return route.fulfill({json:{task_id:"clone-pending",request:cloneCalls[0],terminal:true,status:"completed"}});
+    });
+    await page.route(`${base}/api/audio/tasks`,route=>{
+      const body=route.request().postDataJSON();
+      cloneCalls.push(body);
+      if(body.model_id!=="plus" || body.parameters.voice_id!=="clone")throw Error("声音或线路不匹配");
+      if(body.capability==="voice_cloning")return route.fulfill({json:{
+        task_id:"clone-pending",request:body,terminal:false,status:"queued"}});
+      return route.fulfill({json:{task_id:"try",request:body,terminal:true,status:"completed",
+        download_url:body.capability==="speech_synthesis"?"/audio/tasks/test-1/content":undefined}});
+    });
+    await button("复刻声音 · 3 积分").click();
+    await button("生成试读").waitFor();
+    if(cloneCalls.length!==1 || !registered)throw Error("复刻未独立提交");
+    await button("生成试读").click();
+    await page.locator(".clone-page .sound-peaks").nth(1).waitFor();
+    await button("播放").first().click();
+    await page.getByRole("group",{name:"复刻试读"}).getByRole("button",{name:"播放"}).click();
+    await page.getByRole("group",{name:"原录音"}).getByRole("button",{name:"播放"}).waitFor();
+    await screenshot("clone-result");
+    await page.setViewportSize({width:390,height:844});
+    if(await page.locator(".modal-fullscreen").evaluate(el=>el.clientWidth!==innerWidth))throw Error("试音视图未覆盖全屏");
+    await screenshot("clone-result-mobile");
+    await button("用这个声音配音").click();
+    await button("夏日旁白").waitFor();
+    if(await page.getByRole("textbox",{name:"文字配音"}).inputValue()!==original)throw Error("试读覆盖了原文稿");
+    await screenshot("clone-back");
   }
   return { created, sends };
 }

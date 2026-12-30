@@ -31,7 +31,7 @@ export function speechPrice(model?: Model) {
   return model?.prices.speech_synthesis?.specs
     .map(s => `${audioMeters[s.key]} ${s.credits_per_unit} 积分 / ${s.unit_size}`).join(" · ");
 }
-type Task = {
+export type Task = {
   task_id: string;
   work_id: string;
   status: string;
@@ -44,7 +44,7 @@ type Task = {
 type Work = { work_id: string; title: string };
 const labels = { preset: "预设", clone: "复刻", design: "设计" };
 const example = "风穿过树梢，远处的灯火一盏接一盏亮了起来。";
-function post<T>(path: string, data: object, key?: string) {
+export function post<T>(path: string, data: object, key?: string) {
   return request<T>(`/audio/${path}`, {
     method: "POST",
     body: JSON.stringify(data),
@@ -90,16 +90,17 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
   const creating = tab === "创建声音";
   const panel = useRef<HTMLDivElement>(null);
   const libraryTrigger = useRef("");
-  const modal = !!picker && !(standalone && browse);
+  const cloning = !browse && tab === "声音复刻";
+  const modal = !!picker && !(standalone && (browse || cloning));
   const focusTarget = browse ? ".au-search input" : creating ? ".au-methods button" :
-    tab === "声音复刻" ? ".au-mic" : "textarea";
+    cloning ? ".clone-record" : "textarea";
   useEffect(() => {
     if (modal) panel.current?.querySelector<HTMLElement>(focusTarget)?.focus({preventScroll:true});
-    else if (standalone && libraryTrigger.current) {
+    else if (standalone && browse && libraryTrigger.current) {
       panel.current?.querySelector<HTMLElement>(`[data-voice-source="${CSS.escape(libraryTrigger.current)}"]`)?.focus();
       libraryTrigger.current = "";
     }
-  }, [modal, focusTarget, standalone]);
+  }, [modal, focusTarget, standalone, browse]);
   const [text, setText] = useState("");
   const [description, setDescription] = useState("");
   const [preview, setPreview] = useState(example);
@@ -251,6 +252,18 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
     setTab(t); setFilter(""); setBrowse(false); setPlaying("");
   }
   const mine = library.voices.filter(v=>v.kind!=="preset");
+  if (cloning) {
+    const back = () => {
+      setTab("配音");
+      setBrowse(!!picker);
+      setError("");
+    };
+    const clone = <Reference account={account} library={library} refresh={refresh} back={back}
+      task={task} setTask={setTask} pending={running} error={error} setError={setError}
+      pick={v=>{if (picker) picker.onPick(v,library); else {select(v);back();}}}/>;
+    return standalone ? clone : <Dialog title="声音复刻" fullScreen restoreTrigger
+      initialFocusSelector=".clone-record" onClose={back}>{clone}</Dialog>;
+  }
   const create = <button data-voice-source="create" className={standalone?"au-primary":""} onClick={()=>begin("创建声音")}><Plus size={17}/>创建声音</button>;
   const content = (
     <div ref={panel} className={picker ? "au-picker" : "workspace-body au-studio"}>
@@ -277,9 +290,7 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
           {creating ? <div className="au-methods">
             <button aria-label="复刻声音" onClick={()=>begin("声音复刻")}><Mic2/>复刻声音<small>录一段话，或使用已有的授权录音</small></button>
             <button aria-label="设计声音" onClick={()=>begin("声音设计")}><WandSparkles/>设计声音<small>用文字描述你想听见的音色</small></button>
-          </div> : tab === "声音复刻" ? (
-            <Reference account={account} save={save} useAfter={!!picker&&!standalone}/>
-          ) : (
+          </div> : (
             <>
               {design && (<><div className="au-tone" style={voiceArt(description || "voice")}/><label>
                   声音描述

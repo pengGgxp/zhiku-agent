@@ -1,0 +1,68 @@
+.clone-page {
+  width:100%; max-width:816px; margin:0 auto; color:var(--ink); font-size:14px; line-height:1.6;
+  container-type:inline-size; overflow-wrap:anywhere;
+}
+.modal-fullscreen:has(.clone-page) { background:var(--surface); padding:0; max-width:100vw; max-height:100dvh; }
+.modal-fullscreen .clone-page { overflow:auto; max-width:888px; padding:24px clamp(20px,4vw,36px) 48px; }
+.clone-page button {
+  display:inline-flex; align-items:center; justify-content:center; gap:8px; padding:9px 12px;
+  border-radius:9px; cursor:pointer; color:inherit; font:inherit; white-space:nowrap;
+}
+.clone-page button:hover { background:var(--hover); }
+.clone-page button:disabled { opacity:.45; cursor:default; }
+.clone-page :is(button,textarea,input):focus-visible { outline:2px solid var(--focus-ring); outline-offset:3px; }
+.clone-page button.sound-primary {
+  background:var(--ink); color:var(--surface); padding:12px 23px; border-radius:28px;
+  margin-left:auto; font-weight:600;
+}
+.clone-page button.sound-primary:hover:not(:disabled){ opacity:.86; }
+.clone-page button.clone-back { margin-left:-12px; color:var(--muted); }
+.clone-page h1 { margin:18px 0; font-size:28px; line-height:1.4; letter-spacing:0; }
+.clone-page small,.clone-page .clone-row>button:not(.sound-primary) { font-size:13px; color:var(--muted); }
+.clone-rule { border-top:1px solid var(--line); padding-top:22px; margin-top:16px; }
+.clone-row,.clone-actions,.clone-identity,.clone-consent {
+  display:flex; align-items:center; gap:14px; justify-content:space-between; flex-wrap:wrap;
+}
+.clone-script { white-space:pre-line; font-size:clamp(20px,3.55cqw,29px); line-height:1.85; font-weight:500; letter-spacing:.035em; margin:14px 0; }
+.clone-ribbon { display:block; width:100%; height:116px; margin:20px 0 8px; color:light-dark(#216b5e,#9fdbcc); }
+.clone-center { text-align:center; }
+.clone-page button.clone-record { min-width:162px; font-size:16px; margin:0; padding:15px 24px; }
+.clone-actions { justify-content:center; gap:10px; margin:21px 0 6px; }
+.clone-actions i { height:15px; border-left:1px solid var(--line); }
+.clone-cover { width:70px; height:70px; border-radius:12px; color:white; background:linear-gradient(125deg,#073537,#42a090,#dceebf); }
+.clone-identity { justify-content:flex-start; margin:18px 0 24px; }
+.clone-identity > :last-child { flex:1; min-width:0; }
+.clone-identity h1 { margin:0; }
+.clone-identity input {
+  display:block; width:min(100%,430px); padding:6px 0; color:inherit; background:none;
+  font:inherit; font-size:26px; font-weight:600; border:0; border-bottom:1px solid var(--line);
+}
+.clone-consent { justify-content:flex-start; gap:8px; margin:22px 0 18px; cursor:pointer; }
+.clone-consent input { width:17px; height:17px; accent-color:var(--ink); margin:0; }
+.clone-page textarea { display:block; width:100%; padding:8px; font:inherit; color:inherit; background:transparent; border:1px solid var(--line); border-radius:8px; resize:vertical; }
+.clone-trial { border:1px solid var(--line); padding:20px; border-radius:14px; margin:16px 0; }
+.clone-trial textarea { font-size:18px; border:none; margin-bottom:12px; }
+.clone-trial .clone-row small { flex:1 1 270px; }
+.clone-clip { display:flex; align-items:center; gap:16px; margin:12px 0; }
+.clone-clip span { max-width:30%; min-width:76px; }
+.clone-page .clone-clip .sound-player { margin:0; border:0; padding:0; flex:1; }
+.clone-page .sound-player button { border-radius:50%; height:42px; width:42px; background:var(--hover); color:var(--ink); flex-shrink:0; }
+.clone-page .sound-player button:hover { box-shadow:0 0 0 1px var(--muted); }
+.clone-clip audio { max-width:100%; }
+.clone-page [role=alert] { margin-top:16px; color:var(--danger); }
+@container (max-width:560px) {
+  .clone-page h1 { font-size:23px; }
+  .clone-script { white-space:normal; font-size:21px; }
+  .clone-ribbon { height:98px; margin:14px 0; }
+  .clone-actions { gap:3px; font-size:13px; }
+  .clone-row { gap:8px; }
+  .clone-rule { padding-top:14px; }
+  .clone-trial { padding:12px; }
+  .clone-page button.sound-primary { padding:12px 16px; }
+  .clone-page button.clone-record { padding:14px 21px; }
+  .clone-clip { display:block; }
+  .clone-clip .sound-player { gap:9px; }
+  .clone-consent { align-items:start; flex-wrap:nowrap; }
+  .clone-consent input { flex-shrink:0; margin-top:3px; }
+  .clone-identity input { font-size:21px; }
+}
