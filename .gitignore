@@ -10,6 +10,7 @@ node_modules/
 .next-resource-check/
 .next-resource-preview/
 frontend/public/pdf.worker.min.mjs
+frontend/public/pdf.min.mjs
 .venv/
 **/.venv/
 __pycache__/

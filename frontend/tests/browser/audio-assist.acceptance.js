@@ -135,6 +135,19 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
     for(const [path,reply] of Object.entries(mocks))await page.route(`${api}/${path}`,route=>
       route.fulfill({json:reply(route.request().postDataJSON())}));
     await page.goto(`${base}/audio-studio`);
+    const manuscript=page.getByRole("textbox",{name:"文字配音"});
+    await manuscript.fill("序言");
+    await button("导入文稿").press("Enter");
+    await page.getByRole("menuitem",{name:"从资源库选择"}).click();
+    await page.getByRole("dialog",{name:"选择文稿"}).waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator(".sound-upload:focus").waitFor();
+    await button("导入文稿").click();
+    const [chooser]=await Promise.all([page.waitForEvent("filechooser"),
+      page.getByRole("menuitem",{name:"从本机选择"}).click()]);
+    await chooser.setFiles({name:"正文.txt",mimeType:"text/plain",buffer:Buffer.from("第一段\n第二段")});
+    await page.waitForFunction(()=>document.querySelector(".narration textarea")?.value==="序言\n第一段\n第二段");
+    await manuscript.fill("");
     await page.locator(".narration-mode").click();
     await page.getByRole("option",{name:"多人对白"}).click();
     await page.getByRole("textbox",{name:"多人对白"}).fill("小满：你说，海的那边是什么？\n阿屿：还是海吧。怎么突然问这个？\n小满：小时候，我往海里扔过一只漂流瓶。\n阿屿：写了什么？\n小满：写的是……要是有人捡到，记得给我回信。\n阿屿：那你看，今天的潮水，像不像一封回信？");
