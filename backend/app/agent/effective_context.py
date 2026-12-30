@@ -23,6 +23,7 @@ class ContextManager:
         self.store = WindowStore(access, conversation_id, config)
         self.items, self.messages = [], []
         self.retired_results = {}
+        self.rejected_images = set()
         self.window_id, self.revision, self.attempted_revision = None, 0, None
         self.checkpoint_id = None
         self.did_compact, self.attempt = False, 0
@@ -99,8 +100,31 @@ class ContextManager:
                                 *(refs.get(a["id"], {"type": "text", "text": HISTORY_UNAVAILABLE})
                                   for a in block["attachments"])]}
                     message = project_historical_media(session, checked, message)
+                if self.rejected_images and isinstance(message.get("content"), list):
+                    message = {**message, "content": [
+                        {**part, "reference_only": True} if part.get("attachment_id") in self.rejected_images
+                        else part for part in message["content"]]}
                 visible.append({**item, "message": message})
         return visible
+
+    def remember_images(self, identifiers):
+        """仅标记本会话已发送的图片，保留冻结摘要和旧消息的版本检查。"""
+        from sqlalchemy import select
+        from ..models import ChatMessage
+
+        self.rejected_images.update(identifiers)
+        ids = [UUID(i["message_id"]) for i in self.items if i["source"] == "user" and i.get("message_id")]
+        with self.factory() as db:
+            self.store.lock(db, self.request_id)
+            for row in db.scalars(select(ChatMessage).where(
+                    ChatMessage.conversation_id == self.conversation_id, ChatMessage.id.in_(ids),
+                    ChatMessage.role == "user", ChatMessage.attachments.any())):
+                manifest = row.attachment_manifest or {}
+                if identifiers.intersection(manifest):
+                    row.attachment_manifest = {
+                        key: {**entry, "reference_only": True} if key in identifiers else entry
+                        for key, entry in manifest.items()}
+            db.commit()
 
     def project_items(self, items, db=None):
         return project(self.visible_items(items, db=db), self.config)

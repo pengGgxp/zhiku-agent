@@ -268,7 +268,7 @@ def validate_messages(messages, config, db=None, access=None):
         raise HTTPException(422, f"当前对话包含{label}，请选择支持该格式的模型，或新建对话")
     if getattr(config, "api_protocol", None) == "gemini" and sum(
             4 * ((part.get("size_bytes", 0) + 2) // 3) for part in media_parts(messages)
-            if part.get("type") in ("chat_image", "chat_audio", "chat_pdf", "model_image")) >= 20_000_000:
+            if part.get("type") in ("chat_audio", "chat_pdf", "model_image")) >= 20_000_000:
         raise HTTPException(413, "当前模型的附件总量已超过请求限制，请减少附件或新建对话")
     if db is not None:
         seen = set()
@@ -335,6 +335,7 @@ def user_content(text, attachments, manifest=None, *, legacy_at=None):
             kind, label = "chat_document", "PDF 提取文字（不含页面图像）" if content_type == "application/pdf" else "文档"
         parts.append({"type": "text", "text": f"附件{label}：{row.filename}；{reference}"})
         parts.append({"type": kind, "attachment_id": str(row.id),
+                **({"reference_only": True} if saved.get("reference_only") else {}),
                 "content_type": content_type,
                 "sha256": saved.get("sha256", row.content_hash), "width": row.width, "height": row.height,
                 "size_bytes": saved.get("size_bytes", row.size_bytes), "filename": row.filename,
@@ -538,11 +539,16 @@ def document_input(part, resource_context):
 
 def model_messages(messages, config, resource_context=None):
     from ..model_runtime.client import LLMConfigurationError
+    from ..model_runtime import sampling
+    from .image_projection import ImageBudget
     result = deepcopy(messages)
     try:
         validate_messages(result, config)
     except HTTPException as exc:
         raise LLMConfigurationError(exc.detail) from None
+    other_bytes = sum(part.get("size_bytes", 0) for part in media_parts(result)
+                      if part.get("type") in ("chat_audio", "chat_pdf", "model_image"))
+    budget = ImageBudget(min(8_000_000, 14_000_000 - other_bytes))
     for message in result:
         if isinstance(message.get("_image_input"), dict):
             part = message["_image_input"]
@@ -553,7 +559,11 @@ def model_messages(messages, config, resource_context=None):
                 part["data"] = raw
         if not isinstance(message.get("content"), list):
             continue
-        for index, part in enumerate(message["content"]):
+        original = message["content"]
+        message["content"] = []
+        for part in original:
+            index = len(message["content"])
+            message["content"].append(part)
             if part.get("type") == "model_image":
                 raw = materialize_tool_image(part, resource_context)
                 if raw is None:
@@ -584,21 +594,28 @@ def model_messages(messages, config, resource_context=None):
             with factory() as db:
                 checked = access.revalidate(db)
                 try:
-                    raw = checked_resource(db, checked, part, read=True)
+                    if kind == "chat_image" and sampling.reference_only(part):
+                        attachment_resource(db, checked, part, check_only=True)
+                        raw = None
+                    else:
+                        raw = checked_resource(db, checked, part, read=True)
                 except HTTPException as exc:
                     if part.get("historical") and exc.status_code in (404, 409):
                         message["content"][index] = {"type": "text", "text": HISTORY_UNAVAILABLE}
                         continue
                     raise LLMConfigurationError(exc.detail) from None
-            expected_hash = part.get("sha256")
-            if not raw or len(raw) > limit or (expected_hash and hashlib.sha256(raw).hexdigest() != expected_hash):
+            if raw is not None and (not raw or len(raw) > limit):
                 raise LLMConfigurationError("附件内容校验失败，请重新上传")
+            if kind == "chat_image":
+                tiles = budget.project(raw, part["content_type"], sampling.active_check()) if raw else []
+                sampling.record_image(part, len(tiles))
+                message["content"][index:] = tiles or [{"type": "text", "text":
+                    f"图片「{part['filename']}」未直接提供，不能假设已看到内容。请按需通过上述资源 ID 使用文件工具查看。"}]
+                continue
             payload = base64.b64encode(raw).decode("ascii")
             mime = part["content_type"]
             url = f"data:{mime};base64,{payload}"
-            if kind == "chat_image":
-                projected = {"type": "image_url", "image_url": {"url": url, "detail": "auto"}}
-            elif kind == "chat_pdf":
+            if kind == "chat_pdf":
                 projected = {"type": "input_file", "filename": part["filename"], "file_data": url}
             else:
                 projected = {"type": "input_audio", "input_audio": {

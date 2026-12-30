@@ -15,6 +15,24 @@ SAMPLING_RETRIES = 5
 EVENT_IDLE_SECONDS = 300
 _check_active = ContextVar("chat_sampling_check_active", default=None)
 _diagnostic = ContextVar("chat_sampling_diagnostic", default=None)
+_image_state = ContextVar("chat_sampling_images", default=None)
+
+
+def reference_only(part):
+    state = _image_state.get()
+    return part.get("reference_only") or (state and part["attachment_id"] in state["rejected"])
+
+
+def record_image(part, count):
+    state = _image_state.get()
+    if state is None:
+        return
+    if count:
+        state["sent"].add(part["attachment_id"])
+    images = _diagnostic.get().setdefault("images", [])
+    if len(images) < 16:
+        images.append({"width": part.get("width"), "height": part.get("height"),
+                       "parts": count, "mode": "reference" if not count else "tiles" if count > 1 else "inline"})
 
 
 class SamplingError(LLMProviderError):
@@ -94,6 +112,14 @@ def upstream_error(error, *, status=None, after=None):
         return SamplingError("模型服务繁忙，可以稍后继续提交", "busy", after)
     if (status is not None and 500 <= status < 600) or codes & {"server_error", "internal_server_error"}:
         return SamplingError("模型服务暂不可用，可以稍后继续提交", "busy", after)
+    state = _image_state.get()
+    if (state and state["sent"] and status in (None, 400, 413, 422)
+            and not codes & {"429", "503"}
+            and codes & {"invalid_image", "invalid_image_url", "invalid_image_format", "image_too_large",
+                         "image_too_small", "unsupported_image_format", "invalid_image_size",
+                         "invalid_image_dimensions", "image_parse_error", "too_many_images",
+                         "invalid_base64_image", "image_input_not_supported"}):
+        return SamplingError("模型拒绝图片输入，改用文件引用", "image_rejected", after)
     return SamplingError("模型调用异常，请稍后重试", "upstream", after)
 
 
@@ -105,7 +131,7 @@ def wait(seconds, check_active):
     check_active()
 
 
-def sample(invoke, check_active, notify, *, provider=None, wait_for=None):
+def sample(invoke, check_active, notify, *, provider=None, wait_for=None, remember_images=None):
     wait_for = wait_for or wait
     deadline = task_deadline()
     diagnostic = {"attempts": 0, "exit_reason": "running"}
@@ -118,6 +144,8 @@ def sample(invoke, check_active, notify, *, provider=None, wait_for=None):
 
     token = _check_active.set(check)
     diagnostic_token = _diagnostic.set(diagnostic)
+    images = {"sent": set(), "rejected": set()}
+    image_token = _image_state.set(images)
     if provider is not None:
         provider.sampling_diagnostic = diagnostic
     try:
@@ -127,6 +155,8 @@ def sample(invoke, check_active, notify, *, provider=None, wait_for=None):
             diagnostic["attempts"] = attempt + 1
             diagnostic.pop("error_code", None)
             diagnostic.pop("http_status", None)
+            diagnostic.pop("images", None)
+            images["sent"].clear()
             try:
                 result = invoke(attempt)
                 diagnostic["exit_reason"] = "completed"
@@ -151,6 +181,12 @@ def sample(invoke, check_active, notify, *, provider=None, wait_for=None):
                     raise
                 error = failure if isinstance(failure, SamplingError) else SamplingError("模型响应异常", "response")
                 diagnostic["category"] = error.category
+                if error.category == "image_rejected":
+                    check()
+                    images["rejected"].update(images["sent"])
+                    diagnostic["image_fallback"] = True
+                    if remember_images:
+                        remember_images(images["sent"])
                 if attempt == SAMPLING_RETRIES:
                     diagnostic["exit_reason"] = "exhausted"
                     raise SamplingError("已重试 5 次，仍未获得完整回答。请稍后发送“继续”接着处理", error.category) from None
@@ -170,6 +206,7 @@ def sample(invoke, check_active, notify, *, provider=None, wait_for=None):
             diagnostic["exit_reason"] = "cancelled"
         raise
     finally:
+        _image_state.reset(image_token)
         _diagnostic.reset(diagnostic_token)
         _check_active.reset(token)
 
@@ -257,7 +294,7 @@ def model_stream(provider, method, url, **kwargs):
                     yield transport
                     return
                 after = retry_after(response.headers.get("retry-after"))
-                if response.status_code in (400, 413, 429):
+                if response.status_code in (400, 413, 422, 429):
                     transport.read()
                 try:
                     error_body = response.json()
