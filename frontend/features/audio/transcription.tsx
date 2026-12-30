@@ -3,7 +3,7 @@ import { Copy, Download, FileAudio, Folder, MessageCirclePlus, Pencil, Upload, X
 import { Dialog } from "../../components/ui/dialog";
 import { API_URL, request } from "../../lib/http/api";
 import { directUpload } from "../resources/direct-upload";
-import { Picker } from "./reference";
+import { ResourceLibrary } from "../resources/resource-library";
 import "./transcription.css";
 
 type Config = {model_id: string | null; price?: {specs: {key:string; credits_per_unit:string; unit_size:number}[]}};
@@ -107,7 +107,7 @@ export function Transcribe({account, open, busy, setBusy}: {
       `${Number(s.credits_per_unit)*60000/s.unit_size} 积分 / 分钟` : `${s.credits_per_unit} 积分 / ${s.unit_size} 次`).join(" · ")}</small>}
     {error && <p role="alert">{error}</p>}
     {picker && <Dialog title="选择录音" wide restoreTrigger onClose={()=>setPicker(false)}>
-      <Picker select={async item=>{
+      <ResourceLibrary select={async item=>{
         if(!choose({resource_id:item.id,name:item.path.split("/").pop()!},item.size_bytes)) throw Error("请选择支持的录音，最大 2 GB");
         setPicker(false);
       }}/>

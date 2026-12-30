@@ -18,6 +18,8 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
   let created = 0;
   const sends = [];
   await page.unrouteAll();
+  const recording = {name:"访谈.wav",path:"访谈.wav",kind:"file",size_bytes:2048,
+    content_type:"audio/wav",source:"resource_upload",updated_at:"2026-12-01T00:00:00Z"};
   await page.route(`${base}/api/**`, route => {
     const request = route.request();
     const path = new URL(request.url()).pathname.slice(4);
@@ -25,6 +27,12 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
     if (clip) return route.fulfill({contentType:"audio/wav",body:samples[+clip[1]],
       headers: new URL(request.url()).searchParams.has("inline") ? {} : {"Content-Disposition":"attachment; filename=audio.wav"}});
     const send = json => route.fulfill({ json });
+    if (path === "/resources/browse") {
+      const query = new URL(request.url()).searchParams.get("q") || "";
+      return send({items:recording.name.includes(query)?[recording]:[],mode:"oss",
+        breadcrumbs:[{name:"我的资源",path:""}],has_more:false});
+    }
+    if (path === "/resources/by-path/file/link") return send({...recording,id:"recording",revision:"r1"});
     if (path === "/auth/me") return send({ user: { id: "test", name: "本地测试", email: "test@example.invalid" }, csrf_token: "fixture" });
     if (path === "/audio/works/first") return send(work);
     if (path === "/audio/script" && request.method() === "PUT") {
@@ -46,7 +54,6 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
       voices: ["龙安灵心", "龙安欢", "龙安风悦","清晨旁白","深夜电台","晚风来信"].map((name, i) => ({ name, voice_id: `v${i}`,
         kind: i<3?"preset":i===3?"clone":"design", models: { flash: "preset", plus: "preset" }, rate: 1, pitch: 1 })),
     });
-    if (path === "/resources/browse") return send({items:[],path:"",next_cursor:null});
     if (path === "/models/available") return send({ default_model_id: "model", models: [
       { id: "model", name: "验收模型", version: 1, capabilities: ["chat"], prices: {}, available: true,
         supports_tools: true, context_capacity: 128000, max_output_tokens: 4000 }] });
@@ -279,11 +286,15 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
   await screenshot("record");
   await button("从资源库选择").press("Enter");
   await page.getByRole("dialog",{name:"选择参考录音"}).waitFor();
-  await page.locator(".modal .willow-picker").waitFor();
+  const recordingRow = page.getByRole("option",{name:recording.name,exact:true});
+  await recordingRow.waitFor();
   await page.evaluate(() => document.fonts.ready.then(() => true));
   await screenshot("resource-picker");
   await page.keyboard.press("Escape");
   await focused(button("从资源库选择"));
+  await button("从资源库选择").click();
+  await recordingRow.locator(".resource-item-name").click();
+  await page.getByText(recording.name,{exact:true}).waitFor();
   await button("返回").click();
   await focused(button("创建声音"));
   await button("创建声音").click();
@@ -465,10 +476,22 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
     await screenshot("asr-home");
     await button("从资源库选择").click();
     await page.getByRole("dialog").waitFor();
+    const searchRecording = page.getByRole("searchbox",{name:"搜索资源"});
+    await searchRecording.fill("无匹配");
+    await page.getByText("没有找到内容").waitFor();
+    await searchRecording.fill("访谈");
+    await recordingRow.waitFor();
     await page.waitForFunction(()=>getComputedStyle(document.querySelector(".modal > div")).transform==="none");
     await screenshot("asr-picker");
     await page.keyboard.press("Escape");
     await focused(button("从资源库选择"));
+    await page.setViewportSize({width:375,height:812});
+    await button("从资源库选择").click();
+    await recordingRow.waitFor();
+    await screenshot("asr-picker-mobile");
+    await recordingRow.locator(".resource-item-name").click();
+    await page.getByText("作品将保留独立的录音副本").waitFor();
+    await button("移除录音").click();
     await page.locator(".transcribe input[type=file]").setInputFiles({name:record.title,mimeType:"audio/wav",buffer:samples[0]});
     await page.getByRole("checkbox",{name:"区分说话人"}).check();
     await page.setViewportSize({width:375,height:812});
