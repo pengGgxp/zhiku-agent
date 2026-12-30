@@ -15,6 +15,14 @@ class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
+class AudioCreation(Input):
+    """尚无作品时，仅引用创作方向和可选的账号声音。"""
+
+    kind: Literal["audio_creation"]
+    mode: Literal["文字配音", "长文朗读", "多人对白"]
+    voice_id: str | None = Field(default=None, min_length=1, max_length=100)
+
+
 class AudioReference(BaseModel):
     """选区位置按 Unicode 码点计数，右端不包含在选区内。"""
 
@@ -30,6 +38,12 @@ class AudioReference(BaseModel):
 
 def resolve_reference(db, uid, value):
     """按发送时的作品和片段核验，失效时禁止回退到其他版本。"""
+    if isinstance(value, AudioCreation) or isinstance(value, dict) and value.get("kind") == "audio_creation":
+        from .voices import get
+        creation = AudioCreation.model_validate(value)
+        if creation.voice_id:
+            get(db, uid, creation.voice_id)
+        return creation.model_dump(mode="json", exclude_none=True)
     ref = AudioReference.model_validate(value)
     work = owned(db, uid, AudioWork, ref.work_id)
     if work.version != ref.version:

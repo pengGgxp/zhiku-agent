@@ -8,11 +8,13 @@ export type WorkReference = {
   end?: number;
 };
 
-export type WorkMention = { reference: WorkReference; label: string };
+export type AudioCreation = { kind: "audio_creation"; mode: "文字配音" | "长文朗读" | "多人对白"; voice_id?: string };
+export type MessageReference = WorkReference | AudioCreation;
+export type WorkMention = { reference: MessageReference; label: string };
 
-export function stageWork(account: string, mention: WorkMention) {
+export function stageWork(account: string, mention: WorkMention, text = "") {
   const token = crypto.randomUUID();
-  sessionStorage.setItem(`rag-chat-draft:${account}:assist:${token}`, JSON.stringify({ mention }));
+  sessionStorage.setItem(`rag-chat-draft:${account}:assist:${token}`, JSON.stringify({ mention, text }));
   return `/?chat=1&assist=${token}`;
 }
 

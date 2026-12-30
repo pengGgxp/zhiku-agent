@@ -60,7 +60,7 @@ export function useWorkSurface(scope: string, storageKey: string, resolve: (item
 }
 
 type Surface = ReturnType<typeof useWorkSurface> & { change?: WorkReference; taskId?: string; embedded?: boolean;
-  mention: (value: WorkMention) => void };
+  mention: (value: WorkMention, text?: string) => void };
 const WorkContext = createContext<Surface | null>(null);
 export function useWorkspaceWork() { return useContext(WorkContext); }
 

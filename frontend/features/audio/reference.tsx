@@ -144,7 +144,7 @@ export function Reference({ account, save, useAfter }: { account: string; save: 
         </button></>}
       </div>
       {picker && (
-        <Dialog title="选择参考录音" wide onClose={() => setPicker(false)}>
+        <Dialog title="选择参考录音" wide restoreTrigger onClose={() => setPicker(false)}>
           <Picker
             select={async (item) => {
               if (!item.content_type.startsWith("audio/")) throw Error("请选择音频文件");

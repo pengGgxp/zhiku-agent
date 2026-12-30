@@ -7,7 +7,7 @@ import type { MentionDocument, MentionKnowledgeBase, MentionResource } from "./d
 
 export type DisplayBlock = { id: string; type: "text"; text: string; stage?: "pending" | "commentary" | "intermediate" | "final"; status?: string }
   | { id: string; type: "user"; text: string; attachments?: ChatAttachment[];
-    work_reference?: import("../workspace/work-reference").WorkReference;
+    work_reference?: import("../workspace/work-reference").MessageReference;
     document_mentions?: MentionDocument[]; knowledge_base_mentions?: MentionKnowledgeBase[]; resource_mentions?: MentionResource[] }
   | { id: string; type: "activity"; call_id: string }
   | { id: string; type: "thinking"; round: number; status: string; text?: string };

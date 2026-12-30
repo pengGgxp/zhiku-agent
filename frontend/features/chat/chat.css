@@ -49,6 +49,7 @@
 .work-reference button:first-child { min-width: 0; flex: 0 1 auto; background: var(--reference-soft); color: var(--reference); border-radius: 8px; padding-inline: 10px; }
 .work-reference button:nth-child(3) { margin-left: auto; color: var(--muted); }
 .work-reference span { overflow: hidden; text-overflow: ellipsis; }
+.work-reference .audio-intent { background:var(--reference-soft); color:var(--reference); padding:5px 10px; border-radius:8px; font-size:13px; }
 .audio-answer {
   display: flex;
   flex-wrap: wrap;
