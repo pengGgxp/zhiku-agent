@@ -427,6 +427,71 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
     await page.getByRole("dialog").getByText("旧稿",{exact:true}).waitFor();
     await screenshot("quick-history");
     if (await page.getByRole("dialog").locator("audio").count()!==2 || created!==1) throw Error("重做丢失原版或误建会话");
+    const transcript = {names:{},lines:[
+      {speaker:0,begin:0,end:1000,text:"今天聊聊上次的采访。"},
+      {speaker:1,begin:1000,end:4000,text:"我想先从第一次见面开始说起。"},
+      {speaker:0,begin:4000,end:6000,text:"那天发生了什么？"}]};
+    const record = {title:"春日访谈.wav",kind:"transcription",work_id:"asr",version:2,
+      segments:{transcript},tasks:[{task_id:"asr-1",source_url:"/audio/tasks/test-0/content",
+        status:"completed",terminal:true,request:{segment:"transcript"}}]};
+    await page.route(`${base}/api/file-uploads**`,route=>route.fulfill({json:{
+      id:"upload",part_size:8388608,parts:[],sealed:false}}));
+    await page.route(`${base}/api/file-uploads/**`,route=>route.fulfill({json:
+      route.request().url().endsWith("/complete") ? {upload_id:"upload"} : {url:`${base}/test-part`}}));
+    await page.route(`${base}/test-part`,route=>route.fulfill({body:""}));
+    await page.route(`${base}/api/audio/transcription`,route=>route.fulfill({json:{model_id:"asr"}}));
+    await page.route(`${base}/api/audio/tasks`,route=>{
+      const body=route.request().postDataJSON();
+      if(body.upload_id!=="upload" || !body.parameters.diarization_enabled) throw Error("转写输入不符");
+      return route.fulfill({json:{work_id:"asr"}});
+    });
+    await page.route(`${base}/api/audio/works/asr`,route=>route.fulfill({json:record}));
+    await page.route(`${base}/api/audio/tasks/test-0/content?inline=true`,route=>{
+      const data=samples[0];
+      const start=Number(route.request().headers().range?.match(/bytes=(\d+)/)?.[1] ?? 0);
+      return route.fulfill({status:206,contentType:"audio/wav",body:data.subarray(start),
+        headers:{"Accept-Ranges":"bytes","Content-Range":`bytes ${start}-${data.length-1}/${data.length}`}});
+    });
+    await page.route(`${base}/api/audio/transcription/speaker`,route=>{
+      const {speaker,name}=route.request().postDataJSON();
+      transcript.names[speaker]=name;
+      record.version++;
+      return route.fulfill({json:record});
+    });
+    await page.goto(`${base}/audio-studio`);
+    await page.locator(".narration-mode").click();
+    await page.getByRole("option",{name:"音频转文字"}).click();
+    await button("从资源库选择").focus();
+    await screenshot("asr-home");
+    await button("从资源库选择").click();
+    await page.getByRole("dialog").waitFor();
+    await page.waitForFunction(()=>getComputedStyle(document.querySelector(".modal > div")).transform==="none");
+    await screenshot("asr-picker");
+    await page.keyboard.press("Escape");
+    await focused(button("从资源库选择"));
+    await page.locator(".transcribe input[type=file]").setInputFiles({name:record.title,mimeType:"audio/wav",buffer:samples[0]});
+    await page.getByRole("checkbox",{name:"区分说话人"}).check();
+    await page.setViewportSize({width:375,height:812});
+    await screenshot("asr-mobile");
+    await button("开始转写").click();
+    await button("00:01").click();
+    await page.locator('.transcript-line[aria-current=true]').filter({hasText:"第一次见面"}).waitFor({timeout:2000});
+    await screenshot("asr-reading");
+    await button("说话人 1").first().click();
+    const speaker = page.getByRole("textbox",{name:"说话人名称"});
+    await focused(speaker);
+    await speaker.fill("小满");
+    await screenshot("asr-speaker");
+    await speaker.press("Enter");
+    await button("小满").nth(1).waitFor();
+    await page.setViewportSize({width:1360,height:850});
+    await screenshot("asr-result");
+    const [txt] = await Promise.all([page.waitForEvent("download"),button("下载 TXT").click()]);
+    let content="";
+    for await(const chunk of await txt.createReadStream()) content+=chunk.toString();
+    if(!content.includes("小满：那天发生了什么")) throw Error("下载遗漏说话人");
+    await button("返回创作首页").click();
+    await button("上传录音").waitFor();
   }
   return { created, sends };
 }

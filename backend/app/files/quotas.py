@@ -130,7 +130,7 @@ def inventory(db, identifier, *, exclude_key=None):
     )
     sources.append(("reserved", reserved))
     sources.append(("reserved", db.execute(select(FileUpload.object_key, FileUpload.reserved_bytes).where(
-        FileUpload.account_id == identifier, FileUpload.state == "uploading", FileUpload.expires_at > now()))))
+        FileUpload.account_id == identifier, FileUpload.state.in_(("uploading", "sealed")), FileUpload.expires_at > now()))))
     for group, rows in sources:
         for key, size in rows:
             if key != exclude_key and key not in objects:
