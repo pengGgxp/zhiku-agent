@@ -180,6 +180,9 @@
 .au-picker aside > .au-row { justify-content: space-between; margin-bottom: 8px; }
 .au-choice { display: grid; grid-template-columns: auto minmax(0,1fr) auto auto auto; align-items: center; gap: 4px; padding: 10px 4px; border-bottom:1px solid var(--line); }
 .au-choice:hover { background: var(--surface-muted); }
+.au-choice:has(.au-assist) { grid-template-columns:auto minmax(0,1fr) repeat(4,auto); }
+.au-deck .au-row:has(.au-assist) { gap:0; }
+.au-deck .au-row:has(.au-assist) button { padding:6px; }
 .au-choice strong, .au-choice small { display: block; overflow-wrap: anywhere; }
 .au-choice small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .au-picker .au-choice button { padding: 7px; min-height: 32px; color: var(--muted); font-size: 13px; }
@@ -200,6 +203,15 @@
   .au-choice > button[aria-label]:not(.au-wave) { grid-row: 2; }
   .au-choice > div { grid-row: 1 / 3; grid-column: 2; }
   .au-choice .au-wave { grid-row: 1 / 3; }
+}
+@container (width < 380px) {
+  .au-choice:has(.au-assist) { grid-template-columns:40px minmax(0,1fr) repeat(3,32px); gap:2px; }
+  .au-choice:has(.au-assist) .au-wave { grid-area:1/1; }
+  .au-choice:has(.au-assist) > div { grid-area:1/2/2/5; padding-left:8px; }
+  .au-choice:has(.au-assist) .au-use { grid-area:2/2; justify-self:start; margin-left:6px; }
+  .au-choice:has(.au-assist) > button:nth-child(3) { grid-area:2/3; }
+  .au-choice:has(.au-assist) > button:nth-child(4) { grid-area:2/4; }
+  .au-choice:has(.au-assist) .au-assist { grid-area:2/5; }
 }
 .au-layout :focus-visible {
   outline: 2px solid var(--focus-ring);

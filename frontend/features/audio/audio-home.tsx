@@ -1,7 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ArrowRight, AudioLines, BookOpen, FileUp, Users, LayoutGrid, List, Search, Plus } from "lucide-react";
+import { ArrowRight, AudioLines, BookOpen, FileUp, Users, LayoutGrid, List, Search, Plus, MessageCirclePlus } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Dialog } from "../../components/ui/dialog";
+import { stageWork, type WorkMention } from "../workspace/work-reference";
 import { useWorkspaceWork } from "../workspace/work-surface";
 import { WorkspaceHeader } from "../workspace/workspace-header";
 import { audioWork } from "./handoff";
@@ -19,8 +22,8 @@ const modes = [
   { title: "文字配音", Icon: AudioLines, hint: "写下一句想听到的话…" },
   { title: "长文朗读", Icon: BookOpen, hint: "粘贴文章或导入文稿，每段单独配音…" },
   { title: "多人对白", Icon: Users, hint: "小满：今天去哪儿？\n小雨：沿着河，一直走到海边。" },
-];
-type Summary = { work_id: string; title: string; updated_at: string; segment_count: number; adopted_count: number; has_roles: boolean };
+] as const;
+type Summary = { work_id: string; version: number; title: string; updated_at: string; segment_count: number; adopted_count: number; has_roles: boolean };
 const screens = ["创作首页", "我的作品", "声音库"];
 export function StudioNav({ screen, change }: { screen: number; change?: (i: number) => void }) {
   return <nav aria-label="音频工作台">{screens.map((name,i) => change
@@ -30,10 +33,12 @@ export function StudioNav({ screen, change }: { screen: number; change?: (i: num
 
 export function AudioHome({ account, initial = 0, tabId }: { account: string; initial?: number; tabId?: string }) {
   const surface = useWorkspaceWork();
+  const router = useRouter();
   const [screen, setScreen] = useState(initial);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState(0);
   const [grid, setGrid] = useState(false);
+  const [localWork, setLocalWork] = useState<Summary>();
   function change(i: number) {
     setScreen(i);
     if (!tabId) history.pushState(null, "", ["/audio-studio","/audio-studio?list=1","/audio-studio?voices=1"][i]);
@@ -53,6 +58,21 @@ export function AudioHome({ account, initial = 0, tabId }: { account: string; in
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const key = `audio-home:${account}${tabId ? `:${tabId}` : ""}`;
+  function assist(mention: WorkMention, text = "") {
+    try {
+      if (surface) surface.mention(mention, text);
+      else router.push(stageWork(account, mention, text));
+    } catch { setError("无法暂存引用，请检查浏览器存储后重试。"); }
+  }
+  function assistWork(item: Summary) {
+    try {
+      if (localStorage.getItem(`script:${account}:${item.work_id}`)) {
+        setLocalWork(item);
+        return;
+      }
+    } catch { setError("无法读取本地草稿，请打开作品确认。"); return; }
+    assist({ label: item.title, reference: { kind:"audio", work_id:item.work_id, version:item.version } });
+  }
   async function load(start: number) {
     setLoading(true);
     setLoadError("");
@@ -105,7 +125,14 @@ export function AudioHome({ account, initial = 0, tabId }: { account: string; in
     {!tabId && <WorkspaceHeader title="音频工作台" titleContent={<div className="sound-actions">{nav}</div>}/>}
     <div className="workspace-body sound-page">{tabId && <div className="sound-actions">{nav}</div>}
     <main className="sound-home" key={screen}>
+    {localWork && <Dialog title="这篇作品有未保存的修改" onClose={()=>setLocalWork(undefined)}>
+      <div className="sound-settings">
+        <p>先打开《{localWork.title}》检查草稿，再点击「Agent 协助」保存并引用最新文稿。</p>
+        <button className="sound-primary" onClick={()=>open(localWork.work_id)}>打开草稿</button>
+      </div>
+    </Dialog>}
     {screen===2 && <AudioStudio account={account} picker={{ standalone:true, current: voice?.settings.voice_id ?? "",
+      onAssist: v => assist({ label:`文字配音 · ${v.name}`, reference:{kind:"audio_creation",mode:"文字配音",voice_id:v.voice_id} }),
       onClose: () => change(0), onPick(v, library) {
         const selected = v && { name: v.name, settings: voiceSettings(v, library.models) };
         setVoice(selected);
@@ -119,7 +146,7 @@ export function AudioHome({ account, initial = 0, tabId }: { account: string; in
           <Icon size={16}/>{title}</button>)}</div>
       <textarea aria-label={modes[mode].title} disabled={busy} value={drafts[mode] ?? ""}
         onChange={e => update(e.target.value)} placeholder={modes[mode].hint}/>
-      <div className="sound-row">
+      <div className="sound-row sound-start">
         <label className="sound-upload"><FileUp size={16}/>导入文稿
           <input type="file" disabled={busy} accept=".txt,.md" onChange={async e => {
             const file = e.target.files?.[0];
@@ -131,6 +158,10 @@ export function AudioHome({ account, initial = 0, tabId }: { account: string; in
           }}/>
         </label>
         {voice && <button disabled={busy} onClick={() => change(2)}><AudioLines size={16}/>{voice.name}</button>}
+        <button className="sound-delegate" disabled={busy} onClick={()=>assist({
+          label:[modes[mode].title,voice?.name].filter(Boolean).join(" · "),
+          reference:{kind:"audio_creation",mode:modes[mode].title,voice_id:voice?.settings.voice_id},
+        },drafts[mode])}><MessageCirclePlus size={16}/>Agent 协助</button>
         <button className="sound-primary" disabled={busy || !drafts[mode]?.trim()} onClick={create}>
           进入文稿<ArrowRight size={17}/></button>
       </div>
@@ -144,10 +175,12 @@ export function AudioHome({ account, initial = 0, tabId }: { account: string; in
     {screen!==2 && loadError && <p role="alert">{loadError} <button onClick={()=>load(offset ?? 0)}>重试</button></p>}
     {error && <p role="alert">{error}</p>}
     {screen!==2 && <div className="sound-shelf" data-list={screen===1&&!grid}>
-      {visible.map(item => <button key={item.work_id} onClick={()=>open(item.work_id)}>
+      {visible.map(item => <div className="sound-item" key={item.work_id}><button className="sound-open" onClick={()=>open(item.work_id)}>
         <Cover id={item.work_id}/><span><strong>{item.title}</strong>
-        <small>{item.has_roles?"多人对白":item.segment_count?"文字配音":"音频任务"} · {item.adopted_count?`已采用 ${item.adopted_count} 段`:"草稿"}</small></span>
-        <small>{new Date(item.updated_at).toLocaleDateString()}</small></button>)}
+        <small>{item.has_roles?"多人对白":item.segment_count?"文字配音":"音频任务"} · {!item.adopted_count?"草稿":screen===1&&!grid?`${item.adopted_count} 段已采用`:`${item.segment_count} 段`}</small></span>
+        <small>{new Date(item.updated_at).toLocaleDateString()}</small></button>
+        <button className="sound-item-assist" title="Agent 协助" aria-label={`Agent 协助：${item.title}`} onClick={()=>assistWork(item)}>
+          <MessageCirclePlus size={16}/><span>Agent 协助</span></button></div>)}
     </div>}
     {screen===1 && offset != null && !loadError && <button disabled={loading} onClick={() => load(offset)}>{loading?"正在加载…":"更多作品"}</button>}
   </main></div></>;

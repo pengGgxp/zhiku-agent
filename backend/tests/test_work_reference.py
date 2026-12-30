@@ -10,7 +10,23 @@ from sqlalchemy.orm import Session
 from app.agent.tool_result_events import build_tool_result
 from app.conversations.messages import resolve_work_reference
 from app.conversations.schemas import TurnRequest, SteerRequest
-from app.models import AudioTask, AudioWork
+from app.models import AudioTask, AudioVoice, AudioWork
+
+
+def test_audio_creation_rechecks_voice_owner_without_a_work():
+    engine = create_engine("sqlite://")
+    AudioVoice.__table__.create(engine)
+    uid = uuid4()
+    ref = dict(kind="audio_creation", mode="文字配音", voice_id="private")
+    turn = TurnRequest(query="写开场", request_id=uuid4(), model_id=uuid4(), work_reference=ref)
+    with Session(engine) as db:
+        db.add(AudioVoice(account_id=uid, name="旁白", kind="design", voice_key="private", settings={}))
+        db.commit()
+        for value in (ref, turn.work_reference):
+            assert resolve_work_reference(db, SimpleNamespace(user_id=uid), value) == ref
+            with pytest.raises(HTTPException) as error:
+                resolve_work_reference(db, SimpleNamespace(user_id=uuid4()), value)
+            assert error.value.status_code == 404
 
 
 def test_reference_is_scoped_and_versioned():

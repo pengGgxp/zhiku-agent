@@ -113,7 +113,7 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
     setDraft(undefined);
     localStorage.removeItem(key);
   }
-  async function act(fn: () => Promise<void>) {
+  async function act(fn: () => Promise<unknown>) {
     setBusy(true);
     setError("");
     try { await fn(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
@@ -123,10 +123,12 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
   const selectedIndex = lines.findIndex(row => row.segment === active);
   const range = selection?.segment === active ? selection : undefined;
   const scopeLabel = selectedIndex < 0 ? "整篇" : `第 ${selectedIndex + 1} 段${range ? "选文" : ""}`;
-  function assist() {
-    if (!work || draft) return;
+  async function assist() {
+    if (!work || stale) return;
+    const saved = draft ? await save() : work;
+    if (!saved) return;
     const mention = { label: `${work.title} · ${scopeLabel}`, reference: {
-      kind: "audio" as const, work_id: id, version: work.version,
+      kind: "audio" as const, work_id: id, version: saved.version,
       ...(selectedIndex >= 0 ? { segment: active, ...range } : {}),
     } };
     if (surface) surface.mention(mention);
@@ -157,10 +159,11 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
     if (!draft) return;
     const original = new Map(linesOf(work!).map(item => [item.segment, item]));
     const changed = lines.filter(item => JSON.stringify(item) !== JSON.stringify(original.get(item.segment)));
-    if (!changed.length) { clearDraft(); return; }
+    if (!changed.length) { clearDraft(); return work; }
     const result = await write<Work>("script", { ...version, lines: changed });
     setWork(result);
     clearDraft();
+    return result;
   }
   async function task(body: object, retry = false) {
     const signature = JSON.stringify(body);
@@ -176,9 +179,10 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
   }
   const actions = <div className="sound-row sound-actions">
       <small>{draft ? "本地草稿" : "已保存"}</small>
-      {draft ? <button className="sound-primary" disabled={busy || !!stale} onClick={() => act(save)}>保存文稿</button>
-        : <button className="sound-assist" aria-label={`Agent 协助 ${scopeLabel}`} disabled={busy} onClick={assist}>
-          <MessageCirclePlus size={16}/>Agent 协助 <small>{scopeLabel}</small></button>}
+      {draft && <button className="sound-primary" disabled={busy || !!stale} onClick={() => act(save)}>保存文稿</button>}
+      <button className="sound-assist" aria-label={`Agent 协助 ${scopeLabel}`} title={draft?"保存文稿后交给 Agent":"Agent 协助"}
+        disabled={busy || !!stale} onClick={()=>act(assist)}>
+          <MessageCirclePlus size={16}/>Agent 协助 <small>{scopeLabel}</small></button>
     </div>;
   return <>
     {!surface && <WorkspaceHeader title="音频工作台" titleContent={<div className="sound-actions"><StudioNav screen={1}/></div>} actions={actions}/>}
@@ -200,7 +204,7 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
       {(draft||adopted.length!==lines.length)&&<small>播放已采用的 {adopted.length} 段录音</small>}</>}
     <div className="sound-row sound-bar"><h2>文稿</h2>
       {!!line&&<button disabled={busy} aria-label="选择作品声音" onClick={()=>setPicking("all")}>
-        {common&&!mixed?<i style={voiceArt(common.voice_id)}/>:<AudioLines size={16}/>}{mixed?"多种声音":common?.name||"选择声音"}<ChevronDown size={14}/></button>}
+        {common&&!mixed?<i style={voiceArt(common.voice_id)}/>:<AudioLines size={16}/>}<span title={mixed?undefined:common?.name}>{mixed?"多种声音":common?.name||"选择声音"}</span><ChevronDown size={14}/></button>}
       {!!line&&<button aria-label="配音设置" onClick={()=>setWhole(lines[0])}><SlidersHorizontal size={17}/></button>}
     </div>
     {error && <p role="alert">{error} <button onClick={() => act(async () => setWork(await request<Work>(endpoint)))}>重新读取</button></p>}
@@ -221,7 +225,6 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
         <textarea rows={1} disabled={busy} aria-label={`第 ${i + 1} 段文稿`} value={row.text} maxLength={50000}
           onFocus={() => setActive(row.segment)}
           onSelect={e => {
-            if (draft) return;
             const input = e.currentTarget;
             if (input.selectionStart === input.selectionEnd) { setSelection(undefined); return; }
             const offset = (n: number) => Array.from(input.value.slice(0, n)).length;

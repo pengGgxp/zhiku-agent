@@ -260,7 +260,7 @@ export function ChatWorkspace({
   function restoreHeld(entries: HeldInput[], prepend = false) {
     const first = entries[0]?.workReference;
     setMention(first && entries.every(item => JSON.stringify(item.workReference) === JSON.stringify(first))
-      ? { reference: first, label: "音频作品" } : undefined);
+      ? { reference: first, label: first.kind === "audio" ? "音频作品" : first.mode } : undefined);
     const draft = liveDraft.current;
     const { text, mentions } = mergeHeldText(draft, entries, prepend);
     liveDraft.current = { ...draft, text, mentions };
@@ -1150,7 +1150,8 @@ export function ChatWorkspace({
         } catch (error) { report(error); }
       }}/>}
       <WorkSurface newTab={() => surface.open(audioHomeTab(account, crypto.randomUUID()))}
-        surface={{ ...surface, change, taskId, embedded: !!reader, mention: value => {
+        surface={{ ...surface, change, taskId, embedded: !!reader, mention: (value, text) => {
+        if (text) setQuestion(old => [old, text].filter(Boolean).join("\n\n"));
         setMention(value);
         if (surface.layout === "hidden") surface.show("floating");
         requestAnimationFrame(() => composerInput.current?.focus());
@@ -1220,7 +1221,8 @@ export function ChatWorkspace({
           {[...heldInputs.filter(item => item.turn && !conversation?.messages.some(message =>
             message.request_id === item.turn && message.display_blocks?.some(block => block.type === "user" && block.id === item.id))),
             ...heldInputs.filter(item => !item.turn)].map(item => {
-            const summary = [item.workReference && `作品 v${item.workReference.version}`, item.text, ...(item.attachments ?? []).map(attachment => attachment.filename)].filter(Boolean).join(" · ");
+            const ref = item.workReference;
+            const summary = [ref?.kind === "audio" ? `作品 v${ref.version}` : ref?.mode, item.text, ...(item.attachments ?? []).map(attachment => attachment.filename)].filter(Boolean).join(" · ");
             const requireTools = webMode === "on" || hasSelectedExtensions(selectedExtensions) || !!item.mentions?.length;
             const mediaError = !item.turn && selectedModel?.available
               ? webUnavailableError || planAttachments(item.attachments ?? [], selectedModel, requireTools).error : "";
@@ -1257,9 +1259,10 @@ export function ChatWorkspace({
             }}
           >
             {mention && target && <div className="work-reference">
-              <button type="button" className="text-button" title={mention.label}
+              {target.kind === "audio" ? <button type="button" className="text-button" title={mention.label}
                 onClick={() => surface.open(audioWork(account, target.work_id, target.segment, target.task_id))}>
-                <span>{mention.label}</span> · v{target.version}</button>
+                <span>{mention.label}</span> · v{target.version}</button> :
+                <span className="audio-intent" title={mention.label}>{mention.label}</span>}
               <button type="button" aria-label="取消本条消息的作品引用" onClick={() => setMention(undefined)}><X size={14}/></button>
               {!conversationId && !conversation && <button type="button" className="text-button"
                 disabled={asking || attachments.blocked}

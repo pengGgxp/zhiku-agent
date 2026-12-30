@@ -26,9 +26,16 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
     const send = json => route.fulfill({ json });
     if (path === "/auth/me") return send({ user: { id: "test", name: "本地测试", email: "test@example.invalid" }, csrf_token: "fixture" });
     if (path === "/audio/works/first") return send(work);
+    if (path === "/audio/script" && request.method() === "PUT") {
+      const { work_id, version, lines } = request.postDataJSON();
+      if (work_id !== "first" || version !== work.version) return route.fulfill({status:409,json:{detail:"版本已变化"}});
+      for (const row of lines) Object.assign(work.segments[row.segment],row);
+      work.version++;
+      return send(work);
+    }
     if (path === "/audio/works/second") return send({ ...work, title: "夏日来信", work_id: "second", version: 2 });
     if (path === "/audio/works") return send({ items: [work.title,"用户访谈计划 · 周会","离岛的最后一班船","晚风里的书店","雨后的第一班车","春日漫游指南"].map((title,i)=>({
-      title,work_id:i?`work${i}`:"first",segment_count:3,adopted_count:i<3?3:0,updated_at:conversation.updated_at,
+      title,work_id:i?`work${i}`:"first",version:work.version,segment_count:3,adopted_count:i<3?3:0,updated_at:conversation.updated_at,
     })), next_offset: null });
     if (path === "/audio/voices") return send({
       models: ["flash", "plus"].map(id => ({ id, name: `qwen-audio-3.1-tts-${id}`, instant: id === "flash",
@@ -222,5 +229,34 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
   await button("用于作品").first().click();
   await button("龙安灵心").waitFor();
   if (page.url() !== `${base}/audio-studio`) throw Error("选用声音没有返回首页");
+  const idea = "帮我写一段城市树荫的播客开场";
+  await page.getByRole("textbox",{name:"文字配音"}).fill(idea);
+  await screenshot("idea");
+  await button("Agent 协助").click();
+  await page.locator(".audio-intent").filter({hasText:"文字配音 · 龙安灵心"}).waitFor();
+  if (await input.inputValue() !== idea) throw Error("创作意图丢失");
+  await screenshot("idea-chat");
+  await page.goto(`${base}/audio-studio?voices=1`);
+  await button("Agent 协助：龙安欢").click();
+  await page.locator(".audio-intent").filter({hasText:"龙安欢"}).waitFor();
+  await screenshot("voice-chat");
+  await page.goto(`${base}/audio-studio?list=1`);
+  await button("Agent 协助：树荫下的城市").click();
+  await page.locator(".work-reference").filter({hasText:"v3"}).waitFor();
+  await page.goto(`${base}/audio-studio?work=first`);
+  await script.fill("这一段是新写的文稿。");
+  await screenshot("dirty");
+  await page.goto(`${base}/audio-studio?list=1`);
+  await button("Agent 协助：树荫下的城市").click();
+  await button("打开草稿").waitFor();
+  await screenshot("draft-review");
+  await button("打开草稿").click();
+  await script.click();
+  if (await script.inputValue() !== "这一段是新写的文稿。") throw Error("列表交接丢失草稿");
+  await page.setViewportSize({width:390,height:844});
+  await screenshot("dirty-mobile");
+  await button("Agent 协助 第 2 段").click();
+  await page.locator(".work-reference").filter({hasText:"v4"}).waitFor();
+  if (created !== 1 || sends.length !== 2 || work.segments.detail.text !== "这一段是新写的文稿。") throw Error("交接未保存或提前发送");
   return { created, sends };
 }

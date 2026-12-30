@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, AudioLines, Star, Download, Play, Pause, SlidersHorizontal, Mic2, WandSparkles, Check, Search, Plus } from "lucide-react";
+import { ArrowLeft, AudioLines, Star, Download, Play, Pause, SlidersHorizontal, Mic2, WandSparkles, Check, Search, Plus, MessageCirclePlus } from "lucide-react";
 import { Dialog } from "../../components/ui/dialog";
 import { ChoiceMenu } from "../../components/ui/choice-menu";
 import { API_URL, request } from "../../lib/http/api";
@@ -49,6 +49,7 @@ function post<T>(path: string, data: object, key?: string) {
 }
 
 type Picker = {
+  onAssist?: (voice: Voice) => void;
   standalone?: boolean;
   current: string;
   onPick: (voice: Voice | undefined, library: Library) => void;
@@ -70,6 +71,10 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
   const [query,setQuery] = useState("");
   const [category,setCategory] = useState(0);
   const standalone = picker?.standalone;
+  function voiceAssist(v: Voice) {
+    return picker?.onAssist && <button className="au-assist" title="Agent 协助" aria-label={`Agent 协助：${v.name}`}
+      onClick={()=>picker.onAssist?.(v)}><MessageCirclePlus size={16}/></button>;
+  }
   const player = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState("");
   const [library, setLibrary] = useState<Library>({ models: [], voices: [] });
@@ -499,7 +504,7 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
               <button className="au-card" style={voiceArt(v.voice_id)} onClick={()=>listen(v)}
                 aria-label={`${v.sample?"试听":"管理"}${v.name}`}>
                 {v.sample?playing===v.voice_id?<Pause/>:<Play/>:<AudioLines/>}</button>
-              <div className="au-row"><strong>{v.name}</strong><button aria-label={`设置${v.name}`} onClick={()=>manage(v)}><SlidersHorizontal size={16}/></button></div>
+              <div className="au-row"><strong>{v.name}</strong>{voiceAssist(v)}<button aria-label={`设置${v.name}`} onClick={()=>manage(v)}><SlidersHorizontal size={16}/></button></div>
               <small>{labels[v.kind]}{v.description && ` · ${v.description}`}</small>
             </div>)}</div></>}
           </>}
@@ -542,6 +547,7 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
               }}><SlidersHorizontal size={16}/></button>
               <button aria-label={`${v.favorite ? "取消收藏" : "收藏"}${v.name}`} disabled={busy}
                 onClick={() => void toggleFavorite(v)}><Star size={16} fill={v.favorite ? "currentColor" : "none"}/></button>
+              {voiceAssist(v)}
               <button className="au-use" disabled={busy} onClick={() => {
                 if (picker.current === v.voice_id) picker.onClose();
                 else if (voiceSettings(v, library.models).model_id) picker.onPick(v, library);
