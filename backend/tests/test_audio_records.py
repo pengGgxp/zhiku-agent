@@ -121,6 +121,23 @@ class Provider:
         return b"output", "audio/mpeg"
 
 
+def test_whole_narration_preserves_script(studio, monkeypatch):
+    s = studio
+    adapter = Provider()
+    adapter.generate = lambda *args: ("receipt", adapter.usage)
+    monkeypatch.setitem(tasks.adapters, ("bailian_audio", "speech_synthesis"), adapter)
+    work = s.client.put("/audio/script", json={"lines": [
+        {"segment": "a", "text": "第一段"}, {"segment": "b", "text": "第二段"}]}).json()
+    row = s.submit("whole", operation="generate", model_id=s.model, capability="speech_synthesis",
+                   text="第一段\n第二段", work_id=work["work_id"], version=work["version"],
+                   segment="a", whole_script=True)
+    assert s.run(row)["status"] == "completed"
+    updated = s.client.get(row["view_url"]).json()
+    assert updated["segments"] == work["segments"]
+    assert s.client.put("/audio/segments", json=dict(work_id=work["work_id"], version=updated["version"],
+                        segment="a", text="第一段", candidate_id=row["task_id"])).status_code == 422
+
+
 def test_recovery_and_version_guard(studio, monkeypatch):
     s = studio
     adapter = Provider()

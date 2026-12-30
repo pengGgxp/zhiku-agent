@@ -186,7 +186,7 @@ def edit(db, uid, payload, actor="user"):
         selected = current["previous_choice"]
     elif payload.candidate_id:
         row = candidate(db, work, payload.candidate_id)
-        if row.request["segment"] != payload.segment:
+        if row.request.get("whole_script") or row.request["segment"] != payload.segment:
             raise HTTPException(422, "候选不属于这个片段")
         selected = row.id
     revise(work, payload.segment, current["text"] if payload.undo else payload.text, selected, actor)

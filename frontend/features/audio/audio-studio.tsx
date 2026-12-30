@@ -53,6 +53,7 @@ function post<T>(path: string, data: object, key?: string) {
 }
 
 type Picker = {
+  anchor?: HTMLElement;
   onAssist?: (voice: Voice) => void;
   standalone?: boolean;
   current: string;
@@ -532,7 +533,7 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
           </div><div className="sound-filters">{["全部","我的声音","收藏","系统预设"].map((name,i)=>
             <button key={name} aria-current={category===i} onClick={()=>setCategory(i)}>{name}</button>)}</div></>}
           <div className="au-row">
-            {(!picker||library.models.length>1)&&<ChoiceMenu label="按模型筛选声音" triggerClass="au-model" width={300}
+            {!picker&&<ChoiceMenu label="按模型筛选声音" triggerClass="au-model" width={300}
               value={filter || "all"} options={[{ label: "全部模型", value: "all" },
                 ...library.models.map(m => ({ label: m.name, value: m.id }))]}
               onChange={id => {
@@ -552,8 +553,8 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
           {loaded && !list.length && (
             <p>
               {library.models.length
-                ? query.trim() ? "没找到匹配的声音，试试其他关键词。" : "暂无匹配声音，请尝试其他模型。"
-                : "暂未配置配音模型，可先保存授权录音。"}
+                ? query.trim() ? "没找到匹配的声音，试试其他关键词。" : "这里还没有声音。"
+                : "暂时无法配音，仍可保存自己的录音。"}
             </p>
           )}
           {list.map((v) => picker ? (
@@ -612,6 +613,7 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
     });
   }
   return picker && modal ? <Dialog title={browse?"选择朗读声音":tab==="配音"?"试听与管理":tab}
+    anchor={browse && window.innerWidth>640 ? picker.anchor : undefined} anchorWidth={430}
     restoreTrigger initialFocusSelector={focusTarget}
     busy={busy} onClose={()=>standalone?setBrowse(true):picker.onClose()}>{content}</Dialog> : content;
 }

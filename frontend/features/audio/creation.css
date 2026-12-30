@@ -59,7 +59,35 @@
   .workspace-header-actions .sound-actions .sound-assist { font-size:13px; gap:6px; border:0; }
   .workspace-header-actions .sound-actions > small { display:block; margin:0 auto 0 0; white-space:nowrap; }
 }
-.sound-hero { display:flex; align-items:center; height:155px; gap:26px; }
+.narration-title { display:flex; align-items:center; height:88px; gap:26px; margin-bottom:16px; }
+.narration-title :is(h1,button.narration-mode) { font-size:26px; font-weight:650; letter-spacing:0; margin:0; padding:4px 0; }
+.narration-title .sound-wave { max-width:360px; margin-left:auto; }
+.sound-home:has(.narration),.sound-script:has(.narration) { max-width:920px; }
+.sound-page .narration-back { padding:0; font-size:13px; color:var(--muted); }
+.sound-page .narration textarea { border:0; margin:0; padding:10px 6px; min-height:180px; line-height:1.9; }
+.narration:focus-within { border-color:var(--focus-ring); }
+.narration-tools { color:var(--muted); gap:4px; }
+.narration-tools > small { margin-left:auto; }
+.narration-tools button:hover { color:var(--ink); }
+.narration-controls { margin:18px 0 10px; }
+.narration-controls fieldset { margin:0 0 0 auto; padding:0; border:0; min-width:0; }
+.narration-controls > button:first-child { padding:6px 12px 6px 6px; background:var(--hover); border-radius:24px; max-width:48%; }
+.narration-controls i { border-radius:50%; width:28px; height:28px; background-size:cover; flex:none; }
+.narration-controls span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.narration-price { display:block; color:var(--muted); font-size:13px; text-align:right; text-wrap:balance; word-break:keep-all; }
+.narration-price summary,.sound-version summary { cursor:pointer; }
+.sound-bar h2 { overflow-wrap:anywhere; }
+.sound-home .sound-player { margin-top:28px; padding-top:22px; border-top:1px solid var(--line); }
+@container (width < 500px) {
+  .narration-title { height:56px; gap:16px; }
+  .narration-title :is(h1,button.narration-mode) { font-size:21px; }
+  .narration-controls { gap:4px; font-size:13px; }
+  .narration-controls button { padding:7px; gap:4px; }
+  .narration-controls button.sound-primary { padding:10px 12px; }
+  .narration-controls .narration-speed svg:first-child { display:none; }
+  .narration-controls > button:first-child { max-width:38%; }
+  .narration-price { font-size:12px; }
+}
 .sound-wave { flex:1; height:100%; background:url(/audio-art/wave.webp) center/100% 100% no-repeat;
   mask-image:linear-gradient(90deg,transparent,currentColor 18%,currentColor 80%,transparent); }
 .sound-home h1,.sound-script h1 { line-height:1.35; font-size:34px; letter-spacing:-1px; margin:8px 0 12px; overflow-wrap:anywhere; }

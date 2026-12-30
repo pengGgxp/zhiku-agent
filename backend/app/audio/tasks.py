@@ -47,6 +47,7 @@ class Submit(Input):
     text: str = Field(default="", max_length=50000)
     version: int | None = Field(default=None, ge=1)
     replace: bool = False
+    whole_script: bool = False
     resource_id: UUID | None = None
     candidate_id: UUID | None = None
     model_id: UUID | None = None
@@ -56,6 +57,9 @@ class Submit(Input):
 
     @model_validator(mode="after")
     def validate_source(self):
+        if self.whole_script and not (self.work_id and self.operation == "generate"
+                                     and self.capability == voices.SPEAK and not self.replace):
+            raise ValueError("整篇朗读仅用于已有文稿")
         if self.operation == "draft" and self.work_id:
             raise ValueError("修改已有作品请使用片段编辑")
         if self.work_id and not self.version:
@@ -113,6 +117,8 @@ def reference_assets(db, work, identifiers):
 def submit(db, access, payload, key, *, conversation=None, retry_of=None):
     uid = access.user_id
     request = payload.model_dump(mode="json")
+    if not payload.whole_script:
+        request.pop("whole_script")
     request.update(actor="agent" if conversation else "user", conversation_id=str(conversation) if conversation else None)
     if retry_of:
         request["retry_of"] = str(retry_of)
@@ -135,6 +141,10 @@ def submit(db, access, payload, key, *, conversation=None, retry_of=None):
     else:
         work = AudioWork(id=uuid4(), account_id=uid, title=payload.title, segments={}, version=1)
     current = work.segments.get(payload.segment, {})
+    if payload.whole_script:
+        rows = sorted(work.segments.values(), key=lambda row: row.get("position", 0))
+        if len(rows) < 2 or payload.text != "\n".join(row["text"] for row in rows):
+            raise HTTPException(409, "文稿已变化，请按最新内容生成")
     request.update(segment_version=current.get("version"), version=work.version)
     identifier, receipt = uuid4(), {}
     if payload.operation == "draft":
@@ -252,7 +262,10 @@ def save(db, row):
             row.object_key, row.size_bytes, row.content_type = file.object_key, file.size_bytes, file.content_type
             row.receipt = {**row.receipt, "sha256": file.content_hash}
             current = work.segments.get(request["segment"])
-            if current is None or request["replace"] and current["version"] == request["segment_version"]:
+            if request.get("whole_script"):
+                # 整篇录音跟随任务保留，不能作为某一段采用或新增一段。
+                work.version += 1
+            elif current is None or request["replace"] and current["version"] == request["segment_version"]:
                 revise(work, request["segment"], request["text"], identifier, request["actor"])
             else:
                 # 新候选改变作品，但没有改动当前片段的文稿和采用版本。
