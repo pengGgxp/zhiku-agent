@@ -116,6 +116,10 @@ def task_view(row):
                   "completed", "cancelled", "failed", "save_failed", "uncertain"}}
     if row.request.get("capability") in {"voice_cloning", "voice_design", "speech_synthesis"}:
         result["studio_url"] = f"/audio-studio?task={row.id}"
+    if "dialogue" in row.request:
+        result["studio_url"] = f"/audio-studio?work={row.work_id}"
+        result["request"] = {**row.request, "dialogue": {
+            k: v for k, v in row.request["dialogue"].items() if k in {"cast", "roles"}}}
     if row.object_key:
         result.update(size_bytes=row.size_bytes, content_type=row.content_type,
                       download_url=f"/audio/tasks/{row.id}/content")
@@ -147,7 +151,11 @@ def detail(db, uid, identifier):
 def history(db, uid, offset):
     rows = db.scalars(select(AudioWork).where(AudioWork.account_id == uid)
                       .order_by(AudioWork.updated_at.desc(), AudioWork.id).offset(offset).limit(31)).all()
-    return {"items": [summary(row) for row in rows[:30]], "next_offset": offset + 30 if len(rows) > 30 else None}
+    complete = set(db.scalars(select(AudioTask.work_id).where(
+        AudioTask.account_id == uid, AudioTask.work_id.in_([w.id for w in rows[:30]]),
+        AudioTask.status == "completed", AudioTask.request["whole_script"].as_boolean().is_(True))))
+    return {"items": [{**summary(row), "has_recording": row.id in complete} for row in rows[:30]],
+            "next_offset": offset + 30 if len(rows) > 30 else None}
 
 
 def revise(work, segment, text, selected, actor, **fields):

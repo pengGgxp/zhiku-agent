@@ -13,12 +13,13 @@ import { ChoiceMenu } from "../../components/ui/choice-menu";
 import { splitScript, type Line } from "./script";
 import { StudioNav } from "./audio-home";
 import { Narration } from "./narration";
+import { Dialogue } from "./dialogue";
 import { WorkspaceHeader } from "../workspace/workspace-header";
 import "./creation.css";
 import { TranscriptView, type Transcript } from "./transcription";
 
 type Segment = Partial<Line> & { position?: number; candidate_id?: string; previous_choice?: string | null; version: number };
-type Take = { task_id: string; request: { segment: string; operation: string; text: string; whole_script?:boolean; candidate_id?: string; parameters?: {voice_id?:string} };
+type Take = { task_id: string; request: { segment: string; operation: string; text: string; whole_script?:boolean; dialogue?:{cast:Record<string,string>;roles:string[]}; candidate_id?: string; parameters?: {voice_id?:string} };
   terminal: boolean; error?: string; status: string; download_url?: string; credits?: string };
 type Work = { kind?:string; work_id: string; title: string; version: number; segments: Record<string, Segment>; tasks: Take[] };
 type Draft = { version: number; lines: Line[] };
@@ -49,6 +50,7 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask, so
   const [active, setActive] = useState(initialSegment);
   const [settings, setSettings] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [editing,setEditing]=useState(!!initialSegment);
   const [whole, setWhole] = useState<Line>();
   const [picking, setPicking] = useState<"all"|"line">();
   const [track, setTrack] = useState(0);
@@ -224,7 +226,7 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask, so
   }
   function recovery(t: Take) {
     const label = t.status === "uncertain" ? "核对原任务" : t.status === "save_failed" ? "重试保存" :
-      t.status === "failed" ? "重试这段" : "";
+      t.status === "failed" ? t.request.dialogue?"重试对白":"重试这段" : "";
     return label && <div className="sound-row" role="alert"><span>{t.error || "生成失败"}</span>
       <button disabled={busy || generating || (t.status==="failed" && !!draft)}
         onClick={() => act(() => task({ task_id: t.task_id, action: "retry" }, true))}>{label}</button></div>;
@@ -250,11 +252,46 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask, so
       {draft && <button disabled={busy || !!stale} onClick={() => act(save)}>保存文稿</button>}
     </>;
   const historyButton = takes.some(t=>t.download_url && t!==recording) && <button onClick={()=>setHistoryOpen(true)}>历史录音</button>;
+  const dialogue=lines.length>1 && lines.some(row=>row.role);
+  if(dialogue && !editing) {
+    const last=fullTakes[0];
+    function matches(t:Take) {
+      const snapshot=t.request.dialogue;
+      return snapshot && t.request.text===fullText && snapshot.roles.length===lines.length &&
+        lines.every((row,i)=>snapshot.roles[i]===row.role && snapshot.cast[row.role]===row.voice_id);
+    }
+    const currentRecording=last?.download_url && matches(last);
+    const blocked=busy||!!pending||!!stale||["uncertain","save_failed"].includes(last?.status);
+    return <>{header}<div className="workspace-body sound-page"><main className="sound-home">
+      {back}
+      <Dialogue account={account} lines={lines} library={library} actions={actions}
+        disabled={blocked} pending={!!pending} hasResult={!!currentRecording}
+        edit={work.tasks.some(t=>!t.request.whole_script && t.download_url)?()=>setEditing(true):undefined}
+        change={(next,data)=>{setLibrary(data);update(next);}}
+        generate={model_id=>act(async()=>{
+          const saved=draft?await save():work;
+          if(saved)await task({work_id:id,version:saved.version,operation:"generate",whole_script:true,
+            segment:lines[0].segment,text:fullText,capability:"speech_synthesis",model_id});
+        })}
+        result={<>
+          {error && <p role="alert">{error}</p>}
+          {stale && <p role="alert">作品已有新版本，当前仍保留本地文稿。<button onClick={clearDraft}>放弃本地修改并打开新版</button></p>}
+          {last && !last.download_url && recovery(last)}
+          {fullTakes.filter(t=>t.download_url).map(t=><details key={t.task_id} className="sound-version" open={t===last}>
+            <summary>第 {fullTakes.length-fullTakes.indexOf(t)} 次录音 {!matches(t) && "· 旧稿"} {t.credits!=null && `· ${t.credits} 积分`}</summary>
+            {t===last ? <WavePlayer urls={[t.download_url!]} index={0} playing={playing}
+              onPlaying={setPlaying} single trigger={0} onIndex={()=>{}} onFinish={()=>setPlaying(false)}/>
+              : <audio controls preload="none" src={`${API_URL}${t.download_url}?inline=true`}/>}
+            <div className="sound-row">{delivery(t)}</div>
+          </details>)}
+        </>}/>
+    </main></div></>;
+  }
   return <>
     {header}
     <div className="workspace-body sound-page">
     <main className={plain?"sound-home":"sound-script"}>
-    {back}
+    {dialogue ? <div className="sound-row">{back}<button disabled={busy} onClick={()=>{setActive("");setEditing(false);}}>返回对白</button></div> : back}
     {plain ? <>
       <div className="narration-title"><h1>文字配音</h1><div className="sound-wave"/></div>
       <Narration account={account} busy={busy} text={line.text} voice={voice} rate={line.rate} price={price}

@@ -126,7 +126,8 @@ def invalidate(db, task):
 
 def library(db, uid):
     from .speech import supports, mode
-    models, routes = [], {}
+    from . import dialogue
+    models, routes, dialogues = [], {}, []
     for item in public_models(db, uid, capabilities=(SPEAK, CLONE, DESIGN))["models"]:
         mid = item["id"]
         available = {}
@@ -135,6 +136,10 @@ def library(db, uid):
             if supports(route):
                 available[cap] = route
         if SPEAK not in available:
+            continue
+        if available[SPEAK].provider_model == dialogue.MODEL:
+            dialogues.append({"id": mid, "name": item["name"], "prices": {SPEAK: item["prices"][SPEAK]},
+                              "max_references": dialogue.limit(item["audio"][SPEAK])})
             continue
         from .tasks import upstream_identity
         available = {k: v for k, v in available.items() if upstream_identity(v) == upstream_identity(available[SPEAK])}
@@ -153,6 +158,6 @@ def library(db, uid):
             continue
         voices.append({"voice_id": key, "name": row.name, "kind": row.kind, "favorite": row.favorite,
                        "rate": row.settings.get("rate", 1), "pitch": row.settings.get("pitch", 1),
-                       "description": row.settings.get("description"), "models": modes,
+                       "description": row.settings.get("description"), "models": modes, "dialogue": dialogue.compatible(row),
                        "sample": f"/audio/voices/{key}/sample" if row.object_key else None})
-    return {"voices": voices, "models": models}
+    return {"voices": voices, "models": models, "dialogues": dialogues}

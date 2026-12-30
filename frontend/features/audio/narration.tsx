@@ -39,6 +39,7 @@ export function Narration({account,text,busy,voice,rate,price,actions,submit,onT
       </div>
     </div>
     <div className="sound-row narration-controls">
+      {dialogue ? <small>每行一句「角色：台词」，支持 2–3 个角色</small> : <>
       <button disabled={disabled} aria-haspopup="dialog" aria-expanded={!!anchor} onClick={e=>setAnchor(e.currentTarget)}>
         {voice?<i style={voiceArt(voice.voice_id)}/>:<AudioLines size={17}/>}
         <span>{voice?.name || "选择声音"}</span><ChevronDown size={14}/>
@@ -46,6 +47,7 @@ export function Narration({account,text,busy,voice,rate,price,actions,submit,onT
       <ChoiceMenu label="语速" triggerClass="narration-speed" icon={<Gauge size={16}/>} disabled={disabled}
         value={String(rate)} options={Array.from(new Set([rate,...Array.from({length:16},(_,i)=>(5+i)/10)])).sort((a,b)=>a-b)
           .map(n=>({value:String(n),label:`${n}×`}))} onChange={value=>onRate(Number(value))}/>
+      </>}
       <fieldset disabled={importing}>{submit}</fieldset>
     </div>
     {error && <p role="alert">{error}</p>}

@@ -21,7 +21,7 @@ from app.model_catalog.audio import AudioCapability
 from app.model_catalog.providers import lock_model_admission
 from app.model_catalog.routing import resolve_candidates
 from app.models import AudioTask, AudioWork, User
-from . import records, speech, voices, transcription
+from . import dialogue, records, speech, voices, transcription
 from .errors import Expired, Rejected
 from .records import Input, Line, candidate, owned, revise, task_view
 
@@ -171,12 +171,18 @@ def submit(db, access, payload, key, *, conversation=None, retry_of=None):
         lock_model_admission(db)
         reference_assets(db, work, request["references"])
         adapter, route = provider(db, uid, request)
-        if adapter is speech.adapter:
+        if adapter is speech.adapter and route.provider_model == dialogue.MODEL:
+            dialogue.prepare(db, uid, route, request, work)
+            if retry_of and prior.request.get("dialogue") != request["dialogue"]:
+                raise HTTPException(409, "对白或配声已修改，请按新稿生成")
+        elif adapter is speech.adapter:
             previous = speech.prepare(db, uid, route, request, receipt, identifier)
             if previous:
                 return task_view(previous)
         estimate = adapter.validate(route, request)
         snapshot = reserve_audio(db, uid, uid, identifier, payload.model_id, payload.capability, estimate)
+        if "dialogue" in request and not snapshot.context["prices"].keys() <= dialogue.METERS:
+            raise HTTPException(409, "对白计量配置不匹配")
         if adapter is transcription and not snapshot.context["prices"].keys() <= transcription.METERS:
             raise HTTPException(409, "转写计量配置不匹配")
         if adapter is speech.adapter or adapter is transcription:
@@ -344,7 +350,9 @@ def run(identifier, factory=None):
                         assets = reference_assets(db, work, request["references"])
                         references = [load_asset(db, asset) for asset in assets]
                         source = None
-                        if row.receipt.get("origin") or row.receipt.get("instant"):
+                        if "dialogue" in request:
+                            source = dialogue.content(db, uid, request["dialogue"])
+                        elif row.receipt.get("origin") or row.receipt.get("instant"):
                             voice = voices.get(db, uid, request["parameters"]["voice_id"])
                             source = (voice.content_type, voice.settings["transcript"], business.read(
                                 db, uid, "audio", voice.object_key, limit=voices.MAX_SAMPLE))

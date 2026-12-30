@@ -11,7 +11,7 @@ from pydantic import Field, ValidationError
 
 from app.model_catalog.providers import _decrypt_api_key, _encrypt_api_key
 from app.models import AudioTask
-from . import voices
+from . import dialogue, voices
 from .errors import Expired, Rejected
 from .voices import SPEAK, CLONE, DESIGN, PRESETS
 
@@ -38,6 +38,9 @@ class Options(voices.Settings):
 
 
 def supports(route):
+    if route.provider_model == dialogue.MODEL:
+        return (route.api_protocol == "bailian_audio" and route.capability == SPEAK
+                and {s["key"] for s in route.sale_quote["specs"]} <= dialogue.METERS)
     allowed = {"call:requests", "created:voices"}
     if route.capability == SPEAK:
         allowed = {"call:requests", "input:bytes"} if route.api_protocol == "siliconflow_audio" else {
@@ -152,6 +155,11 @@ class Speech:
         cap, opts, text = route.capability, request["parameters"], request["text"]
         model = route.provider_model
         meters = receipt["meters"]
+        if model == dialogue.MODEL:
+            response = post(route, "/services/audio/tts/SpeechSynthesizer", {
+                "model": model, "input": {**source, "format": "wav", "sample_rate": 24000},
+            }).json()
+            return {"url": response["output"]["audio"]["url"]}, usage(route, text, response["usage"], meters)
         if source:
             mime, transcript, sample = source
             audio = f"data:{mime};base64," + base64.b64encode(sample).decode()
