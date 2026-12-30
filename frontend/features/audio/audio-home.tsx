@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, AudioLines, Users, LayoutGrid, List, Search, Plus, MessageCirclePlus } from "lucide-react";
 import { Narration } from "./narration";
+import { FileAudio } from "lucide-react";
+import { Transcribe } from "./transcription";
 import { ScriptEditor } from "./script-editor";
 import { ChoiceMenu } from "../../components/ui/choice-menu";
 import { useRouter } from "next/navigation";
@@ -24,8 +26,9 @@ export function Cover({ id }: { id: string }) {
 const modes = [
   { title: "文字配音", Icon: AudioLines, hint: "写下一句想听到的话…" },
   { title: "多人对白", Icon: Users, hint: "小满：今天去哪儿？\n小雨：沿着河，一直走到海边。" },
+  { title: "音频转文字", Icon: FileAudio, hint: "" },
 ] as const;
-type Summary = { work_id: string; version: number; title: string; updated_at: string; segment_count: number; adopted_count: number; has_roles: boolean };
+type Summary = { kind?: string; work_id: string; version: number; title: string; updated_at: string; segment_count: number; adopted_count: number; has_roles: boolean };
 const screens = ["创作首页", "我的作品", "声音库"];
 export function StudioNav({ screen, change }: { screen: number; change?: (i: number) => void }) {
   return <nav aria-label="音频工作台">{screens.map((name,i) => change
@@ -117,7 +120,7 @@ export function AudioHome({ account, initial = 0, tabId, workId }: { account: st
         restored[1] = "";
       }
       setDrafts(restored);
-      setMode(saved.mode===2 ? 2 : 0);
+      setMode([2,4].includes(saved.mode) ? saved.mode : 0);
       setVoice(saved.voice);
       setRate(saved.voice?.settings.rate ?? 1);
     } catch { /* 本地草稿不可用时仍可创作。 */ }
@@ -167,7 +170,8 @@ export function AudioHome({ account, initial = 0, tabId, workId }: { account: st
     } catch (e) { setError((e as Error).message); setBusy(false); }
   }
   const visible = screen === 0 ? items.slice(0,3) : items.filter(item =>
-    item.title.toLowerCase().includes(query.trim().toLowerCase()) && (!filter || !!item.adopted_count === (filter===2)));
+    item.title.toLowerCase().includes(query.trim().toLowerCase()) &&
+    (!filter || (item.kind==="transcription" ? 3 : item.adopted_count ? 2 : 1) === filter));
   const nav = <StudioNav screen={screen} change={change}/>;
   if (workId) return <ScriptEditor key={workId} id={workId} account={account} source={initial} change={change}/>;
   function pick(v:Library["voices"][number]|undefined, data:Library) {
@@ -191,12 +195,14 @@ export function AudioHome({ account, initial = 0, tabId, workId }: { account: st
       onAssist: v => assist({ label:`文字配音 · ${v.name}`, reference:{kind:"audio_creation",mode:"文字配音",voice_id:v.voice_id} }),
       onClose: () => change(0), onPick(v, library) {
         pick(v,library);
+        if (mode===4) update(drafts[0]??"",0);
         change(0);
       } }}/>}
     {screen===0 && <><div className="narration-title">
       <ChoiceMenu label="创作方式" triggerClass="narration-mode" value={String(mode)} disabled={busy}
         options={modes.map(({title,Icon},i)=>({value:String(i*2),label:title,content:<><Icon size={16}/>{title}</>}))}
         onChange={i=>update(drafts[Number(i)]??"",Number(i))}/><div className="sound-wave"/></div>
+    {mode===4 ? <Transcribe account={account} open={open} busy={busy} setBusy={setBusy}/> :
     <Narration account={account} dialogue={mode===2} busy={busy} text={text} voice={voice && {name:voice.name,voice_id:voice.settings.voice_id}}
       rate={rate} price={mode ? undefined : price} onText={value=>update(value)} onVoice={pick}
       onRate={n=>{
@@ -207,15 +213,15 @@ export function AudioHome({ account, initial = 0, tabId, workId }: { account: st
       }}
       actions={<button disabled={busy} onClick={()=>assist({
         label:[modes[mode/2].title,voice?.name].filter(Boolean).join(" · "),
-        reference:{kind:"audio_creation",mode:modes[mode/2].title,voice_id:voice?.settings.voice_id},
+        reference:{kind:"audio_creation",mode:mode===2?"多人对白":"文字配音",voice_id:voice?.settings.voice_id},
       },text)}><MessageCirclePlus size={16}/>Agent 协助</button>}
       submit={mode ? <button className="sound-primary" disabled={busy || !text.trim()} onClick={create}>分配角色<ArrowRight size={16}/></button> :
         <button className="sound-primary" disabled={busy || !price || !text.trim() || limit} onClick={generate}>
-          <AudioLines size={17}/>生成配音</button>}/>
+          <AudioLines size={17}/>生成配音</button>}/>}
     {!!items.length && <div className="sound-row sound-recent"><h2>继续创作</h2>
       <button onClick={() => change(1)}>全部作品<ArrowRight size={15}/></button></div>}</>}
     {screen===1 && <><div className="sound-row"><h1>我的作品</h1><button className="sound-primary" onClick={() => change(0)}><Plus size={17}/>新建作品</button></div>
-      <div className="sound-filters">{["全部","草稿","已配音"].map((name,i)=><button key={name} aria-current={filter===i} onClick={()=>setFilter(i)}>{name}</button>)}
+      <div className="sound-filters">{["全部","草稿","已配音","转写"].map((name,i)=><button key={name} aria-current={filter===i} onClick={()=>setFilter(i)}>{name}</button>)}
         <label><Search size={16}/><input type="search" aria-label="搜索作品" placeholder="搜索作品" value={query} onChange={e=>setQuery(e.target.value)}/></label>
         <button aria-label={grid?"列表视图":"封面视图"} onClick={()=>setGrid(!grid)}>{grid?<List size={16}/>:<LayoutGrid size={16}/>}</button></div>
       {!visible.length && !offset && !loading && !loadError && <p>{items.length?"没有匹配的作品":"暂无作品"}</p>}</>}
@@ -224,7 +230,7 @@ export function AudioHome({ account, initial = 0, tabId, workId }: { account: st
     {screen!==2 && <div className="sound-shelf" data-list={screen===1&&!grid}>
       {visible.map(item => <div className="sound-item" key={item.work_id}><button className="sound-open" onClick={()=>open(item.work_id)}>
         <Cover id={item.work_id}/><span><strong>{item.title}</strong>
-        <small>{item.has_roles?"多人对白":item.segment_count?"文字配音":"音频任务"} · {!item.adopted_count?"草稿":screen===1&&!grid?`${item.adopted_count} 段已采用`:`${item.segment_count} 段`}</small></span>
+        <small>{item.kind==="transcription" ? "音频转文字" : <>{item.has_roles?"多人对白":item.segment_count?"文字配音":"音频任务"} · {!item.adopted_count?"草稿":screen===1&&!grid?`${item.adopted_count} 段已采用`:`${item.segment_count} 段`}</>}</small></span>
         <small>{new Date(item.updated_at).toLocaleDateString()}</small></button>
         <button className="sound-item-assist" title="Agent 协助" aria-label={`Agent 协助：${item.title}`} onClick={()=>assistWork(item)}>
           <MessageCirclePlus size={16}/><span>Agent 协助</span></button></div>)}

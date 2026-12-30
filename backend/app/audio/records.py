@@ -97,9 +97,13 @@ def owned(db, uid, table, identifier, *, lock=False):
     return row
 
 
+def is_transcript(work):
+    return work.segments.get("transcript", {}).get("kind") == "transcription"
+
+
 def candidate(db, work, identifier):
     row = owned(db, work.account_id, AudioTask, identifier)
-    if row.work_id != work.id or not row.object_key or row.status != "completed":
+    if is_transcript(work) or row.work_id != work.id or not row.object_key or row.status != "completed":
         raise HTTPException(404, "素材不存在或尚未保存")
     return row
 
@@ -115,6 +119,9 @@ def task_view(row):
     if row.object_key:
         result.update(size_bytes=row.size_bytes, content_type=row.content_type,
                       download_url=f"/audio/tasks/{row.id}/content")
+        if row.request.get("capability") == "speech_recognition":
+            result["source_url"] = result.pop("download_url")
+            result["studio_url"] = f"/audio-studio?work={row.work_id}"
     if row.receipt.get("resource"):
         result["resource"] = row.receipt["resource"]
     return result
@@ -123,6 +130,7 @@ def task_view(row):
 def summary(work):
     segments = list(work.segments.values())
     return {"work_id": str(work.id), "title": work.title, "version": work.version,
+            "kind": "transcription" if is_transcript(work) else "script",
             "segment_count": len(segments), "has_roles": any(s.get("role") for s in segments),
             "adopted_count": sum(bool(s.get("candidate_id")) for s in segments),
             "studio_url": f"/audio-studio?work={work.id}",
@@ -143,6 +151,8 @@ def history(db, uid, offset):
 
 
 def revise(work, segment, text, selected, actor, **fields):
+    if is_transcript(work):
+        raise HTTPException(409, "转写记录不能作为配音文稿修改")
     previous = work.segments.get(segment, {})
     history = previous.get("history", [])
     if previous:

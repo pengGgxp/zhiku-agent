@@ -7,9 +7,19 @@ from app.files import business
 from app.identity.auth import get_access
 from app.infra.db import get_db
 from app.models import AudioTask
-from . import records, tasks, voices
+from . import records, tasks, voices, transcription
 
 router = APIRouter(prefix="/audio", tags=["audio"])
+
+
+@router.get("/transcription")
+def config(db=Depends(get_db), access=Depends(get_access)):
+    return transcription.config(db, access.user_id)
+
+
+@router.put("/transcription/speaker")
+def rename(payload: transcription.Rename, db=Depends(get_db), access=Depends(get_access)):
+    return transcription.rename(db, access.user_id, payload)
 
 
 @router.get("/voices")

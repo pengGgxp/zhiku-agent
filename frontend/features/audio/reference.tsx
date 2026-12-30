@@ -7,7 +7,7 @@ import "@svar-ui/react-filemanager/all.css";
 import "../resources/willow/willow.css";
 import "../resources/willow/willow-menu.css";
 
-const Picker = dynamic(() => import("../resources/willow/willow-explorer").then((m) => m.WillowExplorer), {
+export const Picker = dynamic(() => import("../resources/willow/willow-explorer").then((m) => m.WillowExplorer), {
   ssr: false,
 });
 

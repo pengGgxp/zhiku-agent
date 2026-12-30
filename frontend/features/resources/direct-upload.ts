@@ -1,6 +1,6 @@
 import { ApiError, request } from "../../lib/http/api";
 
-type Destination = { source: "resource_upload" | "chat_upload"; directory?: string;
+type Destination = { source: "resource_upload" | "chat_upload" | "audio_transcription"; directory?: string;
   conflict?: "error" | "keep_both" | "replace"; revision?: string };
 type Checkpoint = { id: string; hashes: Record<number, string> };
 type Session<T> = { id: string; part_size: number; parts: number[]; sealed: boolean; result?: T };

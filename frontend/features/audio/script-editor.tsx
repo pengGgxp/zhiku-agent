@@ -15,11 +15,12 @@ import { StudioNav } from "./audio-home";
 import { Narration } from "./narration";
 import { WorkspaceHeader } from "../workspace/workspace-header";
 import "./creation.css";
+import { TranscriptView, type Transcript } from "./transcription";
 
 type Segment = Partial<Line> & { position?: number; candidate_id?: string; previous_choice?: string | null; version: number };
 type Take = { task_id: string; request: { segment: string; operation: string; text: string; whole_script?:boolean; candidate_id?: string; parameters?: {voice_id?:string} };
   terminal: boolean; error?: string; status: string; download_url?: string; credits?: string };
-type Work = { work_id: string; title: string; version: number; segments: Record<string, Segment>; tasks: Take[] };
+type Work = { kind?:string; work_id: string; title: string; version: number; segments: Record<string, Segment>; tasks: Take[] };
 type Draft = { version: number; lines: Line[] };
 function linesOf(work: Work): Line[] {
   return Object.entries(work.segments).sort(([, a], [, b]) => (a.position ?? 0) - (b.position ?? 0))
@@ -59,7 +60,7 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask, so
   const key = `script:${account}:${id}`;
   const endpoint = `/audio/works/${encodeURIComponent(id)}`;
   const attempt = useRef({ signature: "", key: "" });
-  const lines = draft?.lines ?? (work ? linesOf(work) : []);
+  const lines = draft?.lines ?? (work && work.kind!=="transcription" ? linesOf(work) : []);
   const line = whole ?? lines.find(row => row.segment === active) ?? lines[0];
   const pending = work?.tasks.some(task => !task.terminal);
   const stale = draft && draft.version !== work?.version;
@@ -145,6 +146,25 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask, so
     }
   }
   const version = { work_id: id, version: work.version };
+  const header = !surface && <WorkspaceHeader title="音频工作台" titleContent={<div className="sound-actions"><StudioNav screen={source} change={change}/></div>}/>;
+  const back = !surface && <button className="narration-back" onClick={()=>{
+    if (history.state?.audioSource===source) history.back();
+    else router.replace(source===1?"/audio-studio?list=1":"/audio-studio");
+  }}><ArrowLeft size={16}/>{source===1?"返回我的作品":"返回创作首页"}</button>;
+  if (work.kind==="transcription") {
+    const task = work.tasks[work.tasks.length-1];
+    return <>{header}<div className="workspace-body sound-page"><main className="sound-home">
+      {back}
+      <TranscriptView title={work.title} transcript={work.segments.transcript as Segment & Transcript}
+        task={task} assist={()=>act(assist)} busy={busy}
+        rename={(speaker,name)=>act(async()=>setWork(await write<Work>("transcription/speaker",{...version,speaker,name})))}
+        retry={()=>act(async()=>{
+          await write("tasks/control",{task_id:task.task_id,action:"retry"});
+          setWork(await request<Work>(endpoint));
+        })}/>
+      {error && <p role="alert">{error}</p>}
+    </main></div></>;
+  }
   const adopted = lines.flatMap(row => {
     const choice = work.segments[row.segment]?.candidate_id;
     const url = choice && work.tasks.find(t => t.task_id === choice)?.download_url;
@@ -231,13 +251,10 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask, so
     </>;
   const historyButton = takes.some(t=>t.download_url && t!==recording) && <button onClick={()=>setHistoryOpen(true)}>历史录音</button>;
   return <>
-    {!surface && <WorkspaceHeader title="音频工作台" titleContent={<div className="sound-actions"><StudioNav screen={source} change={change}/></div>}/>}
+    {header}
     <div className="workspace-body sound-page">
     <main className={plain?"sound-home":"sound-script"}>
-    {!surface && <button className="narration-back" onClick={()=>{
-      if (history.state?.audioSource===source) history.back();
-      else router.replace(source===1?"/audio-studio?list=1":"/audio-studio");
-    }}><ArrowLeft size={16}/>{source===1?"返回我的作品":"返回创作首页"}</button>}
+    {back}
     {plain ? <>
       <div className="narration-title"><h1>文字配音</h1><div className="sound-wave"/></div>
       <Narration account={account} busy={busy} text={line.text} voice={voice} rate={line.rate} price={price}

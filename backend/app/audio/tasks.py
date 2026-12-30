@@ -21,7 +21,7 @@ from app.model_catalog.audio import AudioCapability
 from app.model_catalog.providers import lock_model_admission
 from app.model_catalog.routing import resolve_candidates
 from app.models import AudioTask, AudioWork, User
-from . import speech, voices
+from . import records, speech, voices, transcription
 from .errors import Expired, Rejected
 from .records import Input, Line, candidate, owned, revise, task_view
 
@@ -49,6 +49,7 @@ class Submit(Input):
     replace: bool = False
     whole_script: bool = False
     resource_id: UUID | None = None
+    upload_id: UUID | None = None
     candidate_id: UUID | None = None
     model_id: UUID | None = None
     capability: AudioCapability | None = None
@@ -57,6 +58,9 @@ class Submit(Input):
 
     @model_validator(mode="after")
     def validate_source(self):
+        if (self.upload_id and self.capability != transcription.ASR
+                or self.capability == transcription.ASR and self.operation != "generate"):
+            raise ValueError("仅转写可使用录音直传")
         if self.whole_script and not (self.work_id and self.operation == "generate"
                                      and self.capability == voices.SPEAK and not self.replace):
             raise ValueError("整篇朗读仅用于已有文稿")
@@ -101,6 +105,8 @@ def provider(db, uid, request, binding=None, *, recovering=False):
             raise HTTPException(409, "音频线路已变更")
     if not adapter and speech.supports(route):
         adapter = speech.adapter
+    if not adapter and transcription.supports(route):
+        adapter = transcription
     if not adapter:
         raise HTTPException(409, "音频服务尚未接通或线路已变更")
     return adapter, route
@@ -117,6 +123,8 @@ def reference_assets(db, work, identifiers):
 def submit(db, access, payload, key, *, conversation=None, retry_of=None):
     uid = access.user_id
     request = payload.model_dump(mode="json")
+    if not payload.upload_id:
+        request.pop("upload_id")
     if not payload.whole_script:
         request.pop("whole_script")
     request.update(actor="agent" if conversation else "user", conversation_id=str(conversation) if conversation else None)
@@ -131,6 +139,8 @@ def submit(db, access, payload, key, *, conversation=None, retry_of=None):
         return task_view(existing)
     if payload.work_id:
         work = owned(db, uid, AudioWork, payload.work_id, lock=True)
+        if not retry_of and (records.is_transcript(work) or payload.capability == transcription.ASR):
+            raise HTTPException(409, "请为转写新建作品")
         if retry_of:
             # 其他段落完成后作品版本会变化；重试只校验原段，避免覆盖新稿。
             prior = owned(db, uid, AudioTask, retry_of)
@@ -167,7 +177,9 @@ def submit(db, access, payload, key, *, conversation=None, retry_of=None):
                 return task_view(previous)
         estimate = adapter.validate(route, request)
         snapshot = reserve_audio(db, uid, uid, identifier, payload.model_id, payload.capability, estimate)
-        if adapter is speech.adapter:
+        if adapter is transcription and not snapshot.context["prices"].keys() <= transcription.METERS:
+            raise HTTPException(409, "转写计量配置不匹配")
+        if adapter is speech.adapter or adapter is transcription:
             receipt["meters"] = list(snapshot.context["prices"])
         price = next(iter(snapshot.context["prices"].values()))
         if str(route.mapping_id) != price["mapping_id"]:
@@ -188,6 +200,12 @@ def submit(db, access, payload, key, *, conversation=None, retry_of=None):
         db.flush()
     row = AudioTask(id=identifier, work_id=work.id, account_id=uid, request_key=key, digest=digest,
                     request=request, status="completed" if payload.operation == "draft" else "queued", receipt=receipt)
+    if payload.capability == transcription.ASR:
+        file = prior if retry_of else transcription.capture(db, access, payload)
+        row.object_key, row.size_bytes, row.content_type = file.object_key, file.size_bytes, file.content_type
+        work.segments = {"transcript": {"kind": "transcription", "lines": [], "names": {}, "text": "",
+                                        "version": work.version}}
+        request.update(segment="transcript", segment_version=work.version)
     db.add(row)
     work.updated_at = now()
     db.commit()
@@ -302,7 +320,24 @@ def run(identifier, factory=None):
                     if not user or user.is_suspended:
                         raise HTTPException(403, "账号已停用")
                     adapter, route = provider(db, uid, request, row.receipt["binding"], recovering=checking)
-                    if checking:
+                    if adapter is transcription:
+                        if checking:
+                            result_id, usage = transcription.lookup(route, row.receipt)
+                        else:
+                            url = transcription.signed_url(db, row)
+                            db.commit()
+                            sent = True
+                            remote = transcription.start(route, url, request["parameters"])
+                            row = owned(db, uid, AudioTask, identifier, lock=True)
+                            row.receipt = {**row.receipt, "remote_task": remote}
+                            result_id = None
+                        if result_id is None:
+                            row.status = "checking"
+                            db.commit()
+                            from app.tasks import process_audio_task
+                            process_audio_task.apply_async(args=[str(identifier)], countdown=8)
+                            return
+                    elif checking:
                         result_id, usage = adapter.lookup(route, row.receipt if adapter is speech.adapter else identifier)
                     else:
                         work = owned(db, uid, AudioWork, row.work_id)
@@ -328,6 +363,15 @@ def run(identifier, factory=None):
                     if row.status not in {"running", "uncertain"}:
                         return
                     credits = settle_audio(db, uid, identifier, usage)
+                    if adapter is transcription:
+                        work = owned(db, uid, AudioWork, row.work_id, lock=True)
+                        work.version += 1
+                        work.segments = {"transcript": {**work.segments["transcript"], "version": work.version,
+                                                        "lines": result_id}}
+                        row.receipt = {**row.receipt, "credits": str(credits)}
+                        row.status, row.error = "completed", None
+                        db.commit()
+                        return
                     if adapter is speech.adapter:
                         if request["capability"] == voices.CLONE:
                             voices.bind(db, row, result_id["remote"])
@@ -346,13 +390,15 @@ def run(identifier, factory=None):
                     row = owned(db, uid, AudioTask, identifier, lock=True)
                     if row.status != "running":
                         return
-                    if not sent or (not checking and isinstance(exc, Rejected)):
+                    if not sent or ((not checking or request["capability"] == transcription.ASR) and isinstance(exc, Rejected)):
                         settle_audio(db, uid, identifier, {})
                         row.status, row.error = "failed", str(exc) if isinstance(exc, Rejected) and str(exc) else "未生成，可重新提交"
                         if isinstance(exc, Expired):
                             voices.invalidate(db, row)
                     else:
                         row.status, row.error = "uncertain", "生成结果待核对，重试仅查询原请求"
+                        if request["capability"] == transcription.ASR:
+                            row.error = "转写状态待核对，仅查询原任务" if row.receipt.get("remote_task") else "未收到转写任务号，请联系管理员核对"
                     db.commit()
                     return
         db.commit()

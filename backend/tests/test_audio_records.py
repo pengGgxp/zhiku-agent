@@ -22,6 +22,78 @@ from test_auth_postgres import auth_postgres
 from test_resources import access_for, resource_store, upload
 
 
+def test_transcription(studio, monkeypatch, accounts):
+    import httpx
+    from unittest.mock import Mock
+    from app.audio import transcription as asr
+    from app.models import SiteModelProvider, CatalogModel, UsageEvent
+    from app.tasks import process_audio_task
+    from test_audio_catalog import rate
+
+    s = studio
+    limit = 2 * 1024**3
+    model = s.db.get(CatalogModel, UUID(s.model))
+    s.db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == model.id)).model = "fun-asr"
+    model.prices = {**model.prices, asr.ASR: rate(("input:ms", 1000, "0.01"))}
+    from app.files import quotas
+    settings = quotas.settings(s.db)
+    settings.free_storage_bytes = limit
+    s.db.add(settings)
+    s.db.commit()
+    store = Mock(spec=asr.OssStorage)
+    store.begin.return_value = "parts"
+    store.head.return_value = {"Content-Length": limit, "ETag": "etag"}
+    store.read_url.return_value = "https://test.oss-cn-beijing.aliyuncs.com/audio?Signature=private"
+    monkeypatch.setattr(asr.operations, "storage", lambda db: store)
+    monkeypatch.setattr(process_audio_task, "apply_async", Mock())
+    assert s.client.get("/audio/transcription").json()["model_id"] == s.model
+    payload = dict(request_id=str(uuid4()), filename="访谈.wav", source="audio_transcription", size_bytes=limit)
+    assert s.client.post("/file-uploads", json={**payload, "size_bytes": limit+1}).status_code == 413
+    response = s.client.post("/file-uploads", json=payload)
+    assert response.is_success, response.text
+    root = "/file-uploads/" + payload["request_id"]
+    source = s.client.post(root + "/complete").json()
+    args = dict(operation="generate", capability=asr.ASR, model_id=s.model, **source,
+                parameters={"diarization_enabled": True})
+    queued = s.submit("asr", **args)
+    assert s.submit("asr", **args) == queued
+    assert inventory(s.db, s.uid)["used_bytes"] == limit
+    assert not store.copy.called and not store.delete.called
+    transport = Mock()
+    def response(data):
+        return httpx.Response(200, json=data, request=httpx.Request("GET", "https://example.org"))
+    transport.post.return_value = response({"output": {"task_id": "remote"}})
+    transport.get.side_effect = [response({"output": {"task_id": "remote", "task_status": "RUNNING"}}),
+        httpx.ReadTimeout("查单中断"),
+        response({"output": {"task_id": "remote", "task_status": "SUCCEEDED", "results": [
+            {"transcription_url": "https://test.aliyuncs.com/text"}]}, "usage": {"duration": 12}})]
+    from contextlib import nullcontext
+    transport.stream.return_value = nullcontext(response({"transcripts": [{"sentences": [
+        {"text": "你好", "begin_time": 500, "end_time": 1500, "speaker_id": 0}]}]}))
+    transport.URL = httpx.URL
+    monkeypatch.setattr(asr, "httpx", transport)
+    for state in ("checking", "checking", "uncertain"):
+        result = s.run(queued)
+        assert result["status"] == state, result
+    retried = s.client.post("/audio/tasks/control", json={"task_id": queued["task_id"], "action": "retry"})
+    assert retried.json()["task_id"] == queued["task_id"]
+    result = s.run(queued)
+    assert result["status"] == "completed"
+    assert transport.post.call_count == 1
+    assert transport.post.call_args.kwargs["json"]["input"] == {"file_urls": [store.read_url.return_value]}
+    assert "private" not in str(s.db.get(AudioTask, UUID(result["task_id"])).receipt)
+    assert s.db.scalar(select(UsageEvent)).units == 12000
+    work = s.client.get(result["view_url"]).json()
+    assert work["segments"]["transcript"]["lines"][0]["text"] == "你好"
+    rename = dict(work_id=work["work_id"], version=work["version"], speaker=0, name="小满")
+    other = accounts[0][1]
+    register(other, "other@example.com")
+    assert other.put("/audio/transcription/speaker", json=rename).status_code == 404
+    assert s.client.put("/audio/transcription/speaker", json=rename).is_success
+    assert s.client.put("/audio/transcription/speaker", json=rename).status_code == 409
+    assert s.client.get(result["view_url"]).json()["segments"]["transcript"]["names"] == {"0": "小满"}
+
+
 @pytest.fixture
 def studio(audio, resource_store, monkeypatch):
     client, db, uid, model = audio
