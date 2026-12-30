@@ -5,6 +5,8 @@ export type Scene<T extends WorkIdentity> = {
   active: number;
   layout: Layout;
   expanded: boolean;
+  ratio?: number;
+  previous?: "split" | "floating";
 };
 
 export function sameWork(left: WorkIdentity, right: WorkIdentity) {
@@ -42,6 +44,8 @@ export function readScene<T extends WorkIdentity>(key: string, resolve: (work: W
     const index = selected ? scene.tabs.findIndex(tab => sameWork(tab, selected)) : -1;
     return { ...scene, active: index >= 0 ? index : scene.active,
       expanded: stored.expanded === true,
+      ratio: Number.isFinite(stored.ratio) ? Math.min(.85, Math.max(.15, stored.ratio)) : undefined,
+      previous: stored.previous === "floating" ? "floating" : "split",
       layout: ["split", "floating", "hidden", "chat"].includes(stored.layout) ? stored.layout : "split" };
   } catch { return empty; }
 }
@@ -51,6 +55,7 @@ export function saveScene(key: string, scene: Scene<WorkIdentity>) {
   try {
     if (!scene.tabs.length) localStorage.removeItem(key);
     else localStorage.setItem(key, JSON.stringify({ active: scene.active, layout: scene.layout,
-      expanded: scene.expanded, tabs: scene.tabs.map(({ kind, id, title }) => ({ kind, id, title })) }));
+      ratio: scene.ratio, previous: scene.previous, expanded: scene.expanded,
+      tabs: scene.tabs.map(({ kind, id, title }) => ({ kind, id, title })) }));
   } catch { /* 存储不可用时仍允许编辑。 */ }
 }

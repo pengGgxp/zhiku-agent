@@ -46,7 +46,7 @@
 }
 .work-reference { display: flex; max-width: 100%; align-items: center; white-space: nowrap; gap: 4px; padding: 4px; }
 .work-reference button { display: inline-flex; align-items: center; flex: none; gap: 4px; padding: 5px; font-size: 13px; }
-.work-reference button:first-child { min-width: 0; flex: 0 1 auto; background: var(--brand-soft); border-radius: 8px; padding-inline: 10px; }
+.work-reference button:first-child { min-width: 0; flex: 0 1 auto; background: var(--reference-soft); color: var(--reference); border-radius: 8px; padding-inline: 10px; }
 .work-reference button:nth-child(3) { margin-left: auto; color: var(--muted); }
 .work-reference span { overflow: hidden; text-overflow: ellipsis; }
 .audio-answer {

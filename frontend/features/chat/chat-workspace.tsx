@@ -35,7 +35,7 @@ import { generationPhase } from "./generation-phase";
 import { WorkspaceNavigation, useWorkspaceInspector } from "../workspace/workspace-shell";
 import { WorkSurface, useWorkSurface } from "../workspace/work-surface";
 import { latestWorkChange, type WorkMention } from "../workspace/work-reference";
-import { audioWork } from "../audio/handoff";
+import { audioHomeTab, audioWork } from "../audio/handoff";
 import { WorkspaceHeader, WorkspaceSkeleton } from "../workspace/workspace-header";
 import { useUiStore } from "../workspace/ui-store";
 import { AnimatePresence, Motion, springPress, springToast } from "../../components/ui/motion";
@@ -146,7 +146,8 @@ export function ChatWorkspace({
   const account = session.user.id;
   const surface = useWorkSurface(workScope(conversationId) + (assist ?? ""),
     !reader && conversationId ? `work-scene:${account}:${conversationId}` : "",
-    item => item.kind === "audio" ? audioWork(account, item.id) : undefined);
+    item => item.kind === "audio" ? audioWork(account, item.id)
+      : item.kind === "audio-home" ? audioHomeTab(account, item.id) : undefined);
   const workOpen = !!surface.work && surface.layout !== "chat";
   useLayoutEffect(() => {
     if (!workOpen) return;
@@ -1148,7 +1149,8 @@ export function ChatWorkspace({
           router.push(`/?conversation=${encodeURIComponent(id)}`, { scroll: false });
         } catch (error) { report(error); }
       }}/>}
-      <WorkSurface surface={{ ...surface, change, taskId, embedded: !!reader, mention: value => {
+      <WorkSurface newTab={() => surface.open(audioHomeTab(account, crypto.randomUUID()))}
+        surface={{ ...surface, change, taskId, embedded: !!reader, mention: value => {
         setMention(value);
         if (surface.layout === "hidden") surface.show("floating");
         requestAnimationFrame(() => composerInput.current?.focus());
