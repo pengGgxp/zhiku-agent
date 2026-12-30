@@ -220,7 +220,8 @@ def stream_retrieval_agent(
         current_thinking = None
         def recover(operation):
             try:
-                result = sample(operation, check_active, notify, provider=provider)
+                result = sample(operation, check_active, notify, provider=provider,
+                                remember_images=getattr(context_manager, "remember_images", None))
             except BaseException:
                 if current_thinking:
                     write_thinking(current_thinking, "interrupted")

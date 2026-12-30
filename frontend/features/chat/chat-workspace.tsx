@@ -383,6 +383,22 @@ export function ChatWorkspace({
   }, []);
   const history = useConversationHistory(session.user.id, conversation, cache);
   const { setConversations, refreshList } = history;
+  const [branching, setBranching] = useState(false);
+  async function branch(id: string, messageId: string) {
+    if (branching) return;
+    setBranching(true);
+    try {
+      const created = await request<{ id: string }>(`/conversations/${id}/messages/${messageId}/branch`, { method: "POST" });
+      void refreshList();
+      if (viewRef.current?.id !== id) return;
+      if (reader) reader.onCreated(created.id);
+      else router.push(`/?conversation=${encodeURIComponent(created.id)}`);
+    } catch (error) {
+      setNotice({ text: error instanceof Error ? error.message : "新建对话失败，请重试" });
+    } finally {
+      setBranching(false);
+    }
+  }
   const stopGeneration = useCallback(async () => {
     const active = generation.current;
     if (!active) return;
@@ -1184,6 +1200,7 @@ export function ChatWorkspace({
                   openCitation: (citation, id) => reader.onCitation(citation,id,()=>actions.openCitation(citation,id))} : actions}
                   highlighted={highlightedMessage === message.id}
                   onCopied={() => setNotice({ text: "已复制" })}
+                  branching={branching} onBranch={() => void branch(conversation.id, message.id)}
                   onFeedback={feedback => setConversation(current => current?.id === conversation.id
                     ? { ...current, messages: current.messages.map(item => item.id === message.id ? { ...item, feedback } : item) }
                     : current)}

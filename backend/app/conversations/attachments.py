@@ -268,7 +268,7 @@ def validate_messages(messages, config, db=None, access=None):
         raise HTTPException(422, f"当前对话包含{label}，请选择支持该格式的模型，或新建对话")
     if getattr(config, "api_protocol", None) == "gemini" and sum(
             4 * ((part.get("size_bytes", 0) + 2) // 3) for part in media_parts(messages)
-            if part.get("type") in ("chat_image", "chat_audio", "chat_pdf", "model_image")) >= 20_000_000:
+            if part.get("type") in ("chat_audio", "chat_pdf", "model_image")) >= 20_000_000:
         raise HTTPException(413, "当前模型的附件总量已超过请求限制，请减少附件或新建对话")
     if db is not None:
         seen = set()
@@ -287,7 +287,7 @@ def validate_messages(messages, config, db=None, access=None):
 
 
 def summary_content(messages):
-    """保留上传图片的多模态输入，省略临时读取的图片字节。"""
+    """摘要不直传图片，图片身份由窗口交接项保存。"""
     from app.files.image_reading import persisted_model_images
 
     messages = persisted_model_images(messages)
@@ -298,7 +298,9 @@ def summary_content(messages):
         if isinstance(item.get("content"), list):
             parts = []
             for part in item["content"]:
-                if part.get("type") in ("chat_image", "chat_pdf", "chat_audio", "chat_document"):
+                if part.get("type") == "chat_image":
+                    parts.append({"type": "text", "text": f"图片附件（未直传）：{part['filename']}"})
+                elif part.get("type") in ("chat_pdf", "chat_audio", "chat_document"):
                     images.append(part)
                     parts.append({"type": "text", "text": f"附件 {len(images)}：{part['filename']}"})
                 else:
@@ -333,8 +335,10 @@ def user_content(text, attachments, manifest=None, *, legacy_at=None):
             kind, label = "chat_pdf", "PDF"
         else:
             kind, label = "chat_document", "PDF 提取文字（不含页面图像）" if content_type == "application/pdf" else "文档"
-        parts.append({"type": "text", "text": f"附件{label}：{row.filename}；{reference}"})
+        if kind != "chat_image":
+            parts.append({"type": "text", "text": f"附件{label}：{row.filename}；{reference}"})
         parts.append({"type": kind, "attachment_id": str(row.id),
+                **({"reference_only": True} if saved.get("reference_only") else {}),
                 "content_type": content_type,
                 "sha256": saved.get("sha256", row.content_hash), "width": row.width, "height": row.height,
                 "size_bytes": saved.get("size_bytes", row.size_bytes), "filename": row.filename,
@@ -476,6 +480,11 @@ def materialize_tool_image(part, resource_context):
     return raw
 
 
+def image_reference(row):
+    return (f"图片：{row.filename}（原始尺寸 {row.width}×{row.height}）；资源 ID：{row.resource_file_id}。"
+            "需要细节时请用文件工具定位原件，必要时用云电脑裁剪放大后用 read_image 核对，不要猜测。")
+
+
 def project_historical_media(db, access, message):
     """在路由和预算之前将不可核验的历史替换成文本占位，不载入附件字节。"""
     message = deepcopy(message)
@@ -485,8 +494,13 @@ def project_historical_media(db, access, message):
         try:
             if kind == "model_image":
                 checked_tool_image(db, access, part, read=False, historical=True)
+                identity = part.get("resource_id") or part.get("chunk_id")
+                return {"type": "text", "text": f"历史工具图片未重传，原始引用：{identity}"}
             elif kind in ATTACHMENT_PARTS:
                 row, _, version = attachment_resource(db, access, part, check_only=True)
+                if kind == "chat_image" or part.get("reference_only"):
+                    text = image_reference(row) if kind == "chat_image" else f"文件：{row.filename}；资源 ID：{row.resource_file_id}"
+                    return {"type": "text", "text": f"历史附件未直接提供。{text}"}
                 if kind == "chat_document":
                     text = saved_document_text(part, row, version)
                     if text is None:
@@ -538,11 +552,16 @@ def document_input(part, resource_context):
 
 def model_messages(messages, config, resource_context=None):
     from ..model_runtime.client import LLMConfigurationError
+    from ..model_runtime import sampling
+    from .image_projection import ImageBudget
     result = deepcopy(messages)
     try:
         validate_messages(result, config)
     except HTTPException as exc:
         raise LLMConfigurationError(exc.detail) from None
+    other_bytes = sum(part.get("size_bytes", 0) for part in media_parts(result)
+                      if part.get("type") in ("chat_audio", "chat_pdf", "model_image"))
+    budget = ImageBudget(min(8_000_000, 14_000_000 - other_bytes))
     for message in result:
         if isinstance(message.get("_image_input"), dict):
             part = message["_image_input"]
@@ -553,7 +572,11 @@ def model_messages(messages, config, resource_context=None):
                 part["data"] = raw
         if not isinstance(message.get("content"), list):
             continue
-        for index, part in enumerate(message["content"]):
+        original = message["content"]
+        message["content"] = []
+        for part in original:
+            index = len(message["content"])
+            message["content"].append(part)
             if part.get("type") == "model_image":
                 raw = materialize_tool_image(part, resource_context)
                 if raw is None:
@@ -584,21 +607,29 @@ def model_messages(messages, config, resource_context=None):
             with factory() as db:
                 checked = access.revalidate(db)
                 try:
-                    raw = checked_resource(db, checked, part, read=True)
+                    if kind == "chat_image":
+                        row, _, _ = attachment_resource(db, checked, part, check_only=True)
+                        reference = image_reference(row)
+                        raw = None if sampling.reference_only(part) else checked_resource(db, checked, part, read=True)
+                    else:
+                        raw = checked_resource(db, checked, part, read=True)
                 except HTTPException as exc:
                     if part.get("historical") and exc.status_code in (404, 409):
                         message["content"][index] = {"type": "text", "text": HISTORY_UNAVAILABLE}
                         continue
                     raise LLMConfigurationError(exc.detail) from None
-            expected_hash = part.get("sha256")
-            if not raw or len(raw) > limit or (expected_hash and hashlib.sha256(raw).hexdigest() != expected_hash):
+            if raw is not None and (not raw or len(raw) > limit):
                 raise LLMConfigurationError("附件内容校验失败，请重新上传")
+            if kind == "chat_image":
+                overview = budget.project(raw, part["content_type"], sampling.active_check()) if raw else []
+                sampling.record_image(part, len(overview))
+                notice = "以下为完整概览。" if overview else "图片未直接提供，不能假设已看到内容。"
+                message["content"][index:] = [{"type": "text", "text": reference + notice}, *overview]
+                continue
             payload = base64.b64encode(raw).decode("ascii")
             mime = part["content_type"]
             url = f"data:{mime};base64,{payload}"
-            if kind == "chat_image":
-                projected = {"type": "image_url", "image_url": {"url": url, "detail": "auto"}}
-            elif kind == "chat_pdf":
+            if kind == "chat_pdf":
                 projected = {"type": "input_file", "filename": part["filename"], "file_data": url}
             else:
                 projected = {"type": "input_audio", "input_audio": {
@@ -612,7 +643,11 @@ def estimate_content(value):
     if isinstance(value, dict):
         if value.get("type") in ("chat_image", "model_image"):
             # 保守估算，以供应商实际用量为准。
-            tiles = ((value.get("width") or 512) + 511) // 512 * (((value.get("height") or 512) + 511) // 512)
+            width, height = value.get("width") or 512, value.get("height") or 512
+            if value["type"] == "chat_image":
+                from .image_projection import preview_size
+                width, height = preview_size(width, height)
+            tiles = ((width + 511) // 512) * ((height + 511) // 512)
             return {"image_input_estimate": "x" * min(131072, 4096 + tiles * 2048)}
         if value.get("type") in ("chat_pdf", "chat_audio"):
             return {"media_input_estimate": "x" * min(240_000, 8_000 + (value.get("size_bytes") or 0) // 12)}

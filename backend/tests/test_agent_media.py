@@ -74,16 +74,19 @@ def test_textless_pdf_audio_and_image_reach_responses_and_rehydrate(client, obje
         assert events[-1][1]["status"] == "completed", events[-1]
         followup, _ = turn(http, conversation, "重新核对")
         assert followup[-1][1]["status"] == "completed", followup[-1]
-        for payload in wire[:2]:
+        for index, payload in enumerate(wire[:2]):
             parts = [part for message in payload["input"] if isinstance(message.get("content"), list)
                      for part in message["content"]]
             pdf_part = next(part for part in parts if part["type"] == "input_file")
             audio = next(part for part in parts if part["type"] == "input_audio")["audio_url"]
-            image = next(part for part in parts if part["type"] == "input_image")
+            images = [part for part in parts if part["type"] == "input_image"]
             assert pdf_part["filename"] == "scan.pdf"
             assert base64.b64decode(pdf_part["file_data"].split(",")[1]) == data["scan.pdf"]
             assert audio.startswith("data:audio/wav;base64,") and base64.b64decode(audio.split(",")[1]) == data["clip.wav"]
-            assert base64.b64decode(image["image_url"].split(",")[1]) == PNG
+            if index == 0:
+                assert base64.b64decode(images[0]["image_url"].split(",")[1]) == PNG
+            else:
+                assert not images and items["figure.png"]["resource_id"] in str(parts)
         history = http.get(f"/conversations/{conversation}")
         assert history.json()["messages"][0]["attachments"][0]["input_mode"] == "native_pdf"
         persisted = db.scalar(select(ChatMessage).where(ChatMessage.conversation_id == UUID(conversation), ChatMessage.sequence == 0))
@@ -102,7 +105,7 @@ def test_textless_pdf_audio_and_image_reach_responses_and_rehydrate(client, obje
         continued, _ = turn(http, conversation, "继续")
         assert continued[-1][1]["status"] == "completed" and len(wire) == 3
         assert "历史附件已不可用" in str(wire[-1]) and "file_data" not in str(wire[-1])
-        assert "input_audio" in str(wire[-1]) and "input_image" in str(wire[-1])
+        assert "input_audio" in str(wire[-1]) and "input_image" not in str(wire[-1])
 
 
 def test_pdf_fallback_is_explicit_and_no_hold_for_scan_or_audio_on_text_model(client, objects, monkeypatch):
