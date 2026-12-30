@@ -14,6 +14,7 @@ type Voice = {
   kind: "preset" | "clone" | "design";
   favorite: boolean;
   sample?: string;
+  dialogue?: boolean;
   description?: string;
   models: Record<string, string>;
   rate: number;
@@ -26,8 +27,8 @@ type Model = {
   design: boolean;
   prices: Record<string, { specs: { key: string; unit_size: number; credits_per_unit: string }[] }>;
 };
-export type Library = { models: Model[]; voices: Voice[] };
-export function speechPrice(model?: Model) {
+export type Library = { models: Model[]; voices: Voice[]; dialogues?: (Pick<Model,"id"|"prices"> & {max_references:number})[] };
+export function speechPrice(model?: Pick<Model,"prices">) {
   return model?.prices.speech_synthesis?.specs
     .map(s => `${audioMeters[s.key]} ${s.credits_per_unit} 积分 / ${s.unit_size}`).join(" · ");
 }
@@ -53,6 +54,7 @@ export function post<T>(path: string, data: object, key?: string) {
 }
 
 type Picker = {
+  dialogue?: { role:string; count:number; used:Map<string,string> };
   anchor?: HTMLElement;
   onAssist?: (voice: Voice) => void;
   standalone?: boolean;
@@ -208,7 +210,7 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
     const data = await refresh(item.voice_id);
     const created = data.voices.find(v => v.voice_id === item.voice_id);
     if (picker && created && !standalone && ["save_design","reference"].includes((dataForSave as {action:string}).action)) {
-      if (voiceSettings(created,data.models).model_id) picker.onPick(created,data);
+      if (picker.dialogue ? created.dialogue : voiceSettings(created,data.models).model_id) picker.onPick(created,data);
       else setBrowse(false);
     } else if (picker) { setBrowse(true);setQuery("");setCategory(0); }
   }
@@ -232,6 +234,7 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
     });
   }
   const list = library.voices
+    .filter(v => !picker?.dialogue || v.dialogue)
     .filter((v) => !filter || v.models[filter])
     .filter(v => [true,v.kind!=="preset",v.favorite,v.kind==="preset"][category]
       && `${v.name} ${v.description??""}`.toLowerCase().includes(query.toLowerCase().trim()))
@@ -259,6 +262,7 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
       setError("");
     };
     const clone = <Reference account={account} library={library} refresh={refresh} back={back}
+      useSample={picker?.dialogue?picker.onPick:undefined}
       task={task} setTask={setTask} pending={running} error={error} setError={setError}
       pick={v=>{if (picker) picker.onPick(v,library); else {select(v);back();}}}/>;
     return standalone ? clone : <Dialog title="声音复刻" fullScreen restoreTrigger
@@ -541,8 +545,9 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
           </>}
           {picker && <><div className="au-search">{standalone&&<h3>浏览声音</h3>}
             <label><Search size={16}/><input type="search" aria-label="搜索声音" placeholder="搜索声音、风格" value={query} onChange={e=>setQuery(e.target.value)}/></label>
-          </div><div className="sound-filters">{["全部","我的声音","收藏","系统预设"].map((name,i)=>
-            <button key={name} aria-current={category===i} onClick={()=>setCategory(i)}>{name}</button>)}</div></>}
+          </div>{picker.dialogue ? <div className="au-row"><button aria-pressed={!picker.current} onClick={()=>picker.onPick(undefined, library)}>
+            {!picker.current && <Check size={15}/>}自动配声</button><small>不固定音色</small></div> : <div className="sound-filters">{["全部","我的声音","收藏","系统预设"].map((name,i)=>
+            <button key={name} aria-current={category===i} onClick={()=>setCategory(i)}>{name}</button>)}</div>}</>}
           <div className="au-row">
             {!picker&&<ChoiceMenu label="按模型筛选声音" triggerClass="au-model" width={300}
               value={filter || "all"} options={[{ label: "全部模型", value: "all" },
@@ -551,7 +556,7 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
                 setFilter(id === "all" ? "" : id);
                 if (!picker && id !== "all" && !voice?.models[id]) setSelected("");
               }}/>}
-            {picker?.current && <button onClick={() => picker.onPick(undefined, library)}>清除选择</button>}
+            {picker?.current && !picker.dialogue && <button onClick={() => picker.onPick(undefined, library)}>清除选择</button>}
           </div>
           {picker && error && <p role="alert">{error}</p>}
           {picker && task && <button onClick={() => {
@@ -563,7 +568,7 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
             onError={() => { setPlaying(""); setError("样音暂时无法播放"); }}/>
           {loaded && !list.length && (
             <p>
-              {library.models.length
+              {picker?.dialogue ? query.trim()?"没有匹配的样音":"还没有可用的固定样音。可以自动配声，或创建声音。" : library.models.length
                 ? query.trim() ? "没找到匹配的声音，试试其他关键词。" : "这里还没有声音。"
                 : "暂时无法配音，仍可保存自己的录音。"}
             </p>
@@ -572,19 +577,19 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
             <div className="au-choice" key={v.voice_id} data-picked={picker.current === v.voice_id}>
               <button className="au-wave" data-voice-source={`listen:${v.voice_id}`} style={voiceArt(v.voice_id)} aria-label={`${!v.sample?"试听设置":playing===v.voice_id?"暂停":"试听"}${v.name}`}
                 onClick={()=>listen(v)}>{!v.sample?<AudioLines size={18}/>:playing===v.voice_id?<Pause size={16}/>:<Play size={16}/>}</button>
-              <div><strong>{v.name}</strong><small>{labels[v.kind]}{v.description && ` · ${v.description}`}</small></div>
-              <button data-voice-source={`manage:${v.voice_id}`} aria-label={`管理${v.name}`} title="试听与管理" onClick={() => {
+              <div><strong>{v.name}</strong><small>{labels[v.kind]}{picker.dialogue?.used.has(v.voice_id) ? ` · ${picker.dialogue.used.get(v.voice_id)} 在用` : v.description && ` · ${v.description}`}</small></div>
+              {picker.dialogue ? <span/> : <button data-voice-source={`manage:${v.voice_id}`} aria-label={`管理${v.name}`} title="试听与管理" onClick={() => {
                 select(v); setTab("配音"); setBrowse(false); setPlaying("");
-              }}><SlidersHorizontal size={16}/></button>
+              }}><SlidersHorizontal size={16}/></button>}
               <button aria-label={`${v.favorite ? "取消收藏" : "收藏"}${v.name}`} disabled={busy}
                 onClick={() => void toggleFavorite(v)}><Star size={16} fill={v.favorite ? "currentColor" : "none"}/></button>
               {voiceAssist(v)}
               <button className="au-use" data-voice-source={`use:${v.voice_id}`} disabled={busy} onClick={() => {
                 if (picker.current === v.voice_id) picker.onClose();
-                else if (voiceSettings(v, library.models).model_id) picker.onPick(v, library);
+                else if (picker.dialogue || voiceSettings(v, library.models).model_id) picker.onPick(v, library);
                 else { select(v); setTab("配音"); setBrowse(false); setPlaying(""); }
               }}>{picker.current === v.voice_id ? <><Check size={14}/>已选用</> :
-                voiceSettings(v, library.models).model_id ? standalone?"用于作品":"用此声音" : "适配声音"}</button>
+                picker.dialogue || voiceSettings(v, library.models).model_id ? standalone?"用于作品":"用此声音" : "适配声音"}</button>
             </div>
           ) : (
             <div className="au-voice" key={v.voice_id}>
@@ -623,7 +628,8 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
       await refresh();
     });
   }
-  return picker && modal ? <Dialog title={browse?"选择朗读声音":tab==="配音"?"试听与管理":tab}
+  return picker && modal ? <Dialog title={browse?picker.dialogue?`给${picker.dialogue.role}选声音`:"选择朗读声音":tab==="配音"?"试听与管理":tab}
+    subtitle={browse && picker.dialogue ? `共 ${picker.dialogue.count} 句 · 30 秒内的 WAV、MP3` : undefined}
     anchor={browse && window.innerWidth>640 ? picker.anchor : undefined} anchorWidth={430}
     restoreTrigger initialFocusSelector={focusTarget}
     busy={busy} onClose={()=>standalone?setBrowse(true):picker.onClose()}>{content}</Dialog> : content;

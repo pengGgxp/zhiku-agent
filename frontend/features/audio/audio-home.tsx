@@ -28,7 +28,7 @@ const modes = [
   { title: "多人对白", Icon: Users, hint: "小满：今天去哪儿？\n小雨：沿着河，一直走到海边。" },
   { title: "音频转文字", Icon: FileAudio, hint: "" },
 ] as const;
-type Summary = { kind?: string; work_id: string; version: number; title: string; updated_at: string; segment_count: number; adopted_count: number; has_roles: boolean };
+type Summary = { kind?: string; work_id: string; version: number; title: string; updated_at: string; segment_count: number; adopted_count: number; has_roles: boolean; has_recording?: boolean };
 const screens = ["创作首页", "我的作品", "声音库"];
 export function StudioNav({ screen, change }: { screen: number; change?: (i: number) => void }) {
   return <nav aria-label="音频工作台">{screens.map((name,i) => change
@@ -161,7 +161,10 @@ export function AudioHome({ account, initial = 0, tabId, workId }: { account: st
     setBusy(true);
     setError("");
     try {
-      const lines = splitScript(drafts[mode], true).map(row => ({ ...row, ...voice?.settings,rate }));
+      const lines = splitScript(drafts[mode], true);
+      if (lines.some(row=>!row.role || !row.text.trim())) throw new Error("请每行写一句，格式为「角色：台词」。");
+      const count = new Set(lines.map(row=>row.role)).size;
+      if (count < 2 || count > 3) throw new Error("多人对白支持 2 到 3 个角色，已保留原稿。");
       if (lines.length > 500) throw new Error("单篇最多 500 段，请分篇导入。");
       const work = await request<Summary>("/audio/script", { method: "PUT",
         headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lines }) });
@@ -171,15 +174,16 @@ export function AudioHome({ account, initial = 0, tabId, workId }: { account: st
   }
   const visible = screen === 0 ? items.slice(0,3) : items.filter(item =>
     item.title.toLowerCase().includes(query.trim().toLowerCase()) &&
-    (!filter || (item.kind==="transcription" ? 3 : item.adopted_count ? 2 : 1) === filter));
+    (!filter || (item.kind==="transcription" ? 3 : item.adopted_count || item.has_recording ? 2 : 1) === filter));
   const nav = <StudioNav screen={screen} change={change}/>;
   if (workId) return <ScriptEditor key={workId} id={workId} account={account} source={initial} change={change}/>;
-  function pick(v:Library["voices"][number]|undefined, data:Library) {
+  function pick(v:Library["voices"][number]|undefined, data:Library, target=mode) {
     setLibrary(data);
     setError("");
     const choice = v && {name:v.name, settings:{...voiceSettings(v,data.models),rate}};
     setVoice(choice);
-    remember(drafts,mode,choice);
+    setMode(target);
+    remember(drafts,target,choice);
   }
   return <>
     {!tabId && <WorkspaceHeader title="音频工作台" titleContent={<div className="sound-actions">{nav}</div>}/>}
@@ -194,8 +198,7 @@ export function AudioHome({ account, initial = 0, tabId, workId }: { account: st
     {screen===2 && <AudioStudio account={account} picker={{ standalone:true, current: voice?.settings.voice_id ?? "",
       onAssist: v => assist({ label:`文字配音 · ${v.name}`, reference:{kind:"audio_creation",mode:"文字配音",voice_id:v.voice_id} }),
       onClose: () => change(0), onPick(v, library) {
-        pick(v,library);
-        if (mode===4) update(drafts[0]??"",0);
+        pick(v,library,0);
         change(0);
       } }}/>}
     {screen===0 && <><div className="narration-title">
@@ -212,8 +215,8 @@ export function AudioHome({ account, initial = 0, tabId, workId }: { account: st
         remember(drafts,mode,next);
       }}
       actions={<button disabled={busy} onClick={()=>assist({
-        label:[modes[mode/2].title,voice?.name].filter(Boolean).join(" · "),
-        reference:{kind:"audio_creation",mode:mode===2?"多人对白":"文字配音",voice_id:voice?.settings.voice_id},
+        label:[modes[mode/2].title,mode===0?voice?.name:undefined].filter(Boolean).join(" · "),
+        reference:{kind:"audio_creation",mode:mode===2?"多人对白":"文字配音",voice_id:mode===0?voice?.settings.voice_id:undefined},
       },text)}><MessageCirclePlus size={16}/>Agent 协助</button>}
       submit={mode ? <button className="sound-primary" disabled={busy || !text.trim()} onClick={create}>分配角色<ArrowRight size={16}/></button> :
         <button className="sound-primary" disabled={busy || !price || !text.trim() || limit} onClick={generate}>
@@ -230,7 +233,7 @@ export function AudioHome({ account, initial = 0, tabId, workId }: { account: st
     {screen!==2 && <div className="sound-shelf" data-list={screen===1&&!grid}>
       {visible.map(item => <div className="sound-item" key={item.work_id}><button className="sound-open" onClick={()=>open(item.work_id)}>
         <Cover id={item.work_id}/><span><strong>{item.title}</strong>
-        <small>{item.kind==="transcription" ? "音频转文字" : <>{item.has_roles?"多人对白":item.segment_count?"文字配音":"音频任务"} · {!item.adopted_count?"草稿":screen===1&&!grid?`${item.adopted_count} 段已采用`:`${item.segment_count} 段`}</>}</small></span>
+        <small>{item.kind==="transcription" ? "音频转文字" : <>{item.has_roles?"多人对白":item.segment_count?"文字配音":"音频任务"} · {item.has_recording?"整篇录音":!item.adopted_count?"草稿":screen===1&&!grid?`${item.adopted_count} 段已采用`:`${item.segment_count} 段`}</>}</small></span>
         <small>{new Date(item.updated_at).toLocaleDateString()}</small></button>
         <button className="sound-item-assist" title="Agent 协助" aria-label={`Agent 协助：${item.title}`} onClick={()=>assistWork(item)}>
           <MessageCirclePlus size={16}/><span>Agent 协助</span></button></div>)}

@@ -6,6 +6,7 @@ import { directUpload } from "../resources/direct-upload";
 import { type Library, type Task, post, speechPrice } from "./audio-studio";
 import { WavePlayer } from "./wave-player";
 import "./reference.css";
+import { recordWav } from "./record-wav";
 
 const scripts = [
   "清晨六点，街角的面包店刚刚开门。\n我买了一杯热咖啡，沿着河边慢慢走。\n风吹过来的时候，整个城市好像才刚睡醒。",
@@ -15,6 +16,7 @@ const limit = 10 * 1024 * 1024;
 type Resource = {id:string; path:string; revision:string};
 type Voice = Library["voices"][number];
 type Props = {
+  useSample?:(voice:Voice,data:Library)=>void;
   account:string; library:Library; refresh:(key?:string)=>Promise<Library>;
   task?:Task; setTask:(task:Task|undefined)=>void; pending:boolean;
   error:string; setError:(value:string)=>void; back:()=>void; pick:(voice:Voice)=>void;
@@ -46,7 +48,7 @@ function Recording({label,url}:{label:string;url:string}) {
   </div>;
 }
 
-export function Reference({account,library,refresh,task,setTask,pending,error,setError,back,pick}:Props) {
+export function Reference({account,library,refresh,task,setTask,pending,error,setError,back,pick,useSample}:Props) {
   const [index,setIndex]=useState(0);
   const [picker,setPicker]=useState(false);
   const [resource,setResource]=useState<Resource>();
@@ -64,6 +66,7 @@ export function Reference({account,library,refresh,task,setTask,pending,error,se
   const input=useRef<HTMLInputElement>(null);
   const panel=useRef<HTMLElement>(null);
   const recorder=useRef<MediaRecorder|null>(null);
+  const wav=useRef<((discard?:boolean)=>void)|null>(null);
   const last=useRef({body:"",key:""});
   const active=useRef(true);
   const model=library.models.find(m=>m.prices.voice_cloning) ?? library.models.find(m=>m.instant);
@@ -71,7 +74,7 @@ export function Reference({account,library,refresh,task,setTask,pending,error,se
   const available=library.models.find(m=>voice?.models[m.id]==="ready" || voice?.models[m.id]==="instant");
   const current=voiceId && task?.request.parameters.voice_id===voiceId ? task : undefined;
   const trial=current?.request.capability==="speech_synthesis" ? current : undefined;
-  const ready=!!voice && !!available;
+  const ready=!useSample && !!voice && !!available;
   const selected=!!file || !!resource;
   const price=model?.prices.voice_cloning?.specs.map(s=>`${Number((Number(s.credits_per_unit)/s.unit_size).toPrecision(12))} 积分`).join(" + ");
   const disabled=busy || pending;
@@ -79,6 +82,7 @@ export function Reference({account,library,refresh,task,setTask,pending,error,se
     active.current=true;
     return ()=>{
       active.current=false;
+      wav.current?.(true);
       if(recorder.current) recorder.current.onstop=null;
       recorder.current?.stream.getTracks().forEach(t=>t.stop());
     };
@@ -104,21 +108,34 @@ export function Reference({account,library,refresh,task,setTask,pending,error,se
     setVoiceId("");setError("");last.current.body="";
   }
   function choose(value:File,script=""){
+    if(useSample && !/\.(wav|mp3)$/i.test(value.name)){setError("对白仅支持 WAV 或 MP3");return;}
     if(!value.size || value.size>limit || !/\.(wav|mp3|m4a)$/i.test(value.name)){
       setError("请选择不超过 10 MiB 的 WAV、MP3 或 M4A 录音");return;
     }
     reset();setFile(value);setOriginal(script);setFromMic(!!script);
   }
   async function record(){
-    if(recording){recorder.current?.stop();return;}
+    if(recording){if(wav.current)wav.current();else recorder.current?.stop();return;}
     let stream:MediaStream|undefined;
     try{
       setError("");setBusy(true);
-      if(!window.MediaRecorder || !MediaRecorder.isTypeSupported("audio/mp4")){
+      if(!useSample && (!window.MediaRecorder || !MediaRecorder.isTypeSupported("audio/mp4"))){
         setError("当前浏览器无法录制 M4A，请上传已有录音。");return;
       }
       stream=await navigator.mediaDevices.getUserMedia({audio:true});
       if(!active.current){stream.getTracks().forEach(t=>t.stop());return;}
+      if(useSample){
+        const stop=await recordWav(stream,file=>{
+          wav.current=null;
+          setRecording(false);
+          if(file.size)choose(file,scripts[index]);
+          else setError("未录到声音，请重新录制。");
+        });
+        if(!active.current){stop(true);return;}
+        wav.current=stop;
+        setSeconds(0);setRecording(true);
+        return;
+      }
       const r=new MediaRecorder(stream,{mimeType:"audio/mp4"});
       const chunks:Blob[]=[];
       recorder.current=r;
@@ -136,6 +153,8 @@ export function Reference({account,library,refresh,task,setTask,pending,error,se
     }finally{setBusy(false);}
   }
   function cancel(){
+    wav.current?.(true);
+    wav.current=null;
     const r=recorder.current;
     recorder.current=null;
     if(r?.state==="recording")r.stop();
@@ -156,10 +175,10 @@ export function Reference({account,library,refresh,task,setTask,pending,error,se
         return;
       }
       const route=ready?available:model;
-      if(!route)return;
+      if(!route&&!useSample)return;
       let id=voiceId;
       if(!id){
-        if(!authorized || !name.trim() || (route.instant && !original.trim()))return;
+        if(!authorized || !name.trim() || (!useSample && route?.instant && !original.trim()))return;
         let source=resource;
         if(!source && file){
           source=await directUpload<Resource>(file,account,{source:"resource_upload",conflict:"keep_both"},
@@ -168,9 +187,17 @@ export function Reference({account,library,refresh,task,setTask,pending,error,se
         }
         if(!source || !active.current)return;
         const saved=await post<{voice_id:string}>("voices",{action:"reference",resource_id:source.id,
-          revision:source.revision,authorized,name:name.trim(),transcript:route.instant?original:""});
+          revision:source.revision,authorized,name:name.trim(),transcript:route?.instant?original:""});
         id=saved.voice_id;setVoiceId(id);
       }
+      if(useSample){
+        const data=await refresh(id);
+        const selected=data.voices.find(v=>v.voice_id===id);
+        if(!selected?.dialogue)throw Error("已保存，但样音不适用于对白，请换一段录音。");
+        useSample(selected,data);
+        return;
+      }
+      if(!route)return;
       if(!ready){
         const data=await refresh(id);
         const mode=data.voices.find(v=>v.voice_id===id)?.models[route.id];
@@ -210,17 +237,18 @@ export function Reference({account,library,refresh,task,setTask,pending,error,se
           {recording?<><Square size={16} fill="currentColor"/>结束录音</>:<><Mic size={19}/>开始录音</>}</button>
         <div className="clone-actions">
           {recording?<button onClick={cancel}>取消录音</button>:<>
-            <input hidden type="file" ref={input} accept=".wav,.mp3,.m4a" onChange={e=>{
+            <input hidden type="file" ref={input} accept={useSample?".wav,.mp3":".wav,.mp3,.m4a"} onChange={e=>{
               const value=e.target.files?.[0];if(value)choose(value);e.target.value="";
             }}/>
             <button disabled={busy} onClick={()=>input.current?.click()}><Upload size={16}/>上传音频</button>
             <i/><button disabled={busy} onClick={()=>setPicker(true)}><Folder size={16}/>从资源库选择</button>
           </>}
         </div>
-        {!recording && <small>WAV、MP3、M4A · 最大 10 MiB</small>}
+        {!recording && <small>{useSample?"WAV、MP3 · 30 秒以内":"WAV、MP3、M4A"} · 最大 10 MiB</small>}
       </div>
       {picker && <Dialog title="选择参考录音" wide restoreTrigger onClose={()=>setPicker(false)}>
         <ResourceLibrary select={async item=>{
+          if(useSample&&!/\.(wav|mp3)$/i.test(item.path))throw Error("对白仅支持 WAV 或 MP3");
           if(!item.content_type.startsWith("audio/") || !item.size_bytes || item.size_bytes>limit ||
               !/\.(wav|mp3|m4a)$/i.test(item.path))throw Error("请选择不超过 10 MiB 的 WAV、MP3 或 M4A 录音");
           if(!item.revision)throw Error("录音版本不可用，请刷新后重新选择");
@@ -257,19 +285,19 @@ export function Reference({account,library,refresh,task,setTask,pending,error,se
       <div className="clone-rule">
         <div className="clone-identity"><Ribbon cover/><label><small>保存到声音库，取个好记的名字</small>
           <input aria-label="声音名称" value={name} disabled={locked} maxLength={80} onChange={e=>setName(e.target.value)}/></label></div>
-        {model?.instant && <label>核对录音原文
+        {!useSample && model?.instant && <label>核对录音原文
           <textarea rows={3} value={original} disabled={locked} maxLength={2000} placeholder="写下录音里实际说的话"
             onChange={e=>setOriginal(e.target.value)}/></label>}
         <label className="clone-consent"><input type="checkbox" disabled={locked} checked={authorized}
           onChange={e=>setAuthorized(e.target.checked)}/>我拥有复刻并使用这段声音的授权</label>
         <div className="clone-row"><small>{voiceId?"已保存固定样音。":"声音库将保留固定样音。"}{file && "原录音另存到我的资源。"}</small>
           <button className="sound-primary" onClick={submit}
-            disabled={!model || disabled || !authorized || !name.trim() || model.instant && !original.trim()}>
-            {busy?"正在提交…":pending?"正在处理…":retry || (model?.instant?"保存声音":`复刻声音${price?` · ${price}`:""}`)}
+            disabled={disabled || !authorized || !name.trim() || !useSample && (!model || model.instant && !original.trim())}>
+            {busy?"正在提交…":pending?"正在处理…":useSample?"保存并用于对白":retry || (model?.instant?"保存声音":`复刻声音${price?` · ${price}`:""}`)}
           </button></div>
       </div>
     </>}
-    {!model && <p role="status">声音复刻暂未开通</p>}
+    {!model && !useSample && <p role="status">声音复刻暂未开通</p>}
     {(error || current?.error) && <p role="alert">{error || current?.error}</p>}
   </section>;
 }

@@ -193,6 +193,55 @@ class Provider:
         return b"output", "audio/mpeg"
 
 
+def test_dialogue(studio, monkeypatch):
+    from unittest.mock import Mock
+    import httpx
+    from app.audio import dialogue, speech
+    from app.models import SiteModelProvider, AudioVoice
+
+    s = studio
+    mapping = s.db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == UUID(s.model)))
+    mapping.model = dialogue.MODEL
+    s.db.commit()
+    library = s.client.get("/audio/voices").json()
+    assert library["dialogues"][0]["id"] == s.model and not library["models"]
+    lines = [{"segment": str(i), "role": name, "text": word} for i, (name, word) in
+             enumerate([("甲", "你好"), ("乙", "请进"), ("甲", "多谢")])]
+    work = s.client.put("/audio/script", json={"lines": lines}).json()
+    args = dict(operation="generate", model_id=s.model, capability="speech_synthesis", segment="0",
+                text="你好\n请进\n多谢", work_id=work["work_id"], version=work["version"], whole_script=True)
+    post = Mock(return_value=httpx.Response(200, json={"output": {"audio": {"url": "https://test.aliyuncs.com/a"}},
+                                                       "usage": {"input_tokens": 100, "output_tokens": 300}}))
+    monkeypatch.setattr(speech, "post", post)
+    monkeypatch.setattr(speech.adapter, "fetch", lambda *a: (b"wav", "audio/wav"))
+    first = s.submit("auto", **args)
+    assert s.submit("auto", **args)["task_id"] == first["task_id"]
+    assert s.run(first)["status"] == "completed"
+    body = post.call_args.args[-1]["input"]
+    assert "references" not in body and body["text_prompt"].index("请进") < body["text_prompt"].index("多谢")
+    assert s.client.get("/audio/works").json()["items"][0]["has_recording"]
+    updated = s.client.get(first["view_url"]).json()
+    assert updated["segments"] == work["segments"]
+    lines[1]["voice_id"] = "fixed"
+    saved = s.client.put("/audio/script", json=dict(work_id=work["work_id"], version=updated["version"],
+                                                   lines=lines)).json()
+    args["version"] = saved["version"]
+    denied = s.client.post("/audio/tasks", json=args, headers={"Idempotency-Key": "unknown"})
+    assert denied.status_code == 404
+    fixed = tasks.business.put(s.db, s.uid, "audio", b"sample", "audio/wav")
+    s.db.add(AudioVoice(account_id=s.uid, voice_key="fixed", name="样音", kind="clone",
+                        settings={"authorized_at": "2026"}, object_key=fixed.object_key,
+                        content_type="audio/wav", size_bytes=6))
+    s.db.commit()
+    second = s.submit("mixed", **args)
+    assert s.run(second)["status"] == "completed"
+    assert post.call_count == 2
+    body = post.call_args.args[-1]["input"]
+    assert body["references"] == [{"audio": "data:audio/wav;base64,c2FtcGxl"}]
+    assert '"乙": "@voice1"' in body["text_prompt"]
+    assert "base64" not in str(second)
+
+
 def test_whole_narration_preserves_script(studio, monkeypatch):
     s = studio
     adapter = Provider()

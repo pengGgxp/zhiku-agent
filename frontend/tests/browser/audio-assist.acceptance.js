@@ -104,6 +104,97 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
   const button = name => page.getByRole("button", { name, exact: true });
   const progress = page.getByRole("slider",{name:"播放进度"});
   const screenshot = name => page.screenshot({ path: `playwright/${name}.png`, animations: "disabled" });
+  if(samples.length) {
+    const duo={work_id:"duo",title:"海的那边",segments:{},tasks:[],version:1};
+    const api=`${base}/api/audio`;
+    const mocks={
+      "works/duo":()=>duo,
+      voices:()=>({models:[],dialogues:[{id:"next",max_references:3,prices:{speech_synthesis:{specs:[
+        {key:"input:tokens",unit_size:1000,credits_per_unit:"1"},{key:"output:tokens",unit_size:1000,credits_per_unit:"2"}]}}}],
+        voices:["清晨旁白","夏日来信","南山"].map((name,i)=>({name,voice_id:`sample${i}`,kind:"clone",dialogue:true,
+          sample:`/audio/tasks/test-${i}/content`,models:{}}))}),
+      script:body=>{
+        for(const row of body.lines)duo.segments[row.segment]=row;
+        duo.version++;
+        return duo;
+      },
+      tasks:body=>{
+        if(!body.whole_script||body.model_id!=="next"||body.version!==duo.version ||
+            Object.values(duo.segments).some(r=>r.voice_id!==(r.role==="小满"?"sample0":"")))throw Error("对白角色映射错误");
+        const take={task_id:"dialogue",request:{...body,dialogue:{cast:{"小满":"sample0","阿屿":""},roles:Object.values(duo.segments).map(r=>r.role)}},
+          status:"completed",terminal:true,download_url:"/audio/tasks/test-1/content"};
+        duo.tasks.push(take);duo.version++;return take;
+      },
+    };
+    for(const [path,reply] of Object.entries(mocks))await page.route(`${api}/${path}`,route=>
+      route.fulfill({json:reply(route.request().postDataJSON())}));
+    await page.goto(`${base}/audio-studio`);
+    await page.locator(".narration-mode").click();
+    await page.getByRole("option",{name:"多人对白"}).click();
+    await page.getByRole("textbox",{name:"多人对白"}).fill("小满：你说，海的那边是什么？\n阿屿：还是海吧。怎么突然问这个？\n小满：小时候，我往海里扔过一只漂流瓶。\n阿屿：写了什么？\n小满：写的是……要是有人捡到，记得给我回信。\n阿屿：那你看，今天的潮水，像不像一封回信？");
+    await button("分配角色").click();
+    const role=button("给小满换声").first();
+    await role.click();
+    await page.locator(".au-search input:focus").waitFor();
+    await button("用此声音").first().hover();
+    await screenshot("duo-picker");
+    await page.keyboard.press("Escape");
+    await page.locator(".dialogue-lines button:focus").waitFor();
+    await role.press("Enter");
+    await button("试听清晨旁白").click();
+    await button("用此声音").first().click();
+    await page.locator(".dialogue-cast").getByText("清晨旁白").waitFor();
+    await page.locator(".dialogue-submit summary").click();
+    await page.getByText(/输入 Token 1 积分/).waitFor();
+    await page.locator(".dialogue-submit summary").click();
+    await screenshot("duo-ready");
+    await button("编辑剧本").click();
+    await page.getByLabel("第 1 句台词").fill("你说，海的那边是什么呢？");
+    await screenshot("duo-edit");
+    await button("添加台词").click();
+    await page.getByLabel("第 7 句角色").fill("旁白");
+    await page.getByLabel("第 7 句台词").fill("远处传来了海浪声。");
+    await button("完成编辑").click();
+    await page.getByText("3 个角色 · 7 句").waitFor();
+    await screenshot("duo-three");
+    await button("编辑剧本").click();
+    await page.getByLabel("第 7 句角色").fill("阿屿");
+    await button("完成编辑").click();
+    await page.setViewportSize({width:390,height:844});
+    await screenshot("duo-phone");
+    await role.click();
+    await page.locator(".au-search input:focus").waitFor();
+    await screenshot("duo-sheet");
+    await button("创建声音").click();
+    await button("复刻声音").click();
+    if(await page.evaluate(async()=>navigator.mediaDevices && window.AudioWorkletNode &&
+        (await navigator.permissions.query({name:"microphone"}).catch(()=>null))?.state==="granted")){
+      await button("开始录音").click();
+      await page.getByText(/录音中 · 0:01/).waitFor();
+      await button("结束录音").click();
+      await page.locator(".clone-page .sound-peaks").waitFor();
+      await screenshot("duo-mic");
+      await button("重新选择").click();
+    }
+    await page.locator(".clone-page input[type=file]").setInputFiles({name:"试音.wav",mimeType:"audio/wav",buffer:samples[0]});
+    await button("保存并用于对白").waitFor();
+    if(await button("保存并用于对白").isEnabled())throw Error("未授权选择样音");
+    await screenshot("duo-create");
+    await button("返回声音库").click();
+    await page.locator(".au-search input").waitFor();
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({width:1360,height:850});
+    await button("生成对白").click();
+    await page.locator(".sound-peaks").waitFor();
+    await button("播放").click();
+    await screenshot("duo-play");
+    await page.reload();
+    await button("返回换声").click();
+    await page.locator(".dialogue-cast").getByText("清晨旁白").waitFor();
+    if(duo.tasks.length!==1)throw Error("对白重复提交");
+    for(const path of Object.keys(mocks))await page.unroute(`${api}/${path}`);
+    await page.goto(`${base}/audio-studio?work=first`);
+  }
   const focused = async locator => {
     await locator.waitFor();
     await page.waitForFunction(el => document.activeElement === el, await locator.elementHandle(), {timeout:2000});
