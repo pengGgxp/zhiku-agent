@@ -11,6 +11,22 @@ from . import voices
 
 MODEL = "qwen-audio-3.1-tts-next"
 METERS = {"input:tokens", "output:tokens", "call:requests"}
+MIN_TIMEOUT = 300
+NO_RESULT = "未收到对白录音，无法查询原请求。重新生成将按新请求计费。"
+
+
+def repair_wav(data: bytes) -> bytes:
+    """仅修正百炼流式 PCM 头中的占位长度，保留原始采样和其他格式。"""
+    if (len(data) < 44 or data[:8] != b"RIFF\xbf\xff\xff\x7f"
+            or data[8:22] != b"WAVEfmt \x10\x00\x00\x00\x01\x00"
+            or data[36:44] != b"data\x9b\xff\xff\x7f"):
+        return data
+    frame = int.from_bytes(data[32:34], "little")
+    size = len(data) - 44
+    if not frame or not size or size % frame:
+        raise ValueError("对白采样数据不完整")
+    return (data[:4] + (len(data) - 8).to_bytes(4, "little") + data[8:40]
+            + size.to_bytes(4, "little") + data[44:])
 
 
 def limit(config):

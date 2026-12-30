@@ -211,7 +211,10 @@ class Speech:
             raise ValueError("百炼音频下载失败") from None
         finally:
             _downloading.reset(token)
-        return response.content, "audio/wav"
+        data = response.content
+        if route.provider_model == dialogue.MODEL:
+            data = dialogue.repair_wav(data)
+        return data, "audio/wav"
 
 
 adapter = Speech()

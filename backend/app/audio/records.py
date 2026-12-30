@@ -222,7 +222,8 @@ def remove(db, uid, identifier, version):
     if work.version != version:
         raise HTTPException(409, "作品已变化，请重新读取")
     rows = db.scalars(select(AudioTask).where(AudioTask.work_id == identifier).with_for_update()).all()
-    if any(row.status not in {"completed", "cancelled", "failed", "save_failed"} for row in rows):
+    if any(row.status not in {"completed", "cancelled", "failed", "save_failed"}
+           and not (row.status == "uncertain" and row.receipt.get("reservation_released")) for row in rows):
         raise HTTPException(409, "作品仍有任务未结束，请先取消或核对结果")
     keys = {row.object_key for row in rows if row.object_key}
     # 声音与设计任务共用不可变样音，删除作品时保留仍在使用的对象。

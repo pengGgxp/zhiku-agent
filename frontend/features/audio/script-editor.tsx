@@ -225,6 +225,7 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask, so
     });
   }
   function recovery(t: Take) {
+    if(t.request.dialogue && t.status==="uncertain") return null;
     const label = t.status === "uncertain" ? "核对原任务" : t.status === "save_failed" ? "重试保存" :
       t.status === "failed" ? t.request.dialogue?"重试对白":"重试这段" : "";
     return label && <div className="sound-row" role="alert"><span>{t.error || "生成失败"}</span>
@@ -261,11 +262,12 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask, so
         lines.every((row,i)=>snapshot.roles[i]===row.role && snapshot.cast[row.role]===row.voice_id);
     }
     const currentRecording=last?.download_url && matches(last);
-    const blocked=busy||!!pending||!!stale||["uncertain","save_failed"].includes(last?.status);
+    const missing=last?.status==="uncertain" && !!last.request.dialogue;
+    const blocked=busy||!!pending||!!stale||last?.status==="save_failed"||(last?.status==="uncertain"&&!missing);
     return <>{header}<div className="workspace-body sound-page"><main className="sound-home">
       {back}
       <Dialogue account={account} lines={lines} library={library} actions={actions}
-        disabled={blocked} pending={!!pending} hasResult={!!currentRecording}
+        disabled={blocked} pending={!!pending} hasResult={!!currentRecording} missing={missing}
         edit={work.tasks.some(t=>!t.request.whole_script && t.download_url)?()=>setEditing(true):undefined}
         change={(next,data)=>{setLibrary(data);update(next);}}
         generate={model_id=>act(async()=>{
@@ -277,8 +279,8 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask, so
           {error && <p role="alert">{error}</p>}
           {stale && <p role="alert">作品已有新版本，当前仍保留本地文稿。<button onClick={clearDraft}>放弃本地修改并打开新版</button></p>}
           {last && !last.download_url && recovery(last)}
-          {fullTakes.filter(t=>t.download_url).map(t=><details key={t.task_id} className="sound-version" open={t===last}>
-            <summary>第 {fullTakes.length-fullTakes.indexOf(t)} 次录音 {!matches(t) && "· 旧稿"} {t.credits!=null && `· ${t.credits} 积分`}</summary>
+          {fullTakes.filter(t=>t.download_url).map((t,i,recordings)=><details key={t.task_id} className="sound-version" open={t===last}>
+            <summary>第 {recordings.length-i} 次录音 {!matches(t) && "· 旧稿"} {t.credits!=null && `· ${t.credits} 积分`}</summary>
             {t===last ? <WavePlayer urls={[t.download_url!]} index={0} playing={playing}
               onPlaying={setPlaying} single trigger={0} onIndex={()=>{}} onFinish={()=>setPlaying(false)}/>
               : <audio controls preload="none" src={`${API_URL}${t.download_url}?inline=true`}/>}
