@@ -193,6 +193,60 @@ class Provider:
         return b"output", "audio/mpeg"
 
 
+def test_dialogue_wav():
+    import wave
+    from app.audio.dialogue import repair_wav
+
+    stream = io.BytesIO()
+    with wave.open(stream, "wb") as output:
+        output.setparams((2, 2, 24000, 0, "NONE", ""))
+        output.writeframes(b"\x01\x00\x02\x00" * 24000)
+    good = stream.getvalue()
+    raw = good[:4] + b"\xbf\xff\xff\x7f" + good[8:40] + b"\x9b\xff\xff\x7f" + good[44:]
+    assert repair_wav(good) == repair_wav(raw) == good
+    with pytest.raises(ValueError):
+        repair_wav(raw[:-1])
+
+
+def test_dialogue_timeout(studio, monkeypatch):
+    import httpx
+    from app.audio import dialogue
+    from app.models import SiteModelProvider
+
+    s = studio
+    mapping = s.db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == UUID(s.model)))
+    mapping.model = dialogue.MODEL
+    s.db.commit()
+    work = s.client.put("/audio/script", json={"lines": [
+        {"segment": "a", "role": "甲", "text": "你好"}, {"segment": "b", "role": "乙", "text": "请进"}]}).json()
+    calls = []
+
+    def timeout(*args, **kwargs):
+        calls.append(kwargs["timeout"])
+        raise httpx.ReadTimeout("timeout")
+
+    monkeypatch.setattr(httpx, "post", timeout)
+    balance = s.db.get(UserCreditAccount, s.uid).balance
+    args = dict(operation="generate", model_id=s.model, capability="speech_synthesis", segment="a",
+                text="你好\n请进", work_id=work["work_id"], version=work["version"], whole_script=True)
+    first = s.submit("first", **args)
+    result = s.run(first)
+    assert result["status"] == "uncertain" and result["error"] == dialogue.NO_RESULT
+    assert s.db.get(AudioTask, UUID(first["task_id"])).receipt["timeout"] == 300
+    assert s.db.get(UserCreditAccount, s.uid).balance == balance
+    assert s.client.post("/audio/tasks/control", json={"task_id": first["task_id"], "action": "retry"}).status_code == 409
+    assert s.submit("first", **args)["task_id"] == first["task_id"]
+    legacy = s.submit("second", **args)
+    old = s.db.get(AudioTask, UUID(legacy["task_id"]))
+    old.status = "uncertain"
+    s.db.commit()
+    tasks.recover(s.factory)
+    tasks.recover(s.factory)
+    s.db.expire_all()
+    assert old.receipt["reservation_released"]
+    assert calls == [300] and s.db.get(UserCreditAccount, s.uid).balance == balance
+
+
 def test_dialogue(studio, monkeypatch):
     from unittest.mock import Mock
     import httpx

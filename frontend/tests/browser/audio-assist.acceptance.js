@@ -103,7 +103,7 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
   });
   const button = name => page.getByRole("button", { name, exact: true });
   const progress = page.getByRole("slider",{name:"播放进度"});
-  const screenshot = name => page.screenshot({ path: `playwright/${name}.png`, animations: "disabled" });
+  const screenshot = name => page.screenshot({ path: `playwright/${name}.png`, animations: "disabled", style:"nextjs-portal{display:none}" });
   if(samples.length) {
     const duo={work_id:"duo",title:"海的那边",segments:{},tasks:[],version:1};
     const api=`${base}/api/audio`;
@@ -123,6 +123,12 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
             Object.values(duo.segments).some(r=>r.voice_id!==(r.role==="小满"?"sample0":"")))throw Error("对白角色映射错误");
         const take={task_id:"dialogue",request:{...body,dialogue:{cast:{"小满":"sample0","阿屿":""},roles:Object.values(duo.segments).map(r=>r.role)}},
           status:"completed",terminal:true,download_url:"/audio/tasks/test-1/content"};
+        if(!duo.tasks.length){
+          take.task_id="timeout";
+          take.status="uncertain";
+          take.error="生成结果待核对，重试仅查询原请求";
+          delete take.download_url;
+        }
         duo.tasks.push(take);duo.version++;return take;
       },
     };
@@ -185,13 +191,29 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
     await page.keyboard.press("Escape");
     await page.setViewportSize({width:1360,height:850});
     await button("生成对白").click();
+    const regenerate=button("重新生成对白");
+    await regenerate.waitFor();
+    await page.reload();
+    await regenerate.hover();
+    await page.keyboard.press("Tab");
+    await regenerate.focus();
+    if(await button("核对原任务").count()||duo.tasks.length!==1)throw Error("对白错误恢复");
+    await screenshot("duo-recover");
+    await button("编辑剧本").click();
+    await button("完成编辑").click();
+    await page.setViewportSize({width:390,height:844});
+    await regenerate.scrollIntoViewIfNeeded();
+    await screenshot("duo-recover-mobile");
+    await page.setViewportSize({width:1360,height:850});
+    await regenerate.press("Enter");
+    await page.getByText("第 1 次录音",{exact:true}).waitFor();
     await page.locator(".sound-peaks").waitFor();
     await button("播放").click();
     await screenshot("duo-play");
     await page.reload();
     await button("返回换声").click();
     await page.locator(".dialogue-cast").getByText("清晨旁白").waitFor();
-    if(duo.tasks.length!==1)throw Error("对白重复提交");
+    if(duo.tasks.length!==2)throw Error("对白重复提交");
     for(const path of Object.keys(mocks))await page.unroute(`${api}/${path}`);
     await page.goto(`${base}/audio-studio?work=first`);
   }

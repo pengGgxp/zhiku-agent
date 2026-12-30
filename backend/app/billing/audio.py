@@ -88,6 +88,17 @@ def reserve_audio(db, account_id, actor_id, request_id, model_id, capability, es
     return snapshot
 
 
+def release_audio_reservation(db, account_id, request_id):
+    """无回执时只退回预占，不将未知用量记为零；迟到的回执仍按原报价结算。"""
+    ensure_account(db, account_id)
+    snapshot = _snapshot(db, account_id, request_id)
+    if snapshot and snapshot.status != "complete":
+        hold = Decimal(snapshot.context["hold"])
+        if hold:
+            release_hold(db, account_id, UUID(snapshot.context["identity"]["actor_id"]),
+                         uuid5(request_id, f"audio:{account_id}"), hold)
+
+
 def settle_audio(db, account_id, request_id, usage):
     """按最终回执结算，部分成功只提交有效用量，确认无消耗时传空字典。"""
     account = ensure_account(db, account_id)

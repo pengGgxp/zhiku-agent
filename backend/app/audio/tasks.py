@@ -1,4 +1,5 @@
 """音频任务准入、交付和恢复。只有新领取的生成任务允许调用上游。"""
+from dataclasses import replace
 from datetime import timedelta
 import hashlib
 import json
@@ -10,7 +11,7 @@ from fastapi import HTTPException
 from pydantic import Field, model_validator
 from sqlalchemy import select
 
-from app.billing.audio import reserve_audio, settle_audio
+from app.billing.audio import release_audio_reservation, reserve_audio, settle_audio
 from app.files import business, cache, shared, workspace
 from app.files.integrity import object_fingerprint
 from app.files.quotas import check_capacity, lock_workspace
@@ -105,6 +106,8 @@ def provider(db, uid, request, binding=None, *, recovering=False):
             raise HTTPException(409, "音频线路已变更")
     if not adapter and speech.supports(route):
         adapter = speech.adapter
+        if route.provider_model == dialogue.MODEL:
+            route = replace(route, timeout_seconds=max(dialogue.MIN_TIMEOUT, route.timeout_seconds))
     if not adapter and transcription.supports(route):
         adapter = transcription
     if not adapter:
@@ -403,6 +406,9 @@ def run(identifier, factory=None):
                         row.status, row.error = "failed", str(exc) if isinstance(exc, Rejected) and str(exc) else "未生成，可重新提交"
                         if isinstance(exc, Expired):
                             voices.invalidate(db, row)
+                    elif "dialogue" in request:
+                        missing_dialogue(db, row)
+                        logger.warning("对白未收到可交付结果：%s %s", identifier, type(exc).__name__)
                     else:
                         row.status, row.error = "uncertain", "生成结果待核对，重试仅查询原请求"
                         if request["capability"] == transcription.ASR:
@@ -427,18 +433,33 @@ def run(identifier, factory=None):
                 logger.warning("音频交付失败：%s %s", identifier, type(exc).__name__)
 
 
+def missing_dialogue(db, row):
+    release_audio_reservation(db, row.account_id, row.id)
+    row.status, row.error = "uncertain", dialogue.NO_RESULT
+    row.receipt = {**row.receipt, "reservation_released": True}
+
+
 def recover(factory=None, *, stale_only=False):
     with (factory or SessionLocal)() as db:
         pending = []
-        stmt = select(AudioTask).where(AudioTask.status.in_(("queued", "checking", "saving", "running")))
+        # 旧版同步对白没有可查询的上游任务号，一并解除遗留预占。
+        legacy = ((AudioTask.status == "uncertain")
+                  & AudioTask.request["dialogue"]["prompt"].as_string().is_not(None)
+                  & AudioTask.receipt["reservation_released"].as_boolean().is_(None))
+        stmt = select(AudioTask).where(AudioTask.status.in_(("queued", "checking", "saving", "running")) | legacy)
         if stale_only:
             stmt = stmt.where(AudioTask.updated_at < now() - timedelta(minutes=5))
         for row in db.scalars(stmt.with_for_update(skip_locked=True)):
-            if row.status != "running":
+            if row.status == "uncertain" or (row.status == "checking" and "dialogue" in row.request):
+                missing_dialogue(db, row)
+            elif row.status != "running":
                 pending.append(row.id)
                 row.updated_at = now()
             elif aware(row.updated_at) < now() - timedelta(seconds=row.receipt["timeout"] + 300):
-                row.status, row.error = "uncertain", "生成结果待核对，重试仅查询原请求"
+                if "dialogue" in row.request:
+                    missing_dialogue(db, row)
+                else:
+                    row.status, row.error = "uncertain", "生成结果待核对，重试仅查询原请求"
         db.commit()
     for identifier in pending:
         dispatch(identifier)
@@ -469,6 +490,8 @@ def control(db, access, payload, *, conversation=None):
         return submit(db, access, Submit.model_validate(request), retry_key,
                       conversation=conversation, retry_of=payload.task_id)
     elif row.status in {"uncertain", "save_failed"}:
+        if row.status == "uncertain" and "dialogue" in row.request:
+            raise HTTPException(409, dialogue.NO_RESULT)
         row.status = "checking" if row.status == "uncertain" else "saving"
         row.error = None
     elif row.status != "queued":

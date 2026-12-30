@@ -22,10 +22,10 @@ const Ribbon = memo(function Ribbon() {
 type Props = {
   account:string; lines:Line[]; library:Library; disabled:boolean; pending:boolean;
   actions:ReactNode; edit?:()=>void; change:(next:Line[], data:Library)=>void;
-  generate:(id:string)=>void; result:ReactNode; hasResult:boolean;
+  generate:(id:string)=>void; result:ReactNode; hasResult:boolean; missing?:boolean;
 };
 
-export function Dialogue({account,lines,library,disabled,pending,actions,edit,change,generate,result,hasResult}:Props) {
+export function Dialogue({account,lines,library,disabled,pending,actions,edit,change,generate,result,hasResult,missing}:Props) {
   const [role,setRole]=useState("");
   const [playing,setPlaying]=useState("");
   const [message,setMessage]=useState("");
@@ -109,10 +109,12 @@ export function Dialogue({account,lines,library,disabled,pending,actions,edit,ch
         </div>;
       })}</div>
       <div className="sound-row dialogue-submit">
-        <small>{problem||<>单次最长 2 分钟<details><summary>按用量计费</summary>{speechPrice(model)}</details></>}</small>
+        <small>{problem||<>{missing?<span role="alert">未收到录音，重新生成另计费。</span>:
+          pending?"可稍后在「我的作品」查看。":"单次最长 2 分钟"}
+          <details><summary>按用量计费</summary>{speechPrice(model)}</details></>}</small>
         <button className="sound-primary" disabled={disabled||!!problem||!model} onClick={()=>{
           audio.current?.pause();setCasting(false);if(model)generate(model.id);
-        }}><AudioLines size={17}/>{pending?"正在生成…":"生成对白"}</button>
+        }}><AudioLines size={17}/>{pending?"正在生成…":missing?"重新生成对白":"生成对白"}</button>
       </div>
     </>}
     <audio ref={audio} onPause={()=>setPlaying("")} onEnded={()=>setPlaying("")}/>
