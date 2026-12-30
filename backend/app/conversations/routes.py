@@ -79,6 +79,63 @@ def create(payload: ConversationCreate, request: Request,
     db.refresh(conversation)
     return conversation_read(conversation, True, available=available)
 
+@router.post("/{conversation_id}/messages/{message_id}/branch", status_code=201)
+def branch(conversation_id: UUID, message_id: UUID, request: Request,
+           db: Session = Depends(get_db), access: Access = Depends(get_access)):
+    """从已完成的回答创建独立历史，不复制执行记录或模型私有状态。"""
+    from .attachments import attachment_resource
+
+    source = live_conversation(db, conversation_id, access)
+    answer = db.get(ChatMessage, message_id)
+    if not answer or answer.conversation_id != source.id or answer.role != "assistant":
+        raise HTTPException(404, "回答不存在")
+    if answer.status != "completed":
+        raise HTTPException(409, "只能从已完成的回答新建对话")
+    target = Conversation(owner_id=access.user_id, account_id=access.user_id,
+                          title=f"{source.title[:194]} · 分支", title_source="manual", next_sequence=0)
+    db.add(target)
+    db.flush()
+    checked = access.revalidate(db)
+    question = None
+    for row in db.scalars(select(ChatMessage).where(ChatMessage.conversation_id == source.id,
+            ChatMessage.sequence <= answer.sequence).order_by(ChatMessage.sequence)):
+        if row.role == "user":
+            question = row
+            continue
+        if row.role != "assistant" or row.status != "completed":
+            question = None
+            continue
+        if question and question.status == "completed":
+            files, manifest = [], {}
+            for item in question.attachments:
+                key = str(item.id)
+                saved = (question.attachment_manifest or {}).get(key, {})
+                part = {"attachment_id": key, **saved}
+                if not question.attachment_manifest:
+                    part.update(sha256=item.content_hash, size_bytes=item.size_bytes,
+                                legacy_at=question.created_at.isoformat())
+                try:
+                    attachment_resource(db, checked, part, check_only=True)
+                except (HTTPException, OSError, ValueError):
+                    continue
+                files.append(item)
+                manifest[key] = {"sha256": part["sha256"], "size_bytes": item.size_bytes,
+                                 "content_type": item.content_type, "reference_only": True}
+            db.add(ChatMessage(conversation_id=target.id, sequence=target.next_sequence,
+                role="user", content=question.content, attachments=files, attachment_manifest=manifest))
+            target.next_sequence += 1
+        question = None
+        db.add(ChatMessage(conversation_id=target.id, sequence=target.next_sequence, role="assistant",
+            content=row.content, refused=row.refused, refusal_reason=row.refusal_reason,
+            citations=row.citations, web_sources=row.web_sources))
+        target.next_sequence += 1
+    record_audit(db, owner_user_id=access.user_id, actor_user_id=access.user_id,
+                 action="conversation.created", resource_type="conversation", resource_id=target.id,
+                 metadata={"knowledge_base_count": 0}, request=request)
+    db.commit()
+    return {"id": str(target.id)}
+
+
 @router.get("")
 def listing(cursor: str | None = None, db: Session = Depends(get_db), access: Access = Depends(get_access)):
     from .management import page

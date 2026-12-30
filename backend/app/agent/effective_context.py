@@ -68,6 +68,10 @@ class ContextManager:
             steering, visible = {}, []
             for item in items:
                 message = item["message"]
+                if item.get("image_refs"):
+                    refs = project_historical_media(session, checked, {"content": item["image_refs"]})
+                    message = {**message, "content": message["content"] + "\n" +
+                               "\n".join(part["text"] for part in refs["content"])}
                 if historical(item):
                     row = rows.get(item.get("message_id"))
                     if row:
@@ -108,23 +112,8 @@ class ContextManager:
         return visible
 
     def remember_images(self, identifiers):
-        """仅标记本会话已发送的图片，保留冻结摘要和旧消息的版本检查。"""
-        from sqlalchemy import select
-        from ..models import ChatMessage
-
+        """本轮后续工具调用沿用引用，跨轮由历史投影统一处理。"""
         self.rejected_images.update(identifiers)
-        ids = [UUID(i["message_id"]) for i in self.items if i["source"] == "user" and i.get("message_id")]
-        with self.factory() as db:
-            self.store.lock(db, self.request_id)
-            for row in db.scalars(select(ChatMessage).where(
-                    ChatMessage.conversation_id == self.conversation_id, ChatMessage.id.in_(ids),
-                    ChatMessage.role == "user", ChatMessage.attachments.any())):
-                manifest = row.attachment_manifest or {}
-                if identifiers.intersection(manifest):
-                    row.attachment_manifest = {
-                        key: {**entry, "reference_only": True} if key in identifiers else entry
-                        for key, entry in manifest.items()}
-            db.commit()
 
     def project_items(self, items, db=None):
         return project(self.visible_items(items, db=db), self.config)
@@ -547,10 +536,29 @@ class ContextManager:
             handoff["message"]["content"] += "\n当前任务计划（模型维护的进展记录）：\n" + json.dumps(plan, ensure_ascii=False)
         selected = set(protected_ids)
         visible = {i["id"]: i for i in self.visible_items(items)}
+        # 交接项仅保存可复核的附件身份。旧问题由摘要承接，不把图片正文带回新窗口。
+        references = {}
+        summarized = set()
+        for item in items:
+            if item["id"] in selected:
+                continue
+            content = item["message"].get("content")
+            refs = list(item.get("image_refs", []))
+            if item["source"] == "user" and isinstance(content, list):
+                images = [p for p in content if p.get("type") == "chat_image"]
+                if images and all(p.get("type") in ("text", "chat_image") for p in content):
+                    summarized.add(item["id"])
+                    refs.extend(images)
+            for part in refs:
+                references[part["attachment_id"]] = {k: part[k] for k in
+                    ("type", "attachment_id", "sha256", "size_bytes", "legacy_at") if k in part}
+        if references:
+            handoff["image_refs"] = list(references.values())[-16:]
+            visible[handoff["id"]] = self.visible_items([handoff])[0]
         # Codex: retain real user messages newest first, with a 20k token ceiling.
         retained_tokens = 0
         for item in reversed(items):
-            if item["source"] != "user" or item["id"] in selected:
+            if item["source"] != "user" or item["id"] in selected or item["id"] in summarized:
                 continue
             message = visible[item["id"]]["message"]
             # Historical multimodal items stay whole. Current multimodal input is protected above.

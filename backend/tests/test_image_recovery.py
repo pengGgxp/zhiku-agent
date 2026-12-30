@@ -1,5 +1,6 @@
 """使用合成附件和回环 HTTP 服务验证发送副本及恢复。"""
 import base64
+import hashlib
 import json
 from io import BytesIO
 from uuid import UUID
@@ -12,9 +13,11 @@ from sqlalchemy.orm import sessionmaker
 
 from app.conversations import attachments, execution
 from app.conversations.image_projection import ImageBudget
+from app.files.image_reading import model_image_message, read_image
 from app.model_runtime import sampling
 from app.model_runtime.client import ChatProviderConfig, OpenAICompatibleChatProvider, ToolResponse, LLMUsage
-from app.models import BillingSnapshot, ChatAttachment, SiteModelProvider
+from app.models import BillingSnapshot, ChatAttachment, SiteModelProvider, ModelConnection, ChatMessage, WorkspaceFile
+from test_auth import accounts, register
 from auth_helpers import model_id
 from test_chat_attachments import PNG, objects, upload
 from test_conversation_streaming import upstream, sse
@@ -45,11 +48,11 @@ def test_resize_and_budget():
     assert ImageBudget(100).project(raw, "image/png", None) == []
 
 
-def success(handler):
+def success(handler, text="ok"):
     handler.send_response(200)
     handler.send_header("Content-Type", "text/event-stream")
     handler.end_headers()
-    sse(handler, {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]})
+    sse(handler, {"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]})
     sse(handler, {"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 2}})
 
 
@@ -80,13 +83,27 @@ def test_wire_projection(client, objects, monkeypatch):
             with monkeypatch.context() as patch:
                 patch.setattr(ImageBudget, "project", original)
                 list(provider.stream_with_tools(messages, []))
+            if length:
+                messages[0] = attachments.project_historical_media(db, access_for(http, db), messages[0])
             list(provider.stream_with_tools(messages, []))
             print(seen[-2:])
             dims = seen[-1][1]
             assert all(max(pair) <= 2048 for pair in dims)
             assert sum(w*h for w, h in dims) <= 18_000_000
-            if len(selected) == 5:
-                assert 3 < len(dims) <= 16 and dims[-1] == (1, 1)
+            if length:
+                assert not dims
+            elif len(selected) == 5:
+                assert len(dims) == 3 and dims[-1] == (1, 1)
+        with Image.open(BytesIO(data[0][1])) as source:
+            crop = BytesIO()
+            source.crop((0, 8000, 720, 8400)).save(crop, "PNG")
+        raw = crop.getvalue()
+        resource = upload(http, "detail.png", raw).json()["resource_id"]
+        detail = read_image({"path": "detail.png"}, config=provider.config, local_loader=lambda path: (raw, {
+            "size_bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(), "resource_id": resource}))
+        list(provider.stream_with_tools([model_image_message([detail])], []))
+        print("read_image", seen[-1])
+        assert seen[-1][1] == [(720, 400)]
     assert seen[2][1] == [(1440, 22905)] and seen[4][1] == [(1280, 6448)]
     assert seen[7][1] == [(1, 1)]
 
@@ -153,7 +170,7 @@ def test_continue_after_failed_history(client, objects, monkeypatch):
     item = upload(http, "small.png", PNG).json()
     failed, _ = turn(http, identifier, "read", attachment_ids=[item["id"]])
     assert failed[-1][1]["status"] == "failed"
-    for expected in (2, 1):
+    for expected in (1, 1):
         assert http.get(f"/conversations/{identifier}").status_code == 200
         events, payload = turn(http, identifier, "继续")
         assert events[-1][1]["status"] == "completed", events[-1]
@@ -161,4 +178,81 @@ def test_continue_after_failed_history(client, objects, monkeypatch):
         calls = [row.context["call_usage"] for row in snapshots if row.context.get("call_usage")]
         assert len(calls) == expected
         assert sum(not call.get("retry_failure") for call in calls) == 1
-    assert seen == [[(1, 1)]] * 7 + [[], []]
+    assert seen == [[(1, 1)]] * 6 + [[], []]
+
+
+def test_branch_requires_owner_and_completed_answer(accounts, objects):
+    (owner, outsider, _), db = accounts
+    register(owner)
+    register(outsider, "outsider@example.com")
+    source = create(owner)["id"]
+    item = upload(owner, "legacy.png", PNG).json()
+    row = db.get(ChatAttachment, UUID(item["id"]))
+    question = ChatMessage(conversation_id=UUID(source), sequence=0, role="user", content="旧消息", attachments=[row])
+    answer = ChatMessage(conversation_id=UUID(source), sequence=1, role="assistant", status="failed", content="回答")
+    db.add_all([question, answer])
+    db.commit()
+    path = f"/conversations/{source}/messages/{answer.id}/branch"
+    assert owner.post(path).status_code == 409
+    answer.status = "completed"
+    db.commit()
+    assert outsider.post(path).status_code in (403, 404)
+    assert not question.attachment_manifest
+    projected = attachments.project_historical_media(db, access_for(owner, db),
+        {"content": attachments.historical_user_content(question)})
+    assert item["resource_id"] in str(projected) and "chat_image" not in str(projected)
+    db.get(WorkspaceFile, row.resource_file_id).owner_user_id = access_for(outsider, db).user_id
+    db.commit()
+    branch = owner.post(path).json()["id"]
+    assert not owner.get(f"/conversations/{branch}").json()["messages"][0]["attachments"]
+
+
+def test_branch_and_compact_wire(client, objects, monkeypatch):
+    from test_conversation_streaming import compact
+
+    http, db, _ = client
+    selected = db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == UUID(model_id(http))))
+    selected.supports_images = True
+    selected.context_capacity = 64000
+    captured = []
+
+    def respond(handler, payload):
+        captured.append((int(handler.headers["Content-Length"]), sizes(payload), str(payload)))
+        success(handler, "这是合成的分析记录。" * 120 if len(captured) == 1 else "ok")
+
+    with upstream(respond) as url:
+        db.get(ModelConnection, selected.connection_id).base_url = url
+        db.commit()
+        monkeypatch.setattr(execution, "OpenAICompatibleChatProvider", OpenAICompatibleChatProvider)
+        image = upload(http, "tall.png", synthetic((1440, 22905), "PNG")).json()
+        source = create(http)["id"]
+        first, _ = turn(http, source, "分析图片", attachment_ids=[image["id"]])
+        assert first[-1][1]["status"] == "completed", (first[-1][1].get("error_detail"), len(captured))
+        answer = first[-1][1]["id"]
+        assert turn(http, source, "继续")[0][-1][1]["status"] == "completed"
+        assert http.get(f"/conversations/{source}").status_code == 200
+        assert turn(http, source, "刷新后继续")[0][-1][1]["status"] == "completed"
+        result = compact(http, source, str(selected.model_id))
+        assert result[-1][1]["status"] == "completed", result[-1]
+        assert turn(http, source, "整理后继续")[0][-1][1]["status"] == "completed"
+        print([(size, dims) for size, dims, _ in captured])
+        assert len(captured) == 5 and len(captured[0][1]) == 1
+        assert all(not dims and image["resource_id"] in text for _, dims, text in captured[1:])
+        path = f"/conversations/{source}/messages/{answer}/branch"
+        balance = http.get("/usage").json()["balance"]
+        created = http.post(path)
+        assert created.status_code == 201, created.text
+        assert len(captured) == 5 and http.get("/usage").json()["balance"] == balance
+        branch = created.json()["id"]
+        copied = http.get(f"/conversations/{branch}").json()["messages"]
+        assert len(copied) == 2 and copied[0]["attachments"][0]["id"] == image["id"]
+        row = db.get(ChatMessage, UUID(copied[1]["id"]))
+        assert not row.request_id and not row.encrypted_continuation and not row.tool_events
+        assert turn(http, branch, "分支继续")[0][-1][1]["status"] == "completed"
+        assert not captured[-1][1] and image["resource_id"] in captured[-1][2]
+        assert "分支继续" not in http.get(f"/conversations/{source}").text
+        assert http.delete(f"/chat/attachments/{image['id']}").status_code == 204
+        assert turn(http, branch, "删除后继续")[0][-1][1]["status"] == "completed"
+        assert image["resource_id"] not in captured[-1][2] and not captured[-1][1]
+        other = http.post(path).json()["id"]
+        assert not http.get(f"/conversations/{other}").json()["messages"][0]["attachments"]

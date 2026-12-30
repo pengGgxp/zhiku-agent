@@ -32,7 +32,7 @@ def record_image(part, count):
     images = _diagnostic.get().setdefault("images", [])
     if len(images) < 16:
         images.append({"width": part.get("width"), "height": part.get("height"),
-                       "parts": count, "mode": "reference" if not count else "tiles" if count > 1 else "inline"})
+                       "parts": count, "mode": "reference" if not count else "overview"})
 
 
 class SamplingError(LLMProviderError):
