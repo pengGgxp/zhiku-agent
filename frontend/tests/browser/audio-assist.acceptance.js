@@ -22,7 +22,8 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
     const request = route.request();
     const path = new URL(request.url()).pathname.slice(4);
     const clip = path.match(/^\/audio\/tasks\/test-(\d+)\/content$/);
-    if (clip) return route.fulfill({contentType:"audio/wav",body:samples[+clip[1]]});
+    if (clip) return route.fulfill({contentType:"audio/wav",body:samples[+clip[1]],
+      headers: new URL(request.url()).searchParams.has("inline") ? {} : {"Content-Disposition":"attachment; filename=audio.wav"}});
     const send = json => route.fulfill({ json });
     if (path === "/auth/me") return send({ user: { id: "test", name: "本地测试", email: "test@example.invalid" }, csrf_token: "fixture" });
     if (path === "/audio/works/first") return send(work);
@@ -304,5 +305,100 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
   await button("Agent 协助 第 2 段").click();
   await page.locator(".work-reference").filter({hasText:"v4"}).waitFor();
   if (created !== 1 || sends.length !== 2 || work.segments.detail.text !== "这一段是新写的文稿。") throw Error("交接未保存或提前发送");
+  if (samples.length) {
+    const quick = { work_id:"quick", version:1, tasks:[], segments:{} };
+    const calls = [];
+    let rejectEdit = true;
+    await page.route(`${base}/api/audio/**`, route => {
+      const req = route.request();
+      const path = new URL(req.url()).pathname;
+      const send = json => route.fulfill({json});
+      if (path === "/api/audio/tasks") {
+        const body = req.postDataJSON();
+        calls.push(body);
+        const task = { task_id:`take-${calls.length}`, request:body, work_id:"quick", terminal:true, status:"completed" };
+        quick.tasks.push(task);
+        if (body.operation === "generate") {
+          quick.title ??= body.title;
+          quick.segments["1"] ??= { ...body.parameters, text:body.text, model_id:body.model_id, version:++quick.version };
+          task.terminal=false;
+          task.status="queued";
+        }
+        if (body.operation==="save") Object.assign(task,{status:"save_failed",error:"资源库保存失败"});
+        return send(task);
+      }
+      if (path === "/api/audio/tasks/control") {
+        const original = quick.tasks.find(t=>t.task_id===req.postDataJSON().task_id);
+        Object.assign(original,{status:"completed",error:null});
+        return send(original);
+      }
+      if (path === "/api/audio/works/quick") return send(quick);
+      if (path === "/api/audio/script") {
+        if (rejectEdit) return route.fulfill({status:409,json:{detail:"文稿保存失败"}});
+        Object.assign(quick.segments["1"], req.postDataJSON().lines[0]);
+        quick.version++;
+        return send(quick);
+      }
+      return route.fallback();
+    });
+    const finish = i => {
+      const take = quick.tasks.at(-1);
+      Object.assign(take,{terminal:true,status:"completed",download_url:`/audio/tasks/test-${i}/content`});
+      quick.segments["1"].candidate_id=take.task_id;
+      quick.version++;
+    };
+    await page.evaluate(()=>localStorage.removeItem("audio-home:test"));
+    await page.setViewportSize({width:1360,height:850});
+    await page.goto(`${base}/audio-studio`);
+    const text="晚风穿过树林，带来夏天的气息。\n今天，我们从一条小路出发。";
+    await page.getByRole("textbox",{name:"文字配音"}).fill(text);
+    if (await button("生成配音").isEnabled()) throw Error("未选声即可提交");
+    await button("选择声音").press("Enter");
+    await focused(searchVoice);
+    await screenshot("quick-picker");
+    await page.keyboard.press("Escape");
+    await focused(button("选择声音"));
+    await page.keyboard.press("Enter");
+    await button("用此声音").first().click();
+    await button("生成配音").focus();
+    await screenshot("quick-home");
+    await page.setViewportSize({width:375,height:812});
+    await screenshot("quick-mobile");
+    await button("生成配音").click();
+    await button("生成中…").waitFor();
+    if (calls.length!==1 || calls[0].text!==text || !calls[0].replace || calls[0].parameters.voice_id!=="v0") throw Error("首次生成参数错误");
+    finish(0);
+    await page.reload();
+    await button("播放").click();
+    await button("暂停").waitFor();
+    await screenshot("quick-result-mobile");
+    await page.setViewportSize({width:1360,height:850});
+    await screenshot("quick-result");
+    const [download] = await Promise.all([page.waitForEvent("download"),page.getByRole("link",{name:"下载",exact:true}).click()]);
+    let bytes=0;
+    for await (const chunk of await download.createReadStream()) bytes+=chunk.length;
+    if (bytes!==samples[0].length) throw Error("下载不完整");
+    await button("保存到资源库").click();
+    await button("重试保存").click();
+    await page.getByText("已保存到资源库").waitFor();
+    if (calls[1].candidate_id!=="take-1" || calls[1].operation!=="save") throw Error("保存目标错误");
+    await page.getByLabel("第 1 段文稿").fill("新的开场。");
+    await button("选择作品声音").click();
+    await button("用此声音").first().click();
+    await button("重新生成").click();
+    await page.getByText("文稿保存失败",{exact:false}).first().waitFor();
+    await screenshot("quick-failure");
+    if (calls.length!==2) throw Error("保存失败仍提交生成");
+    rejectEdit=false;
+    await button("重新生成").click();
+    await button("生成中…").waitFor();
+    if (calls[2].text!=="新的开场。" || calls[2].parameters.voice_id!=="v1" || calls[2].version!==4) throw Error("未按新稿配音");
+    finish(1);
+    await button("生成中…").waitFor({state:"hidden"});
+    await button("历史录音").click();
+    await page.getByRole("dialog").getByText("旧稿",{exact:true}).waitFor();
+    await screenshot("quick-history");
+    if (await page.getByRole("dialog").locator("audio").count()!==2 || created!==1) throw Error("重做丢失原版或误建会话");
+  }
   return { created, sends };
 }

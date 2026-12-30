@@ -125,7 +125,8 @@ def test_recovery_and_version_guard(studio, monkeypatch):
     s = studio
     adapter = Provider()
     monkeypatch.setitem(tasks.adapters, ("bailian_audio", "speech_synthesis"), adapter)
-    args = dict(operation="generate", model_id=s.model, capability="speech_synthesis", text="旧稿", replace=True)
+    args = dict(operation="generate", model_id=s.model, capability="speech_synthesis", text="旧稿", replace=True,
+                parameters={"voice_id": "preset", "rate": 1.2})
     balance = s.db.get(UserCreditAccount, s.uid).balance
     row = s.submit("1", **args)
     binding = s.db.get(AudioTask, UUID(row["task_id"])).receipt["binding"]
@@ -134,7 +135,10 @@ def test_recovery_and_version_guard(studio, monkeypatch):
     assert s.submit("1", **args)["task_id"] == row["task_id"]
     assert s.run(row)["status"] == "uncertain"
     assert s.run(row)["status"] == "uncertain"
-    edit = dict(work_id=row["work_id"], segment="1", version=1, text="用户新稿")
+    pending = s.client.get(row["view_url"]).json()
+    line = pending["segments"]["1"]
+    assert (line["text"], line["voice_id"], line["model_id"], line["rate"]) == ("旧稿", "preset", str(s.model), 1.2)
+    edit = dict(work_id=row["work_id"], segment="1", version=pending["version"], text="用户新稿")
     assert s.client.put("/audio/segments", json=edit).is_success
     assert s.client.put("/audio/segments", json=edit).status_code == 409
     retry = dict(task_id=row["task_id"], action="retry")
@@ -250,7 +254,8 @@ def test_retry_rejected_generation(studio, monkeypatch):
 
     adapter.generate = generate
     balance = s.db.get(UserCreditAccount, s.uid).balance
-    row = s.submit("rejected", operation="generate", model_id=s.model, capability="speech_synthesis")
+    row = s.submit("rejected", operation="generate", model_id=s.model, capability="speech_synthesis",
+                   text="首次配音", replace=True, parameters={"voice_id": "preset"})
     assert s.run(row)["status"] == "failed"
     assert s.db.get(UserCreditAccount, s.uid).balance == balance
     action = {"task_id": row["task_id"], "action": "retry"}
@@ -259,6 +264,8 @@ def test_retry_rejected_generation(studio, monkeypatch):
     assert s.client.post("/audio/tasks/control", json=action).json()["task_id"] == retry["task_id"]
     result = s.run(retry)
     assert result["status"] == "completed" and adapter.calls == 2 and adapter.lookups == 0
+    line = s.client.get(result["view_url"]).json()["segments"]["1"]
+    assert line["candidate_id"] == retry["task_id"] and line["voice_id"] == "preset"
     assert s.client.get(result["download_url"]).content == b"output"
     assert float(balance - s.db.get(UserCreditAccount, s.uid).balance) == 1.5
 

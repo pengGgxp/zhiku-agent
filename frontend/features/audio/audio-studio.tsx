@@ -27,6 +27,10 @@ type Model = {
   prices: Record<string, { specs: { key: string; unit_size: number; credits_per_unit: string }[] }>;
 };
 export type Library = { models: Model[]; voices: Voice[] };
+export function speechPrice(model?: Model) {
+  return model?.prices.speech_synthesis?.specs
+    .map(s => `${audioMeters[s.key]} ${s.credits_per_unit} 积分 / ${s.unit_size}`).join(" · ");
+}
 type Task = {
   task_id: string;
   work_id: string;

@@ -2,14 +2,13 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useWorkspaceWork } from "../workspace/work-surface";
-import { ArrowLeft, AudioLines, Plus, Undo2, MessageCirclePlus, SlidersHorizontal, Pause, Play, ChevronDown } from "lucide-react";
+import { ArrowLeft, AudioLines, Plus, Undo2, MessageCirclePlus, SlidersHorizontal, Pause, Play, ChevronDown, Download, FolderPlus } from "lucide-react";
 import { Dialog } from "../../components/ui/dialog";
 import { WavePlayer } from "./wave-player";
 import { stageWork } from "../workspace/work-reference";
 import { useRouter } from "next/navigation";
 import { API_URL, request } from "../../lib/http/api";
-import { audioMeters } from "../models/unified-types";
-import { AudioStudio, type Library, voiceSettings, voiceArt } from "./audio-studio";
+import { AudioStudio, type Library, speechPrice, voiceSettings, voiceArt } from "./audio-studio";
 import { ChoiceMenu } from "../../components/ui/choice-menu";
 import { splitScript, type Line } from "./script";
 import { Cover, StudioNav } from "./audio-home";
@@ -17,7 +16,7 @@ import { WorkspaceHeader } from "../workspace/workspace-header";
 import "./creation.css";
 
 type Segment = Partial<Line> & { position?: number; candidate_id?: string; previous_choice?: string | null; version: number };
-type Take = { task_id: string; request: { segment: string; operation: string; text: string };
+type Take = { task_id: string; request: { segment: string; operation: string; text: string; candidate_id?: string; parameters?: {voice_id?:string} };
   terminal: boolean; error?: string; status: string; download_url?: string; credits?: string };
 type Work = { work_id: string; title: string; version: number; segments: Record<string, Segment>; tasks: Take[] };
 type Draft = { version: number; lines: Line[] };
@@ -46,6 +45,7 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
   const [draft, setDraft] = useState<Draft>();
   const [active, setActive] = useState(initialSegment);
   const [settings, setSettings] = useState("");
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [whole, setWhole] = useState<Line>();
   const [picking, setPicking] = useState<"all"|"line">();
   const [track, setTrack] = useState(0);
@@ -92,10 +92,15 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
   useEffect(() => {
     if (!pending || busy) return;
     const controller = new AbortController();
-    const timer = setTimeout(() => {
-      request<Work>(endpoint, { signal: controller.signal }).then(setWork)
-        .catch(e => !controller.signal.aborted && setError(e.message));
-    }, 2500);
+    let timer = setTimeout(refresh, 2500);
+    async function refresh() {
+      try {
+        const next = await request<Work>(endpoint, { signal: controller.signal });
+        if (!controller.signal.aborted) setWork(next);
+      } catch {
+        if (!controller.signal.aborted) timer = setTimeout(refresh, 5000);
+      }
+    }
     return () => { clearTimeout(timer); controller.abort(); };
   }, [work, pending, busy, endpoint]);
   function update(next: Line[]) {
@@ -153,8 +158,12 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
   const mixed=lines.some(row=>row.voice_id!==commonId);
   const models = library.models.filter(m => voice?.models[m.id] && voice.models[m.id] !== "register");
   const model = models.find(m => m.id === line?.model_id);
-  const takes = work.tasks.filter(task => task.request.segment === line?.segment);
+  const takes = work.tasks.filter(task => task.request.segment === line?.segment && task.request.operation !== "save").reverse();
   const generating = takes.some(t => !t.terminal);
+  const latest = takes[0];
+  const recording = takes.find(t => t.task_id === current?.candidate_id);
+  const price = speechPrice(model);
+  const scoped = lines.length === 1 || selectedIndex >= 0;
   async function save() {
     if (!draft) return;
     const original = new Map(linesOf(work!).map(item => [item.segment, item]));
@@ -177,6 +186,36 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
     return act(async () => setWork(await write<Work>("segments", { ...version, segment: line.segment,
       text: line.text, candidate_id, undo: !candidate_id })));
   }
+  function generate() {
+    return act(async () => {
+      const saved = draft ? await save() : work;
+      if (!saved || !model) return;
+      await task({ work_id: id, version: saved.version, operation: "generate", replace: true,
+        segment: line.segment, text: line.text, capability: "speech_synthesis", model_id: model.id,
+        parameters: { voice_id: line.voice_id, rate: line.rate, pitch: line.pitch } });
+      setSettings("");
+    });
+  }
+  function recovery(t: Take) {
+    const label = t.status === "uncertain" ? "核对原任务" : t.status === "save_failed" ? "重试保存" :
+      t.status === "failed" ? "重试这段" : "";
+    return label && <div className="sound-row" role="alert"><span>{t.error || "生成失败"}</span>
+      <button disabled={busy || generating || (t.status==="failed" && !!draft)}
+        onClick={() => act(() => task({ task_id: t.task_id, action: "retry" }, true))}>{label}</button></div>;
+  }
+  function delivery(t: Take) {
+    const saved = work!.tasks.findLast(row => row.request.operation === "save" && row.request.candidate_id === t.task_id);
+    return <>
+      <a href={`${API_URL}${t.download_url}`}><Download size={16}/>下载</a>
+      {saved?.status==="completed" ? <small>已保存到资源库</small> : saved && !saved.terminal ? <small>正在保存…</small> :
+        saved ? recovery(saved) :
+        <button disabled={busy || !!stale} onClick={()=>act(()=>task({...version, operation:"save",
+          segment:t.request.segment, candidate_id:t.task_id}))}><FolderPlus size={16}/>保存到资源库</button>}
+    </>;
+  }
+  const submit = <button className="sound-primary" disabled={busy || !!stale || generating || !price || !line?.text.trim()}
+    onClick={generate}><AudioLines size={16}/>{generating ? "生成中…" : lines.length===1 ?
+      recording ? "重新生成" : "生成配音" : `生成第 ${selectedIndex+1} 段`}</button>;
   const actions = <div className="sound-row sound-actions">
       <small>{draft ? "本地草稿" : "已保存"}</small>
       {draft && <button className="sound-primary" disabled={busy || !!stale} onClick={() => act(save)}>保存文稿</button>}
@@ -202,6 +241,11 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
     {!!adopted.length && <><WavePlayer urls={adopted.map(t=>t.url)} index={currentTrack} playing={playing} onPlaying={setPlaying}
       single={single} trigger={trigger} onIndex={setTrack} onFinish={()=>{setSingle(false);setTrack(0)}}/>
       {(draft||adopted.length!==lines.length)&&<small>播放已采用的 {adopted.length} 段录音</small>}</>}
+    {scoped && recording?.download_url && <div className="sound-row sound-delivery">
+      <small>{lines.length>1 && `第 ${selectedIndex+1} 段 · `}{recording.request.text !== line.text ? "旧稿录音" : "当前录音"}
+        {recording.credits != null && ` · ${recording.credits} 积分`}</small>
+      {delivery(recording)}
+    </div>}
     <div className="sound-row sound-bar"><h2>文稿</h2>
       {!!line&&<button disabled={busy} aria-label="选择作品声音" onClick={()=>setPicking("all")}>
         {common&&!mixed?<i style={voiceArt(common.voice_id)}/>:<AudioLines size={16}/>}<span title={mixed?undefined:common?.name}>{mixed?"多种声音":common?.name||"选择声音"}</span><ChevronDown size={14}/></button>}
@@ -269,30 +313,42 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
             {line.role ? "应用到同角色" : "应用到所有无角色段落"}</button>}
         </div>
         <div className="sound-row">
-          <small>{model?.prices.speech_synthesis?.specs.map(s => `${audioMeters[s.key]} ${s.credits_per_unit} 积分 / ${s.unit_size}`).join(" · ")
+          <small>{price
             ?? (voice && !models.length ? "请到声音库适配此声音" : "选择声音后可生成这一段")}</small>
           {whole?<button className="sound-primary" disabled={!model || !!stale} onClick={()=>{
             const {voice_id, model_id, rate, pitch}=whole;
             update(lines.map(row=>({...row,voice_id,model_id,rate,pitch})));
             setWhole(undefined);
-          }}>应用到全部段落</button>:draft?<button className="sound-primary" disabled={!!stale} onClick={()=>act(save)}>保存文稿</button>:<button className="sound-primary" disabled={generating || !model || !line.text.trim()}
-            onClick={() => act(() => task({ ...version, operation: "generate", segment: line.segment, text: line.text,
-              capability: "speech_synthesis", model_id: model?.id, parameters: { voice_id: line.voice_id, rate: line.rate, pitch: line.pitch } }))}>
-            <AudioLines size={16}/>{generating ? "生成中…" : "生成这段"}</button>}
+          }}>应用到全部段落</button>:submit}
         </div>
         {error && <p role="alert">{error}</p>}
-        {!whole && takes.map(t => t.download_url ? <div className="sound-row" key={t.task_id}>
-          <audio controls preload="none" src={`${API_URL}${t.download_url}?inline=true`}/>
-          {t.request.text !== line.text && <small>旧稿</small>}
-          {t.credits != null && <small>{t.credits} 积分</small>}
-          {t.task_id === current?.candidate_id ? <strong>已采用</strong> :
-            <button disabled={!!draft} onClick={() => choose(t.task_id)}>采用</button>}
-        </div> : t.status === "failed" ? <div key={t.task_id} className="sound-row">
-          <span>{t.error || "生成失败"}</span><button disabled={!!draft || generating}
-            onClick={() => act(() => task({ task_id: t.task_id, action: "retry" }, true))}>重试这段</button>
-        </div> : t.terminal && t.error && <p role="alert" key={t.task_id}>{t.error}</p>)}
-        {!whole && current && "previous_choice" in current && <button disabled={!!draft} onClick={() => choose()}><Undo2 size={15}/>撤销采用</button>}
+        {!whole && latest && recovery(latest)}
       </fieldset></Dialog>}
+    {line && historyOpen && <Dialog title="历史录音" restoreTrigger busy={busy} onClose={()=>setHistoryOpen(false)}>
+      <div className="sound-settings">
+        {takes.map((t,i) => t.download_url ? <div className="sound-version" key={t.task_id}>
+          <div className="sound-row">
+            <strong>第 {takes.length-i} 次 · {library.voices.find(v=>v.voice_id===t.request.parameters?.voice_id)?.name || "录音"}</strong>
+            {t.request.text !== line.text && <small>旧稿</small>}
+            {t.credits != null && <small>{t.credits} 积分</small>}
+            {t===recording ? <small>已采用</small> :
+              <button disabled={busy || !!draft} onClick={() => choose(t.task_id)}>采用</button>}
+          </div>
+          <audio controls preload="metadata" src={`${API_URL}${t.download_url}?inline=true`}/>
+          <div className="sound-row">{delivery(t)}</div>
+        </div> : <div key={t.task_id}>{recovery(t)}</div>)}
+        {current && "previous_choice" in current && <button disabled={busy || !!draft} onClick={() => choose()}><Undo2 size={15}/>撤销采用</button>}
+        {error && <p role="alert">{error}</p>}
+      </div>
+    </Dialog>}
+    {line && scoped && <>
+      {latest && recovery(latest)}
+      <div className="sound-row sound-submit">
+        <small role="status">{generating ? "正在处理配音…" : price || (voice ? "当前声音不可用，请重新选择" : "请选择朗读声音")}</small>
+        {takes.some(t=>t.download_url && t!==recording) && <button onClick={()=>setHistoryOpen(true)}>历史录音</button>}
+        {submit}
+      </div>
+    </>}
     <button disabled={busy} onClick={() => {
       const next = { ...splitScript("新段落", false)[0], text: "" };
       update([...lines, {...next,...(!mixed&&common?{...voiceSettings(common,library.models,lines[0].model_id),rate:lines[0].rate,pitch:lines[0].pitch}:{})}]); setActive(next.segment);
