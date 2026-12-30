@@ -1,4 +1,5 @@
 """Authenticated downloads: reserve once, checkpoint actual ASGI body sends, release on disconnect."""
+from pathlib import PurePosixPath
 from urllib.parse import quote
 
 from fastapi import HTTPException
@@ -8,6 +9,31 @@ from starlette.concurrency import run_in_threadpool
 
 from app.files import quotas as billing
 from app.infra.storage import download_range_fileobj
+
+
+# 不依赖操作系统的 MIME 数据库；相同文件在不同部署中应得到相同后缀。
+SUFFIXES = {
+    "audio/wav": ".wav", "audio/x-wav": ".wav", "audio/wave": ".wav", "audio/vnd.wave": ".wav",
+    "audio/mpeg": ".mp3", "audio/mp3": ".mp3", "audio/mp4": ".m4a", "audio/x-m4a": ".m4a",
+    "audio/aac": ".aac", "audio/ogg": ".ogg", "audio/opus": ".opus", "audio/webm": ".webm",
+    "audio/flac": ".flac", "audio/x-flac": ".flac", "audio/amr": ".amr", "audio/m4a": ".m4a",
+    "text/plain": ".txt", "text/markdown": ".md", "text/csv": ".csv", "application/pdf": ".pdf",
+    "application/json": ".json", "application/zip": ".zip", "video/mp4": ".mp4",
+    "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+}
+
+
+def download_name(filename, content_type):
+    """补全缺失或旧版占位后缀，不覆盖用户文件名中的有效扩展名。"""
+    name = PurePosixPath(filename).name
+    ext = PurePosixPath(name).suffix.lower()
+    suffix = SUFFIXES.get((content_type or "").partition(";")[0].strip().lower())
+    if not suffix or ext not in {"", ".audio", ".bin"} or name.startswith(".") and not ext:
+        return name
+    return (name[:-len(ext)] if ext else name.rstrip(".")) + suffix
 
 
 def byte_range(value, size):
@@ -88,6 +114,7 @@ def download_response(db, access, request, *, object_key, size, filename, conten
         raise HTTPException(416, "下载范围无效", headers={"Content-Range": "bytes */0"})
     start, end, partial = byte_range(request.headers.get("range"), size) if size else (0, -1, False)
     length = end-start+1
+    filename = download_name(filename, content_type)
     headers = {"Accept-Ranges": "bytes", "Content-Length": str(length),
         "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
         "Content-Disposition": f"{'inline' if inline else 'attachment'}; filename*=UTF-8''{quote(filename, safe='')}"}

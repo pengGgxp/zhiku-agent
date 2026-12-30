@@ -84,10 +84,9 @@ def task(identifier: UUID, db=Depends(get_db), access=Depends(get_access)):
 
 @router.api_route("/tasks/{identifier}/content", methods=["GET", "HEAD"])
 def content(identifier: UUID, request: Request, inline: bool = False, db=Depends(get_db), access=Depends(get_access)):
-    from mimetypes import guess_extension
     row = records.owned(db, access.user_id, AudioTask, identifier)
     if not row.object_key:
         raise HTTPException(404, "素材不存在")
     return business.download(db, access, request, "audio", row.object_key,
-        filename=f"{identifier}{guess_extension(row.content_type) or '.audio'}",
+        filename=str(identifier),
         resource=f"audio:{identifier}", inline=inline)

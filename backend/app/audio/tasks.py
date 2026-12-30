@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from app.billing.audio import release_audio_reservation, reserve_audio, settle_audio
 from app.files import business, cache, shared, workspace
+from app.files.downloads import download_name
 from app.files.integrity import object_fingerprint
 from app.files.quotas import check_capacity, lock_workspace
 from app.identity.auth import Access, aware, now
@@ -280,9 +281,8 @@ def save(db, row):
     uploaded = []
     try:
         if request["operation"] == "save":
-            from mimetypes import guess_extension
-            suffix = guess_extension(mime) or ".audio"
-            resource = export_resource(db, access, f"audio/{identifier}{suffix}", data, mime, uploaded)
+            name = download_name(str(identifier), mime)
+            resource = export_resource(db, access, f"audio/{name}", data, mime, uploaded)
             row.receipt = {**row.receipt, "resource": resource}
         else:
             file = business.put(db, uid, "audio", data, mime)

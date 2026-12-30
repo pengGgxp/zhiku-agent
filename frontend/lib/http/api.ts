@@ -288,6 +288,24 @@ export async function request<T>(
   }
 }
 
+export function responseFilename(header: string | null, fallback: string): string {
+  const encoded = header?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+  let name = header?.match(/filename="?([^";]+)"?/i)?.[1];
+  if (encoded) {
+    try { name = decodeURIComponent(encoded); }
+    catch { /* 无效的编码不应导致文件无法下载。 */ }
+  }
+  const clean = (value:string) => value.split(/[\\/]/).pop()?.replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  const suggested = clean(name || "");
+  const original = clean(fallback) || "文件";
+  if (!suggested || (needsExtension(suggested) && !needsExtension(original))) return original;
+  return suggested;
+}
+
+function needsExtension(name: string) {
+  return !name.includes(".") || /\.(audio|bin)$/i.test(name);
+}
+
 export async function downloadFile(path: string, filename: string): Promise<void> {
   const response = await fetch(`${API_URL}${path}`, {
     credentials: "include", headers: sessionHeaders(),
@@ -297,9 +315,24 @@ export async function downloadFile(path: string, filename: string): Promise<void
     const data = await response.json().catch(() => ({}));
     throw new Error(typeof data.detail === "string" ? data.detail : `下载失败 (${response.status})`);
   }
-  const url = URL.createObjectURL(await response.blob());
+  const blob = await response.blob();
+  let name = responseFilename(response.headers.get("content-disposition"), filename);
+  // 历史资源在对象存储中可能仅有通用类型，按文件头恢复实际格式。
+  if (needsExtension(name)) {
+    const head = String.fromCharCode(...new Uint8Array(await blob.slice(0, 16).arrayBuffer()));
+    const extension = head.startsWith("RIFF") && head.slice(8,12)==="WAVE" ? "wav" :
+      head.startsWith("ID3") ? "mp3" : head.startsWith("fLaC") ? "flac" :
+      head.startsWith("OggS") ? "ogg" : head.startsWith("%PDF-") ? "pdf" :
+      head.startsWith("\x89PNG\r\n\x1a\n") ? "png" : head.startsWith("\xff\xd8\xff") ? "jpg" :
+      head.slice(4,11)==="ftypM4A" ? "m4a" : ({
+        "audio/wav":"wav", "audio/x-wav":"wav", "audio/mpeg":"mp3", "audio/mp4":"m4a",
+        "application/pdf":"pdf", "text/plain":"txt", "text/markdown":"md", "text/csv":"csv",
+      } as Record<string,string>)[blob.type.split(";")[0]];
+    if (extension) name = `${name.replace(/\.(audio|bin)$/i, "")}.${extension}`;
+  }
+  const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
-  link.href = url; link.download = filename; link.click();
+  link.href = url; link.download = name; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 

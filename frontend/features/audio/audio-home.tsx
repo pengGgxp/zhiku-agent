@@ -206,7 +206,7 @@ export function AudioHome({ account, initial = 0, tabId, workId }: { account: st
         options={modes.map(({title,Icon},i)=>({value:String(i*2),label:title,content:<><Icon size={16}/>{title}</>}))}
         onChange={i=>update(drafts[Number(i)]??"",Number(i))}/><div className="sound-wave"/></div>
     {mode===4 ? <Transcribe account={account} open={open} busy={busy} setBusy={setBusy}/> :
-    <Narration account={account} dialogue={mode===2} busy={busy} text={text} voice={voice && {name:voice.name,voice_id:voice.settings.voice_id}}
+    <Narration key={mode} account={account} dialogue={mode===2} busy={busy} text={text} voice={voice && {name:voice.name,voice_id:voice.settings.voice_id}}
       rate={rate} price={mode ? undefined : price} onText={value=>update(value)} onVoice={pick}
       onRate={n=>{
         setRate(n);
