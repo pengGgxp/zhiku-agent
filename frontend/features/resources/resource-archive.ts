@@ -1,30 +1,13 @@
 "use client";
 
-import { API_URL, ApiError, sessionHeaders } from "../../lib/http/api";
+import { API_URL, ApiError, responseFilename, sessionHeaders } from "../../lib/http/api";
 
 export const RESOURCE_ARCHIVE_ENDPOINT = "/resources/by-path/archive";
 const DEFAULT_ARCHIVE_NAME = "资源库.zip";
 
 /** 从下载响应头取文件名；服务端按 RFC 5987 编码中文名称。 */
 export function resourceArchiveFilename(header: string | null, fallback = DEFAULT_ARCHIVE_NAME): string {
-  if (!header) return fallback;
-  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(header);
-  const plain = encoded
-    ? encoded[1]
-    : /filename="?([^";]+)"?/i.exec(header)?.[1];
-  if (!plain) return fallback;
-  let decoded = plain;
-  try {
-    decoded = decodeURIComponent(plain);
-  } catch {
-    // 编码异常时继续使用原始值，最终仍会经过下面的路径与控制字符清理。
-  }
-  const cleaned = decoded
-    .split(/[\\/]/)
-    .pop()
-    ?.replace(/[\u0000-\u001f\u007f]/g, "")
-    .trim();
-  return cleaned || fallback;
+  return responseFilename(header, fallback);
 }
 
 /**

@@ -270,7 +270,9 @@ def test_dialogue(studio, monkeypatch):
     monkeypatch.setattr(speech.adapter, "fetch", lambda *a: (b"wav", "audio/wav"))
     first = s.submit("auto", **args)
     assert s.submit("auto", **args)["task_id"] == first["task_id"]
-    assert s.run(first)["status"] == "completed"
+    result = s.run(first)
+    assert result["status"] == "completed"
+    assert s.client.get(result["download_url"]).headers["content-disposition"].endswith(".wav")
     body = post.call_args.args[-1]["input"]
     assert "references" not in body and body["text_prompt"].index("请进") < body["text_prompt"].index("多谢")
     assert s.client.get("/audio/works").json()["items"][0]["has_recording"]
@@ -294,6 +296,12 @@ def test_dialogue(studio, monkeypatch):
     assert body["references"] == [{"audio": "data:audio/wav;base64,c2FtcGxl"}]
     assert '"乙": "@voice1"' in body["text_prompt"]
     assert "base64" not in str(second)
+    latest = s.client.get(first["view_url"]).json()
+    saved = s.run(s.submit("save-wav", operation="save", work_id=first["work_id"],
+                           version=latest["version"], candidate_id=first["task_id"]))
+    download = s.client.get(saved["resource"]["download_url"])
+    assert saved["resource"]["path"].endswith(".wav")
+    assert download.content == b"wav" and download.headers["content-disposition"].endswith(".wav")
 
 
 def test_whole_narration_preserves_script(studio, monkeypatch):
