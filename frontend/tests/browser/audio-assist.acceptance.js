@@ -1,31 +1,42 @@
-async (page, base = "http://127.0.0.1:3286") => {
+async (page, base = "http://127.0.0.1:3286", samples = []) => {
   const conversation = { id: "existing", title: "城市声音采集", updated_at: "2026-12-01T00:00:00Z", revision: 1,
     active_request_id: null, knowledge_bases: [], skill_ids: [], mcp_server_ids: [], messages: [
       { id: "before", role: "user", sequence: 1, content: "上一期的片头", status: "completed", citations: [], traces: [],
         work_reference: { kind: "audio", work_id: "second", version: 2 } },
     ] };
   const work = { work_id: "first", title: "树荫下的城市", version: 3, tasks: [], segments: {
-    intro: { position: 0, role: "小满", voice_id: "v0", model_id: "flash", text: "城市里的树，究竟能让夏天凉快多少？" },
-    detail: { position: 1, role: "林川", text: "树荫挡住了直射的阳光，叶片蒸发也会带走热量。" },
+    intro: { position: 0, voice_id: "v0", model_id: "flash", text: "城市里的树，究竟能让夏天凉快多少？今天，我们从一条有树荫的街道说起。" },
+    detail: { position: 1, voice_id:"v0",model_id:"flash", text: "树冠挡住了直射的阳光，叶片里的水分蒸发时，也会带走周围的热量。" },
+    end: {position:2,voice_id:"v0",model_id:"flash",text:"比起某一处树荫的大小，步行路线上的遮阴是否连续，更能影响行人的感受。"},
   } };
+  Object.entries(work.segments).forEach(([segment, row], i) => {
+    if (!samples[i]) return;
+    row.candidate_id = `test-${i}`;
+    work.tasks.push({ task_id: row.candidate_id, terminal: true, status: "completed",
+      request: { segment, text: row.text, operation: "generate" }, download_url: `/audio/tasks/test-${i}/content` });
+  });
   let created = 0;
   const sends = [];
   await page.unrouteAll();
   await page.route(`${base}/api/**`, route => {
     const request = route.request();
     const path = new URL(request.url()).pathname.slice(4);
+    const clip = path.match(/^\/audio\/tasks\/test-(\d+)\/content$/);
+    if (clip) return route.fulfill({contentType:"audio/wav",body:samples[+clip[1]]});
     const send = json => route.fulfill({ json });
     if (path === "/auth/me") return send({ user: { id: "test", name: "本地测试", email: "test@example.invalid" }, csrf_token: "fixture" });
     if (path === "/audio/works/first") return send(work);
     if (path === "/audio/works/second") return send({ ...work, title: "夏日来信", work_id: "second", version: 2 });
-    if (path === "/audio/works") return send({ items: [work], next_offset: null });
+    if (path === "/audio/works") return send({ items: [work.title,"用户访谈计划 · 周会","离岛的最后一班船","晚风里的书店","雨后的第一班车","春日漫游指南"].map((title,i)=>({
+      title,work_id:i?`work${i}`:"first",segment_count:3,adopted_count:i<3?3:0,updated_at:conversation.updated_at,
+    })), next_offset: null });
     if (path === "/audio/voices") return send({
       models: ["flash", "plus"].map(id => ({ id, name: `qwen-audio-3.1-tts-${id}`, instant: id === "flash",
         prices: { speech_synthesis: { specs: [
           { key: "input:tokens", unit_size: 1000, credits_per_unit: "0.15" },
           { key: "output:tokens", unit_size: 1000, credits_per_unit: "1.2" }] } } })),
-      voices: ["龙安灵心", "龙安欢", "龙安风悦"].map((name, i) => ({ name, voice_id: `v${i}`,
-        kind: "preset", models: { flash: "preset", plus: "preset" }, rate: 1, pitch: 1 })),
+      voices: ["龙安灵心", "龙安欢", "龙安风悦","清晨旁白","深夜电台","晚风来信"].map((name, i) => ({ name, voice_id: `v${i}`,
+        kind: i<3?"preset":i===3?"clone":"design", models: { flash: "preset", plus: "preset" }, rate: 1, pitch: 1 })),
     });
     if (path === "/models/available") return send({ default_model_id: "model", models: [
       { id: "model", name: "验收模型", version: 1, capabilities: ["chat"], prices: {}, available: true,
@@ -65,18 +76,22 @@ async (page, base = "http://127.0.0.1:3286") => {
   });
   const button = name => page.getByRole("button", { name, exact: true });
   const screenshot = name => page.screenshot({ path: `playwright/${name}.png`, animations: "disabled" });
-  await button("小满").click();
+  await button("配音设置").click();
+  await button("应用到全部段落").waitFor();
+  await page.keyboard.press("Escape");
+  await button("第 1 段设置").click();
   await button("模型：qwen-audio-3.1-tts-flash").click();
   await page.getByRole("option", { selected: true }).waitFor();
   await screenshot("models");
   await page.keyboard.press("Escape");
   await screenshot("settings");
+  await page.keyboard.press("Escape");
   const script = page.getByLabel("第 2 段文稿");
   const long = "树荫挡住了直射的阳光，叶片蒸发也会带走热量。\n\n沿着这条街走下去，你会发现每个路口都有不一样的声音。\n\n".repeat(4);
   await script.fill(long);
   await script.press("Control+Home");
   await screenshot("paragraph");
-  await button("小满").click();
+  await button("第 1 段设置").click();
   await button("龙安灵心").click();
   await button("已选用").waitFor();
   await screenshot("voices");
@@ -90,8 +105,16 @@ async (page, base = "http://127.0.0.1:3286") => {
   await page.setViewportSize({ width: 1360, height: 850 });
   await page.reload();
   await button("选择第 2 段").click();
+  if (samples.length) {
+    await page.getByRole("slider",{name:"播放进度"}).waitFor();
+    await button("播放").click();
+    await button("暂停").click();
+  }
   if (await page.locator(".chat-main").count()) throw Error("独立创作加载了对话");
   await screenshot("studio");
+  await page.setViewportSize({width:390,height:844});
+  await screenshot("studio-mobile");
+  await page.setViewportSize({width:1360,height:850});
   await button("Agent 协助 第 2 段").click();
   await button("选择已有对话").click();
   await page.locator("[data-search-result]").first().click();
@@ -109,7 +132,31 @@ async (page, base = "http://127.0.0.1:3286") => {
   const editor = await page.locator(".work-editor").boundingBox();
   if (!bar || !editor || bar.x !== editor.x || bar.width !== editor.width) throw Error("标签栏没有贴合右侧作品区");
   await screenshot("split");
-  await button("全屏").click();
+  const divider=page.getByRole("separator",{name:"调整对话与作品宽度"});
+  const bounds=await page.locator(".work-surface").boundingBox();
+  async function dragTo(x){
+    const handle=await divider.boundingBox();
+    await page.mouse.move(handle.x+5,handle.y+90);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x+x,handle.y+90,{steps:12});
+    await page.mouse.up();
+  }
+  await dragTo(480);
+  await dragTo(15);
+  await button("退出完整视图").click();
+  if(Math.abs((await divider.boundingBox()).x+5-bounds.x-480)>3)throw Error("未恢复拖动宽度");
+  await button("进入完整视图").click();
+  await screenshot("full");
+  await dragTo(415);
+  await button("新建标签").click();
+  await page.getByRole("textbox",{name:"文字配音"}).fill("新标签草稿");
+  await button("树荫下的城市").click();
+  await button("声音创作").click();
+  if(await page.getByRole("textbox",{name:"文字配音"}).inputValue()!=="新标签草稿")throw Error("草稿丢失");
+  await button("关闭 声音创作").click();
+  await button("隐藏标签页").click();
+  await button("显示标签页").click();
+  await button("进入完整视图").click();
   await page.reload();
   await page.locator('.work-surface[data-layout="floating"]').waitFor();
   await button("树荫下的城市").waitFor();
@@ -117,7 +164,7 @@ async (page, base = "http://127.0.0.1:3286") => {
   if (await page.locator(".work-tabs > div").count() !== 2) throw Error("标签没有恢复");
   await page.setViewportSize({ width: 390, height: 844 });
   await screenshot("mobile");
-  await button("专注对话").click();
+  await button("隐藏标签页").click();
   if (created || sends.length) throw Error("提前创建或发送");
   await button("发送问题").click();
   await page.getByText("测试版本冲突").first().waitFor();
@@ -135,17 +182,31 @@ async (page, base = "http://127.0.0.1:3286") => {
   await input.waitFor();
   if (await page.locator(".work-toolbar").count()) throw Error("已关闭的标签被重放");
   if (created !== 1 || sends.length !== 2 || sends[1].work_reference.segment) throw Error("首次发送异常");
-  await page.goto(`${base}/audio-studio?voices=1`);
-  await button("复刻声音").click();
-  await button("返回").click();
-  await button("设计声音").click();
-  await button("返回").click();
-  await button("用此声音").first().click();
-  await button("龙安灵心").waitFor();
+  await page.setViewportSize({width:1360,height:850});
+  await page.goto(`${base}/audio-studio`);
+  await button("全部作品").waitFor();
+  await screenshot("home");
+  await page.setViewportSize({width:390,height:844});
+  await screenshot("home-mobile");
+  await page.setViewportSize({width:1360,height:850});
+  await button("我的作品").click();
+  await screenshot("works");
   await button("声音库").click();
-  await button("已选用").waitFor();
-  await page.keyboard.press("Escape");
-  await page.getByRole("dialog").waitFor({ state: "hidden" });
-  if (page.url() !== `${base}/audio-studio`) throw Error("关闭声音库没有返回首页");
+  await button("管理清晨旁白").first().waitFor();
+  await screenshot("library");
+  await page.setViewportSize({width:390,height:844});
+  await screenshot("library-mobile");
+  await page.setViewportSize({width:1360,height:850});
+  await button("创建声音").click();
+  await button("复刻声音").click();
+  await screenshot("record");
+  await button("返回").click();
+  await button("创建声音").click();
+  await button("设计声音").click();
+  await screenshot("design");
+  await button("返回").click();
+  await button("用于作品").first().click();
+  await button("龙安灵心").waitFor();
+  if (page.url() !== `${base}/audio-studio`) throw Error("选用声音没有返回首页");
   return { created, sends };
 }

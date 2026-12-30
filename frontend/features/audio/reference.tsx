@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
+import { Mic, Square, Upload, Folder } from "lucide-react";
 import { Dialog } from "../../components/ui/dialog";
 import { directUpload } from "../resources/direct-upload";
 import "@svar-ui/react-filemanager/all.css";
@@ -10,13 +11,21 @@ const Picker = dynamic(() => import("../resources/willow/willow-explorer").then(
   ssr: false,
 });
 
-export function Reference({ account, save }: { account: string; save: (data: object) => Promise<void> }) {
+export function Reference({ account, save, useAfter }: { account: string; save: (data: object) => Promise<void>; useAfter?:boolean }) {
   const [selection, setSelection] = useState(0);
   const [picker, setPicker] = useState(false);
   const [file, setFile] = useState<File>();
   const [resource, setResource] = useState<{ id: string; path: string; revision: string }>();
   const [url, setUrl] = useState("");
   const [recording, setRecording] = useState(false);
+  const [elapsed,setElapsed]=useState(0);
+  useEffect(()=>{
+    if(!recording)return;
+    const start=Date.now();
+    setElapsed(0);
+    const timer=setInterval(()=>setElapsed(Math.floor((Date.now()-start)/1000)),500);
+    return ()=>clearInterval(timer);
+  },[recording]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const recorder = useRef<MediaRecorder | null>(null);
@@ -111,8 +120,14 @@ export function Reference({ account, save }: { account: string; save: (data: obj
         }
       }}
     >
-      <p>选择一段只有一个人说话的清晰录音，建议 10 至 20 秒。新录音和上传文件会保存到我的资源。</p>
-      <div className="au-row">
+      {!file&&!resource&&<div className="au-record">
+        <p>找一个安静的地方，自然地读一段话，建议 10 至 20 秒。</p>
+        <button type="button" className="au-mic" aria-label={recording?"停止录音":"开始录音"} disabled={busy} onClick={record}>
+          {recording?<Square size={28}/>:<Mic size={30}/>}
+        </button>
+        <strong>{recording?`录音中 · ${elapsed} 秒`:"点击开始录音"}</strong>
+      </div>}
+      <div className="au-row au-sources">
         <input
           type="file"
           hidden
@@ -120,15 +135,13 @@ export function Reference({ account, save }: { account: string; save: (data: obj
           ref={input}
           onChange={(e) => choose(e.target.files?.[0])}
         />
+        {file||resource?<button type="button" disabled={busy} onClick={()=>choose()}>重新录入</button>:<>
         <button type="button" disabled={busy || recording} onClick={() => input.current?.click()}>
-          上传录音
+          <Upload size={16}/>上传音频
         </button>
         <button type="button" disabled={busy || recording} onClick={() => setPicker(true)}>
-          我的资源
-        </button>
-        <button type="button" disabled={busy} onClick={record}>
-          {recording ? "停止录音" : "开始录音"}
-        </button>
+          <Folder size={16}/>从资源库选择
+        </button></>}
       </div>
       {picker && (
         <Dialog title="选择参考录音" wide onClose={() => setPicker(false)}>
@@ -143,7 +156,9 @@ export function Reference({ account, save }: { account: string; save: (data: obj
           />
         </Dialog>
       )}
-      <p>{resource?.path || file?.name}</p>
+      <p>新录音和上传文件会保存到我的资源。</p>
+      {error && <p role="alert">{error}</p>}
+      {(file||resource)&&<><p>{resource?.path || file?.name}</p>
       {url && <audio src={url} controls />}
       <label>
         声音名称
@@ -157,10 +172,9 @@ export function Reference({ account, save }: { account: string; save: (data: obj
         <input type="checkbox" required name="consent" key={selection} />
         我拥有复刻并使用这段声音的授权
       </label>
-      {error && <p role="alert">{error}</p>}
       <button className="au-primary" disabled={busy || recording || (!file && !resource)}>
-        保存到声音库
-      </button>
+        {useAfter?"保存并选用":"保存到声音库"}
+      </button></>}
     </form>
   );
 }

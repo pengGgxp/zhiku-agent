@@ -8,8 +8,13 @@ import type { ToolEvent } from "../chat/conversation-display";
 import { useWorkspaceWork, type WorkspaceWork } from "../workspace/work-surface";
 
 const Editor = lazy(() => import("./script-editor").then(module => ({ default: module.ScriptEditor })));
+const Home = lazy(() => import("./audio-home").then(module => ({ default: module.AudioHome })));
+export function audioHomeTab(account: string, id: string): WorkspaceWork {
+  return { kind: "audio-home", id, title: "声音创作", icon: <AudioLines size={15}/>,
+    editor: <Suspense fallback={<p>正在打开…</p>}><Home account={account} tabId={id}/></Suspense> };
+}
 export function audioWork(account: string, id: string, segment?: string, task?: string): WorkspaceWork {
-  return { kind: "audio", id, title: "音频文稿", editor: <Suspense fallback={<p>正在打开文稿…</p>}>
+  return { kind: "audio", id, title: "音频文稿", icon: <AudioLines size={15}/>, editor: <Suspense fallback={<p>正在打开文稿…</p>}>
     <Editor account={account} id={id} initialSegment={segment} initialTask={task}/>
   </Suspense> };
 }

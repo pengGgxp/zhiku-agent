@@ -146,6 +146,28 @@
 .au-layout [role="alert"] {
   color: var(--warning);
 }
+.au-deck { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:18px; margin:8px 0 32px; }
+.au-deck strong,.au-deck small { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.au-deck strong { flex:1; }
+.au-deck .au-layout { display:block; }
+.au-layout button.au-card { width:100%; aspect-ratio:2.1; border-radius:14px; padding:14px; align-items:end; justify-content:start; background-size:cover; }
+.au-card svg { width:34px; height:34px; padding:9px; border-radius:50%; background:var(--surface); }
+.au-search,.au-tags,.au-methods { display:flex; gap:8px; align-items:center; }
+.au-layout .au-search label { display:flex; align-items:center; gap:6px; border:1px solid var(--line); border-radius:10px; padding:8px 12px; }
+.au-search h3 + label { max-width:52%; margin-left:auto; }
+.au-layout .au-search input[type=search] { padding:0; border:0; background:none; width:100%; }
+.au-layout .sound-filters { margin:0; gap:15px; }
+.au-layout .sound-filters button { padding:0 2px; border-radius:0; font-size:13px; }
+.au-methods { flex-direction:column; }
+.au-methods button { display:grid; width:100%; grid-template-columns:54px 1fr; text-align:left; font-weight:600; }
+.au-methods svg { grid-row:1/3; width:50px; height:50px; padding:13px; border-radius:12px; background:var(--reference-soft); color:var(--reference); }
+.au-tone { height:76px; border-radius:12px; background-size:cover; }
+.au-tags { flex-wrap:wrap; }
+.au-tags button { font-size:12px; border-radius:20px; background:var(--hover); min-height:28px; padding:4px 9px; }
+.au-record { display:grid; justify-items:center; gap:20px; padding:22px 0; text-align:center; }
+.au-layout button.au-mic { border-radius:50%; height:78px; width:78px; margin:16px 0; background:var(--work-accent); color:var(--surface); box-shadow:0 0 0 12px var(--hover); }
+.au-sources { justify-content:center; }
+.au-picker aside > .au-row:empty { display:none; }
 .au-picker { container-type: inline-size; padding: 16px 12px 4px; }
 .au-picker .au-layout { grid-template-columns: minmax(0, 1fr); }
 .au-picker .au-layout aside { max-height: none; overflow: visible; border: 0; padding: 0; }
@@ -155,22 +177,23 @@
   color: var(--reference); background: var(--reference-soft);
 }
 .au-picker aside > .au-row { justify-content: space-between; margin-bottom: 8px; }
-.au-choice { display: grid; grid-template-columns: auto minmax(0,1fr) auto auto auto; align-items: center; gap: 4px; padding: 10px 8px; border-radius: 12px; }
+.au-choice { display: grid; grid-template-columns: auto minmax(0,1fr) auto auto auto; align-items: center; gap: 4px; padding: 10px 4px; border-bottom:1px solid var(--line); }
 .au-choice:hover { background: var(--surface-muted); }
-.au-choice[data-picked=true] { background: var(--reference-soft); }
 .au-choice strong, .au-choice small { display: block; overflow-wrap: anywhere; }
 .au-choice small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .au-picker .au-choice button { padding: 7px; min-height: 32px; color: var(--muted); font-size: 13px; }
 .au-picker .au-choice .au-wave {
   display: grid; place-items: center; border-radius: 50%; width: 38px; height: 38px; margin-right: 8px;
-  color: var(--reference); background: color-mix(in srgb, currentColor 16%, var(--surface));
+  color: var(--ink); background-size:cover; background-position:center;
 }
-.au-picker .au-choice:nth-of-type(3n) .au-wave { color: var(--success); }
-.au-picker .au-choice:nth-of-type(3n+1) .au-wave { color: var(--warning); }
 .au-picker .au-choice .au-use { color: var(--ink); margin-left: 6px; border: 1px solid var(--line); border-radius: 20px; min-width: 78px; }
 .au-picker .au-choice[data-picked=true] .au-use { color: var(--reference); border-color: transparent; }
 .au-picker footer { display: flex; justify-content: space-evenly; padding-top: 12px; border-top: 1px solid var(--line); margin-top: 10px; }
-@container (width < 370px) {
+@container (width < 640px) {
+  .au-deck { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+  .au-layout button.au-card { aspect-ratio:1.5; }
+}
+@container (width < 310px) {
   .au-choice { grid-template-columns: auto minmax(0,1fr) auto auto; padding-inline: 4px; }
   .au-choice .au-use { grid-column: 3 / -1; grid-row: 1; }
   .au-choice > button[aria-label]:not(.au-wave) { grid-row: 2; }

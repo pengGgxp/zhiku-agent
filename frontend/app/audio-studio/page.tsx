@@ -20,10 +20,10 @@ function AudioRoute() {
   const account = session.user.id;
   return (
     <WorkspaceShell screen="audio">
-      <WorkspaceHeader title="音频工作台" />
+      {!work && params.has("task") && <WorkspaceHeader title="音频工作台" />}
       {work ? <ScriptEditor key={`${account}:${work}`} account={account} id={work}/>
         : params.has("task") ? <AudioStudio key={account} account={account}/>
-        : <AudioHome key={account} account={account} openLibrary={params.has("voices")}/>}
+        : <AudioHome key={account} account={account} initial={params.has("voices")?2:params.has("list")?1:0}/>}
     </WorkspaceShell>
   );
 }

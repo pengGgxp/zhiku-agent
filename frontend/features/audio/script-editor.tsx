@@ -2,15 +2,18 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useWorkspaceWork } from "../workspace/work-surface";
-import { ArrowLeft, AudioLines, Plus, Undo2, MessageCirclePlus } from "lucide-react";
+import { ArrowLeft, AudioLines, Plus, Undo2, MessageCirclePlus, SlidersHorizontal, Play, ChevronDown } from "lucide-react";
+import { Dialog } from "../../components/ui/dialog";
+import { WavePlayer } from "./wave-player";
 import { stageWork } from "../workspace/work-reference";
 import { useRouter } from "next/navigation";
 import { API_URL, request } from "../../lib/http/api";
 import { audioMeters } from "../models/unified-types";
-import { AudioStudio, type Library, voiceSettings } from "./audio-studio";
+import { AudioStudio, type Library, voiceSettings, voiceArt } from "./audio-studio";
 import { ChoiceMenu } from "../../components/ui/choice-menu";
 import { splitScript, type Line } from "./script";
-import { SoundArt } from "./audio-home";
+import { Cover, StudioNav } from "./audio-home";
+import { WorkspaceHeader } from "../workspace/workspace-header";
 import "./creation.css";
 
 type Segment = Partial<Line> & { position?: number; candidate_id?: string; previous_choice?: string | null; version: number };
@@ -43,16 +46,18 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
   const [draft, setDraft] = useState<Draft>();
   const [active, setActive] = useState(initialSegment);
   const [settings, setSettings] = useState("");
-  const [picking, setPicking] = useState(false);
+  const [whole, setWhole] = useState<Line>();
+  const [picking, setPicking] = useState<"all"|"line">();
   const [track, setTrack] = useState(0);
-  const player = useRef<HTMLAudioElement>(null);
+  const [trigger,setTrigger]=useState(0);
+  const [single,setSingle]=useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const key = `script:${account}:${id}`;
   const endpoint = `/audio/works/${encodeURIComponent(id)}`;
   const attempt = useRef({ signature: "", key: "" });
   const lines = draft?.lines ?? (work ? linesOf(work) : []);
-  const line = lines.find(row => row.segment === active) ?? lines[0];
+  const line = whole ?? lines.find(row => row.segment === active) ?? lines[0];
   const pending = work?.tasks.some(task => !task.terminal);
   const stale = draft && draft.version !== work?.version;
   useLayoutEffect(() => {
@@ -100,6 +105,7 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
     catch { setError("本地空间不足，请及时保存文稿。"); }
   }
   function edit(patch: Partial<Line>) {
+    if (whole) { setWhole({ ...whole, ...patch }); return; }
     update(lines.map(row => row.segment === line.segment ? { ...row, ...patch } : row));
   }
   function clearDraft() {
@@ -132,11 +138,14 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
   const adopted = lines.flatMap(row => {
     const choice = work.segments[row.segment]?.candidate_id;
     const url = choice && work.tasks.find(t => t.task_id === choice)?.download_url;
-    return url ? [url] : [];
+    return url ? [{url,segment:row.segment}] : [];
   });
   const current = work.segments[line?.segment];
   const selectedTask = work.tasks.find(item => item.task_id === initialTask);
   const voice = library.voices.find(v => v.voice_id === line?.voice_id);
+  const commonId=lines[0]?.voice_id;
+  const common=library.voices.find(v=>v.voice_id===commonId);
+  const mixed=lines.some(row=>row.voice_id!==commonId);
   const models = library.models.filter(m => voice?.models[m.id] && voice.models[m.id] !== "register");
   const model = models.find(m => m.id === line?.model_id);
   const takes = work.tasks.filter(task => task.request.segment === line?.segment);
@@ -162,15 +171,19 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
     return act(async () => setWork(await write<Work>("segments", { ...version, segment: line.segment,
       text: line.text, candidate_id, undo: !candidate_id })));
   }
-  return <div className="workspace-body sound-page"><main className="sound-script">
-    <div className="sound-row sound-actions"><a href="/audio-studio"><ArrowLeft size={16}/>我的作品</a>
+  const actions = <div className="sound-row sound-actions">
       <small>{draft ? "本地草稿" : "已保存"}</small>
       {draft ? <button className="sound-primary" disabled={busy || !!stale} onClick={() => act(save)}>保存文稿</button>
-        : <button className="sound-assist" disabled={busy} onClick={assist}>
+        : <button className="sound-assist" aria-label={`Agent 协助 ${scopeLabel}`} disabled={busy} onClick={assist}>
           <MessageCirclePlus size={16}/>Agent 协助 <small>{scopeLabel}</small></button>}
-    </div>
+    </div>;
+  return <>
+    {!surface && <WorkspaceHeader title="音频工作台" titleContent={<div className="sound-actions"><StudioNav screen={1}/></div>} actions={actions}/>}
+    <div className="workspace-body sound-page">
+    {surface && actions}
+    <main className="sound-script">
     <div className="sound-heading">
-      <div className="sound-cover"><SoundArt seed={2}/></div>
+      <Cover id={id}/>
       <div><small>{lines.some(row => row.role) ? "角色配音" : "文字配音"} · {lines.length} 段</small><h1>{work.title}</h1></div>
     </div>
     {initialTask && <div className="sound-row">
@@ -179,24 +192,23 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
         {selectedTask.download_url && <audio controls preload="none" src={`${API_URL}${selectedTask.download_url}?inline=true`}/>}
       </> : <small>该任务已不可用</small>}
     </div>}
-    {!!adopted.length && <div className="sound-row">
-      <small>已采用 · {Math.min(track + 1, adopted.length)} / {adopted.length}</small>
-      <audio ref={player} controls preload="metadata" src={`${API_URL}${adopted[Math.min(track, adopted.length - 1)]}?inline=true`}
-        onEnded={() => {
-          if (track + 1 >= adopted.length) { setTrack(0); return; }
-          setTrack(track + 1);
-          requestAnimationFrame(() => void player.current?.play().catch(() => setError("请点击播放继续试听。")));
-        }}/>
-    </div>}
-    <h2>文稿</h2>
+    {!!adopted.length && <><WavePlayer urls={adopted.map(t=>t.url)} index={Math.min(track,adopted.length-1)}
+      single={single} trigger={trigger} onIndex={setTrack} onFinish={()=>{setSingle(false);setTrack(0)}}/>
+      {(draft||adopted.length!==lines.length)&&<small>播放已采用的 {adopted.length} 段录音</small>}</>}
+    <div className="sound-row sound-bar"><h2>文稿</h2>
+      {!!line&&<button disabled={busy} aria-label="选择作品声音" onClick={()=>setPicking("all")}>
+        {common&&!mixed?<i style={voiceArt(common.voice_id)}/>:<AudioLines size={16}/>}{mixed?"多种声音":common?.name||"选择声音"}<ChevronDown size={14}/></button>}
+      {!!line&&<button aria-label="配音设置" onClick={()=>setWhole(lines[0])}><SlidersHorizontal size={17}/></button>}
+    </div>
     {error && <p role="alert">{error} <button onClick={() => act(async () => setWork(await request<Work>(endpoint)))}>重新读取</button></p>}
     {stale && <p role="alert">作品已有新版本。本地修改仍保留，请复制需要的内容后再
       <button onClick={clearDraft}>放弃本地修改并打开新版</button></p>}
-    {picking && <AudioStudio account={account} picker={{ current: line.voice_id, onClose: () => setPicking(false),
+    {picking && <AudioStudio account={account} picker={{ current: picking==="line"?line.voice_id:mixed?"":commonId, onClose: () => setPicking(undefined),
       onPick(v, data) {
         setLibrary(data);
-        edit(voiceSettings(v, data.models, line.model_id));
-        setPicking(false);
+        if(picking==="line")edit(voiceSettings(v, data.models, line.model_id));
+        else update(lines.map(item=>({...item,...voiceSettings(v,data.models,item.model_id)})));
+        setPicking(undefined);
       } }}/>}
     {lines.map((row, i) => <article key={row.segment} data-current={active === row.segment}>
       <div className="sound-line">
@@ -213,15 +225,24 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
             setSelection({ segment: row.segment, start: offset(input.selectionStart), end: offset(input.selectionEnd) });
           }}
           onChange={e => update(lines.map(item => item === row ? { ...row, text: e.target.value } : item))}/>
-        <button aria-expanded={active === row.segment && settings === row.segment} onClick={() => {
+        <div className="sound-tools">
+        <button aria-label={row.role||`第 ${i+1} 段设置`} title="段落设置" aria-expanded={active === row.segment && settings === row.segment} onClick={() => {
           setSettings(active === row.segment && settings === row.segment ? "" : row.segment);
           setActive(row.segment);
-        }}><AudioLines size={15}/>{row.role || library.voices.find(v => v.voice_id === row.voice_id)?.name || "选声音"}</button>
+        }}><SlidersHorizontal size={15}/>{row.role || (mixed&&library.voices.find(v => v.voice_id === row.voice_id)?.name)}</button>
+        {adopted.some(t=>t.segment===row.segment)?<button aria-label={`试听第 ${i+1} 段`} onClick={()=>{
+          setSingle(true);setTrack(adopted.findIndex(t=>t.segment===row.segment));setTrigger(n=>n+1);
+        }}><Play size={14} fill="currentColor"/></button>:<button aria-label={`第 ${i+1} 段配音`} onClick={()=>{
+          setActive(row.segment);setSettings(row.segment);
+        }}><AudioLines size={15}/>{work.tasks.some(t=>t.request.segment===row.segment&&!t.terminal)?"生成中":"配音"}</button>}
+        </div>
       </div>
-      {active === row.segment && settings === row.segment && <fieldset disabled={busy} className="sound-settings">
-        <div className="sound-fields">
-          <label>角色<input placeholder="可选" value={line.role} maxLength={80} onChange={e => edit({ role: e.target.value })}/></label>
-          <div>声音库<button aria-haspopup="dialog" onClick={() => setPicking(true)}>
+    </article>)}
+    {line && (whole || active===line.segment && settings===line.segment) && <Dialog title={whole?"作品配音":`第 ${selectedIndex+1} 段 · 配音设置`} busy={busy} onClose={()=>{setSettings("");setWhole(undefined)}}>
+      <fieldset disabled={busy} className="sound-settings">
+        <div className="sound-fields" data-whole={!!whole}>
+          {!whole&&<label>角色<input placeholder="可选" value={line.role} maxLength={80} onChange={e => edit({ role: e.target.value })}/></label>}
+          <div>声音库<button aria-haspopup="dialog" onClick={() => setPicking("line")}>
             <AudioLines size={16}/>{voice?.name ?? "选择声音"}</button></div>
           <div>模型{models.length ? <ChoiceMenu label="模型" width={300} triggerClass="au-model" placeholder="选择模型"
             value={model?.id ?? ""} options={models.map(m => ({ label: m.name, value: m.id }))}
@@ -233,19 +254,24 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
             <label key={k}>{k === "rate" ? "语速" : "音调"}
               <input type="range" min=".5" max="2" step=".1" value={line[k]} onChange={e => edit({ [k]: Number(e.target.value) })}/>
               {line[k].toFixed(1)}</label>)}
-          {voice && <button onClick={() => update(lines.map(item => item.role !== line.role ? item : { ...item,
+          {!whole && voice && <button onClick={() => update(lines.map(item => item.role !== line.role ? item : { ...item,
             voice_id: line.voice_id, model_id: line.model_id, rate: line.rate, pitch: line.pitch }))}>
             {line.role ? "应用到同角色" : "应用到所有无角色段落"}</button>}
         </div>
         <div className="sound-row">
           <small>{model?.prices.speech_synthesis?.specs.map(s => `${audioMeters[s.key]} ${s.credits_per_unit} 积分 / ${s.unit_size}`).join(" · ")
             ?? (voice && !models.length ? "请到声音库适配此声音" : "选择声音后可生成这一段")}</small>
-          <button className="sound-primary" disabled={!!draft || generating || !model || !line.text.trim()}
+          {whole?<button className="sound-primary" disabled={!model || !!stale} onClick={()=>{
+            const {voice_id, model_id, rate, pitch}=whole;
+            update(lines.map(row=>({...row,voice_id,model_id,rate,pitch})));
+            setWhole(undefined);
+          }}>应用到全部段落</button>:draft?<button className="sound-primary" disabled={!!stale} onClick={()=>act(save)}>保存文稿</button>:<button className="sound-primary" disabled={generating || !model || !line.text.trim()}
             onClick={() => act(() => task({ ...version, operation: "generate", segment: line.segment, text: line.text,
               capability: "speech_synthesis", model_id: model?.id, parameters: { voice_id: line.voice_id, rate: line.rate, pitch: line.pitch } }))}>
-            <AudioLines size={16}/>{generating ? "生成中…" : draft ? "请先保存文稿" : "生成这段"}</button>
+            <AudioLines size={16}/>{generating ? "生成中…" : "生成这段"}</button>}
         </div>
-        {takes.map(t => t.download_url ? <div className="sound-row" key={t.task_id}>
+        {error && <p role="alert">{error}</p>}
+        {!whole && takes.map(t => t.download_url ? <div className="sound-row" key={t.task_id}>
           <audio controls preload="none" src={`${API_URL}${t.download_url}?inline=true`}/>
           {t.request.text !== line.text && <small>旧稿</small>}
           {t.credits != null && <small>{t.credits} 积分</small>}
@@ -255,12 +281,11 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
           <span>{t.error || "生成失败"}</span><button disabled={!!draft || generating}
             onClick={() => act(() => task({ task_id: t.task_id, action: "retry" }, true))}>重试这段</button>
         </div> : t.terminal && t.error && <p role="alert" key={t.task_id}>{t.error}</p>)}
-        {current && "previous_choice" in current && <button disabled={!!draft} onClick={() => choose()}><Undo2 size={15}/>撤销采用</button>}
-      </fieldset>}
-    </article>)}
+        {!whole && current && "previous_choice" in current && <button disabled={!!draft} onClick={() => choose()}><Undo2 size={15}/>撤销采用</button>}
+      </fieldset></Dialog>}
     <button disabled={busy} onClick={() => {
       const next = { ...splitScript("新段落", false)[0], text: "" };
-      update([...lines, next]); setActive(next.segment);
+      update([...lines, {...next,...(!mixed&&common?{...voiceSettings(common,library.models,lines[0].model_id),rate:lines[0].rate,pitch:lines[0].pitch}:{})}]); setActive(next.segment);
     }}><Plus size={16}/>添加段落</button>
-  </main></div>;
+  </main></div></>;
 }

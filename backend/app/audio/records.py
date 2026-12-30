@@ -107,7 +107,10 @@ def task_view(row):
 
 
 def summary(work):
+    segments = list(work.segments.values())
     return {"work_id": str(work.id), "title": work.title, "version": work.version,
+            "segment_count": len(segments), "has_roles": any(s.get("role") for s in segments),
+            "adopted_count": sum(bool(s.get("candidate_id")) for s in segments),
             "studio_url": f"/audio-studio?work={work.id}",
             "updated_at": work.updated_at.isoformat()}
 
