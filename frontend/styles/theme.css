@@ -27,7 +27,6 @@
   --agent-border: var(--line);
   --agent-focus-ring-soft: var(--focus-ring-soft);
   --reference: light-dark(#246674, #92d3df);
-  --work-accent: light-dark(#6741ce, #b6a1ff);
   --reference-soft: color-mix(in srgb, var(--reference) 10%, var(--surface));
   --success: light-dark(#14724c, #81ddb0);
   --success-foreground: var(--success);

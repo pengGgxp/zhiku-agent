@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useWorkspaceWork } from "../workspace/work-surface";
-import { ArrowLeft, AudioLines, Plus, Undo2, MessageCirclePlus, SlidersHorizontal, Play, ChevronDown } from "lucide-react";
+import { ArrowLeft, AudioLines, Plus, Undo2, MessageCirclePlus, SlidersHorizontal, Pause, Play, ChevronDown } from "lucide-react";
 import { Dialog } from "../../components/ui/dialog";
 import { WavePlayer } from "./wave-player";
 import { stageWork } from "../workspace/work-reference";
@@ -49,6 +49,7 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
   const [whole, setWhole] = useState<Line>();
   const [picking, setPicking] = useState<"all"|"line">();
   const [track, setTrack] = useState(0);
+  const [playing, setPlaying] = useState(false);
   const [trigger,setTrigger]=useState(0);
   const [single,setSingle]=useState(false);
   const [error, setError] = useState("");
@@ -140,6 +141,8 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
     const url = choice && work.tasks.find(t => t.task_id === choice)?.download_url;
     return url ? [{url,segment:row.segment}] : [];
   });
+  const currentTrack = Math.min(track, adopted.length - 1);
+  const playingSegment = playing ? adopted[currentTrack]?.segment : undefined;
   const current = work.segments[line?.segment];
   const selectedTask = work.tasks.find(item => item.task_id === initialTask);
   const voice = library.voices.find(v => v.voice_id === line?.voice_id);
@@ -192,7 +195,7 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
         {selectedTask.download_url && <audio controls preload="none" src={`${API_URL}${selectedTask.download_url}?inline=true`}/>}
       </> : <small>该任务已不可用</small>}
     </div>}
-    {!!adopted.length && <><WavePlayer urls={adopted.map(t=>t.url)} index={Math.min(track,adopted.length-1)}
+    {!!adopted.length && <><WavePlayer urls={adopted.map(t=>t.url)} index={currentTrack} playing={playing} onPlaying={setPlaying}
       single={single} trigger={trigger} onIndex={setTrack} onFinish={()=>{setSingle(false);setTrack(0)}}/>
       {(draft||adopted.length!==lines.length)&&<small>播放已采用的 {adopted.length} 段录音</small>}</>}
     <div className="sound-row sound-bar"><h2>文稿</h2>
@@ -230,9 +233,11 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
           setSettings(active === row.segment && settings === row.segment ? "" : row.segment);
           setActive(row.segment);
         }}><SlidersHorizontal size={15}/>{row.role || (mixed&&library.voices.find(v => v.voice_id === row.voice_id)?.name)}</button>
-        {adopted.some(t=>t.segment===row.segment)?<button aria-label={`试听第 ${i+1} 段`} onClick={()=>{
-          setSingle(true);setTrack(adopted.findIndex(t=>t.segment===row.segment));setTrigger(n=>n+1);
-        }}><Play size={14} fill="currentColor"/></button>:<button aria-label={`第 ${i+1} 段配音`} onClick={()=>{
+        {adopted.some(t=>t.segment===row.segment)?<button data-playing={playingSegment===row.segment}
+          aria-label={`${playingSegment===row.segment?"暂停":"试听"}第 ${i+1} 段`} onClick={()=>{
+          if (playingSegment !== row.segment) setSingle(true);
+          setTrack(adopted.findIndex(t=>t.segment===row.segment));setTrigger(n=>n+1);
+        }}>{playingSegment===row.segment?<Pause size={14} fill="currentColor"/>:<Play size={14} fill="currentColor"/>}</button>:<button aria-label={`第 ${i+1} 段配音`} onClick={()=>{
           setActive(row.segment);setSettings(row.segment);
         }}><AudioLines size={15}/>{work.tasks.some(t=>t.request.segment===row.segment&&!t.terminal)?"生成中":"配音"}</button>}
         </div>

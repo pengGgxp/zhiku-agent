@@ -21,13 +21,15 @@ async function peaks(url: string, signal: AbortSignal): Promise<Clip> {
   return {duration:data.duration,bars};
 }
 
-export function WavePlayer({ urls, index, single, onIndex, onFinish, trigger }: {
+export function WavePlayer({ urls, index, single, onIndex, onFinish, trigger, playing, onPlaying }: {
+  playing: boolean; onPlaying: (value: boolean) => void;
   urls:string[]; index:number; single:boolean; onIndex:(i:number)=>void; onFinish:()=>void; trigger:number;
 }) {
   const audio=useRef<HTMLAudioElement>(null);
   const [clips,setClips]=useState<Clip[]>([]);
+  const [fallback, setFallback] = useState(false);
   const [position,setPosition]=useState(0);
-  const [playing,setPlaying]=useState(false);
+  useEffect(() => () => onPlaying(false), [onPlaying]);
   const [error,setError]=useState("");
   const signature=JSON.stringify(urls);
   const lastTrigger=useRef(0);
@@ -50,6 +52,7 @@ export function WavePlayer({ urls, index, single, onIndex, onFinish, trigger }: 
   }
   useEffect(()=>{
     const controller=new AbortController();
+    setFallback(false);
     setClips([]);
     void (async()=>{
       const loaded:Clip[]=[];
@@ -58,7 +61,7 @@ export function WavePlayer({ urls, index, single, onIndex, onFinish, trigger }: 
         loaded.push(await peaks(url,controller.signal));
       }
       if(!controller.signal.aborted)setClips(loaded);
-    })().catch(()=>{/* 浏览器无法解码时保留原生播放器。 */});
+    })().catch(()=>{ if (!controller.signal.aborted) setFallback(true); });
     return ()=>controller.abort();
   },[signature]);
   useEffect(()=>{
@@ -68,7 +71,7 @@ export function WavePlayer({ urls, index, single, onIndex, onFinish, trigger }: 
     if(trigger!==lastTrigger.current || offset!==undefined){
       lastTrigger.current=trigger;
       if(!element.paused && offset===undefined)element.pause();
-      else {element.currentTime=offset??0;resume()}
+      else {if(offset!==undefined)element.currentTime=offset;resume()}
     }
   },[trigger,index]);
   function seek(time:number){
@@ -78,17 +81,17 @@ export function WavePlayer({ urls, index, single, onIndex, onFinish, trigger }: 
     else {next.current=time;onIndex(i)}
   }
   return <div className="sound-player">
-    <audio ref={audio} controls={!total} preload="metadata" src={src(urls[index]??urls[0])}
-      onPlay={()=>setPlaying(true)} onPause={()=>setPlaying(false)}
+    <audio ref={audio} controls={fallback} preload="metadata" src={src(urls[index]??urls[0])}
+      onPlay={()=>onPlaying(true)} onPause={()=>onPlaying(false)}
       onTimeUpdate={e=>setPosition(e.currentTarget.currentTime)}
       onEnded={()=>{
         if(single||index===urls.length-1){onFinish();audio.current!.currentTime=0;return}
         next.current=0;onIndex(index+1);
       }}/>
-    {!!total&&<>
+    {!fallback&&<>
       <button aria-label={playing?"暂停":"播放"} onClick={()=>playing?audio.current?.pause():resume()}>
         {playing?<Pause size={19} fill="currentColor"/>:<Play size={19} fill="currentColor"/>}</button>
-      <div className="sound-peaks">
+      {total ? <div className="sound-peaks">
         <svg width="100%" preserveAspectRatio="none" viewBox="0 0 720 100" aria-hidden="true">
           {bars.map((v,i)=>{
             const height=Math.min(98,5+Math.sqrt(v)*90);
@@ -96,9 +99,10 @@ export function WavePlayer({ urls, index, single, onIndex, onFinish, trigger }: 
               fill={i/180<(start+position)/total?"var(--ink)":"currentColor"}/>;
           })}
         </svg>
+        {start+position>0 && <i aria-hidden="true" style={{left:`${Math.min(1,(start+position)/total)*100}%`}}/>}
         <input aria-label="播放进度" type="range" step=".05" max={total} value={start+position} onChange={e=>seek(+e.target.value)}/>
-      </div>
-      <time>{stamp(start+position)} / {stamp(total)}</time>
+      </div> : <small role="status">正在读取波形…</small>}
+      {!!total && <time>{stamp(start+position)} / {stamp(total)}</time>}
     </>}
     {error&&<small role="alert">{error}</small>}
   </div>;

@@ -75,6 +75,7 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
     sessionStorage.setItem("rag-chat-draft:test:existing", JSON.stringify({ text: "未发的草稿" }));
   });
   const button = name => page.getByRole("button", { name, exact: true });
+  const progress = page.getByRole("slider",{name:"播放进度"});
   const screenshot = name => page.screenshot({ path: `playwright/${name}.png`, animations: "disabled" });
   await button("配音设置").click();
   await button("应用到全部段落").waitFor();
@@ -106,9 +107,18 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
   await page.reload();
   await button("选择第 2 段").click();
   if (samples.length) {
-    await page.getByRole("slider",{name:"播放进度"}).waitFor();
+    await progress.waitFor();
     await button("播放").click();
+    await button("暂停第 1 段").waitFor();
+    await page.waitForFunction(() => Number(document.querySelector(".sound-peaks input")?.value) > 1);
+    if (await button("选择第 2 段").getAttribute("aria-pressed") !== "true") throw Error("播放改变了文稿选区");
+    await screenshot("playing");
+    await button("暂停第 1 段").click();
+    await button("播放").waitFor();
+    await button("试听第 2 段").click();
+    await button("暂停第 2 段").waitFor();
     await button("暂停").click();
+    await button("试听第 2 段").waitFor();
   }
   if (await page.locator(".chat-main").count()) throw Error("独立创作加载了对话");
   await screenshot("studio");
@@ -152,7 +162,7 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
   await page.getByRole("textbox",{name:"文字配音"}).fill("新标签草稿");
   await button("树荫下的城市").click();
   await button("声音创作").click();
-  if(await page.getByRole("textbox",{name:"文字配音"}).inputValue()!=="新标签草稿")throw Error("草稿丢失");
+  await page.waitForFunction(() => document.querySelector('textarea[aria-label="文字配音"]')?.value === "新标签草稿");
   await button("关闭 声音创作").click();
   await button("隐藏标签页").click();
   await button("显示标签页").click();
@@ -163,6 +173,7 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
   await button("夏日来信").waitFor();
   if (await page.locator(".work-tabs > div").count() !== 2) throw Error("标签没有恢复");
   await page.setViewportSize({ width: 390, height: 844 });
+  if (samples.length) await progress.waitFor();
   await screenshot("mobile");
   await button("隐藏标签页").click();
   if (created || sends.length) throw Error("提前创建或发送");
@@ -186,6 +197,9 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
   await page.goto(`${base}/audio-studio`);
   await button("全部作品").waitFor();
   await screenshot("home");
+  await page.emulateMedia({ colorScheme: "light" });
+  await screenshot("home-light");
+  await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({width:390,height:844});
   await screenshot("home-mobile");
   await page.setViewportSize({width:1360,height:850});

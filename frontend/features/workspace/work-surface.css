@@ -30,15 +30,16 @@
 .work-resume button:hover { background: var(--hover); }
 .work-tabs {
   display: flex;
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   gap: 4px;
   overflow-x: auto;
   scrollbar-width: thin;
 }
 .work-tabs > div { display: flex; flex: none; align-items: center; height: 46px; padding-inline: 4px; color: var(--muted); position: relative; }
-.work-tabs > div + div::before { content: ""; position: absolute; left: -2px; height: 18px; border-left: 1px solid var(--line); }
-.work-tabs > div[data-active=true] { box-shadow: inset 0 -2px var(--work-accent); font-weight: 500; color: var(--ink); }
+.work-toolbar .work-layout { margin-left: auto; }
+.work-tabs > div + div::before { content: ""; position: absolute; left: -2px; height: 16px; border-left: 1px solid color-mix(in srgb, var(--line) 65%, var(--border-strong)); }
+.work-tabs > div[data-active=true] { box-shadow: inset 0 -2px var(--ink); font-weight: 600; color: var(--ink); }
 .work-tabs span { max-width: 168px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .work-tabs > div button { color: inherit; }
 .work-tabs > div button:first-child { padding-left: 12px; }
@@ -76,7 +77,8 @@
 .work-surface .composer-meta { display: none; }
 @container work (width < 840px) {
   .work-toolbar .work-layout { display: none; }
-  .work-surface:not([data-layout="hidden"]) > .work-editor > .work-body { padding-bottom: 175px; }
+  .work-toolbar > button:last-child { margin-left: auto; }
+  .work-surface:not([data-layout="hidden"]) > .work-editor > .work-body { padding-bottom: 236px; scroll-padding-bottom:236px; }
 }
 @container work (width >= 840px) {
   .work-surface[data-layout="split"] > .chat-main {
@@ -99,10 +101,10 @@
   }
   .work-surface:not([data-layout="split"]) .work-divider { margin-inline: 0 -10px; }
   .work-divider::before { content: ""; position: absolute; inset: 0 auto 0 4px; width: 2px; }
-  .work-divider:is(:hover,:focus-visible,[data-drag=true])::before { background: var(--work-accent); }
+  .work-divider:is(:hover,:focus-visible,[data-drag=true])::before { background: var(--muted); }
   .work-divider[data-snap=true]::after {
     content: "进入完整视图"; position: absolute; top: 45%; left: 12px; white-space: nowrap;
     background: var(--ink); color: var(--surface); padding: 6px 10px; border-radius: 8px;
   }
-  .work-surface[data-layout="floating"] > .work-editor > .work-body { padding-bottom: 175px; }
+  .work-surface[data-layout="floating"] > .work-editor > .work-body { padding-bottom: 236px; scroll-padding-bottom:236px; }
 }

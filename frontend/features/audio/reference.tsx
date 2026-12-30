@@ -122,7 +122,7 @@ export function Reference({ account, save, useAfter }: { account: string; save: 
     >
       {!file&&!resource&&<div className="au-record">
         <p>找一个安静的地方，自然地读一段话，建议 10 至 20 秒。</p>
-        <button type="button" className="au-mic" aria-label={recording?"停止录音":"开始录音"} disabled={busy} onClick={record}>
+        <button type="button" className="au-mic" aria-pressed={recording} aria-label={recording?"停止录音":"开始录音"} disabled={busy} onClick={record}>
           {recording?<Square size={28}/>:<Mic size={30}/>}
         </button>
         <strong>{recording?`录音中 · ${elapsed} 秒`:"点击开始录音"}</strong>

@@ -160,12 +160,13 @@
 .au-layout .sound-filters button { padding:0 2px; border-radius:0; font-size:13px; }
 .au-methods { flex-direction:column; }
 .au-methods button { display:grid; width:100%; grid-template-columns:54px 1fr; text-align:left; font-weight:600; }
-.au-methods svg { grid-row:1/3; width:50px; height:50px; padding:13px; border-radius:12px; background:var(--reference-soft); color:var(--reference); }
+.au-methods svg { grid-row:1/3; width:50px; height:50px; padding:13px; border-radius:12px; background:var(--brand-soft); color:var(--ink); }
 .au-tone { height:76px; border-radius:12px; background-size:cover; }
 .au-tags { flex-wrap:wrap; }
 .au-tags button { font-size:12px; border-radius:20px; background:var(--hover); min-height:28px; padding:4px 9px; }
 .au-record { display:grid; justify-items:center; gap:20px; padding:22px 0; text-align:center; }
-.au-layout button.au-mic { border-radius:50%; height:78px; width:78px; margin:16px 0; background:var(--work-accent); color:var(--surface); box-shadow:0 0 0 12px var(--hover); }
+.au-layout button.au-mic { border-radius:50%; height:78px; width:78px; margin:16px 0; background:var(--ink); color:var(--surface); box-shadow:0 0 0 12px var(--hover); }
+.au-layout button.au-mic[aria-pressed=true] { background:var(--danger); }
 .au-sources { justify-content:center; }
 .au-picker aside > .au-row:empty { display:none; }
 .au-picker { container-type: inline-size; padding: 16px 12px 4px; }
@@ -174,7 +175,7 @@
 .au-layout button.au-model { border: 1px solid var(--line); justify-content: space-between; text-align: left; min-width: 0; }
 .au-layout button.au-model svg { flex: none; }
 :is(.au-layout, .sound-fields) .choice-menu[popover] button[aria-selected=true] {
-  color: var(--reference); background: var(--reference-soft);
+  color: var(--ink); background: var(--brand-soft);
 }
 .au-picker aside > .au-row { justify-content: space-between; margin-bottom: 8px; }
 .au-choice { display: grid; grid-template-columns: auto minmax(0,1fr) auto auto auto; align-items: center; gap: 4px; padding: 10px 4px; border-bottom:1px solid var(--line); }
@@ -187,7 +188,7 @@
   color: var(--ink); background-size:cover; background-position:center;
 }
 .au-picker .au-choice .au-use { color: var(--ink); margin-left: 6px; border: 1px solid var(--line); border-radius: 20px; min-width: 78px; }
-.au-picker .au-choice[data-picked=true] .au-use { color: var(--reference); border-color: transparent; }
+.au-picker .au-choice[data-picked=true] .au-use { color: var(--ink); border-color: transparent; }
 .au-picker footer { display: flex; justify-content: space-evenly; padding-top: 12px; border-top: 1px solid var(--line); margin-top: 10px; }
 @container (width < 640px) {
   .au-deck { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
