@@ -1,15 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import dynamic from "next/dynamic";
+import { ResourceLibrary } from "../resources/resource-library";
 import { Mic, Square, Upload, Folder } from "lucide-react";
 import { Dialog } from "../../components/ui/dialog";
 import { directUpload } from "../resources/direct-upload";
-import "@svar-ui/react-filemanager/all.css";
-import "../resources/willow/willow.css";
-import "../resources/willow/willow-menu.css";
-
-export const Picker = dynamic(() => import("../resources/willow/willow-explorer").then((m) => m.WillowExplorer), {
-  ssr: false,
-});
 
 export function Reference({ account, save, useAfter }: { account: string; save: (data: object) => Promise<void>; useAfter?:boolean }) {
   const [selection, setSelection] = useState(0);
@@ -145,12 +138,13 @@ export function Reference({ account, save, useAfter }: { account: string; save: 
       </div>
       {picker && (
         <Dialog title="选择参考录音" wide restoreTrigger onClose={() => setPicker(false)}>
-          <Picker
+          <ResourceLibrary
             select={async (item) => {
               if (!item.content_type.startsWith("audio/")) throw Error("请选择音频文件");
+              if (!item.revision) throw Error("录音版本不可用，请刷新后重新选择");
               setFile(undefined);
               setSelection(n => n + 1);
-              setResource(item);
+              setResource({ ...item, revision: item.revision });
               setPicker(false);
             }}
           />
