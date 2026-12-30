@@ -23,7 +23,7 @@ from app.model_catalog.routing import resolve_candidates
 from app.models import AudioTask, AudioWork, User
 from . import speech, voices
 from .errors import Expired, Rejected
-from .records import Input, candidate, owned, revise, task_view
+from .records import Input, Line, candidate, owned, revise, task_view
 
 logger = logging.getLogger(__name__)
 
@@ -165,6 +165,14 @@ def submit(db, access, payload, key, *, conversation=None, retry_of=None):
         receipt["binding"] = {k: price[k] for k in ("mapping_id", "mapping_version", "connection_id", "connection_version")}
         receipt["binding"]["upstream"] = upstream_identity(route)
         receipt["timeout"] = route.timeout_seconds
+        if not payload.work_id and payload.replace and payload.capability == voices.SPEAK:
+            # 首次配音和文稿一起入库，失败后仍能按原参数重试。
+            options = request["parameters"]
+            line = Line(segment=payload.segment, text=payload.text, model_id=payload.model_id,
+                        **{k: options[k] for k in ("voice_id", "rate", "pitch") if k in options})
+            revise(work, line.segment, line.text, None, request["actor"], position=0,
+                   **line.model_dump(mode="json", exclude={"segment", "text"}))
+            request.update(segment_version=work.version, version=work.version)
     if not payload.work_id:
         db.add(work)
         db.flush()

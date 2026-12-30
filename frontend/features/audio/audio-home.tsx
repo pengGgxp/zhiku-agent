@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowRight, AudioLines, BookOpen, FileUp, Users, LayoutGrid, List, Search, Plus, MessageCirclePlus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { Dialog } from "../../components/ui/dialog";
@@ -10,7 +10,7 @@ import { WorkspaceHeader } from "../workspace/workspace-header";
 import { audioWork } from "./handoff";
 import { request } from "../../lib/http/api";
 import { splitScript } from "./script";
-import { AudioStudio, voiceSettings } from "./audio-studio";
+import { AudioStudio, type Library, speechPrice, voiceSettings } from "./audio-studio";
 import "./creation.css";
 
 export function Cover({ id }: { id: string }) {
@@ -45,6 +45,17 @@ export function AudioHome({ account, initial = 0, tabId }: { account: string; in
   }
   useEffect(() => setScreen(initial), [initial]);
   const [voice, setVoice] = useState<{ name: string; settings: ReturnType<typeof voiceSettings> }>();
+  const [picking, setPicking] = useState(false);
+  const [library, setLibrary] = useState<Library>();
+  const attempt = useRef({ body: "", key: "" });
+  useEffect(() => {
+    if (!voice || library) return;
+    const controller = new AbortController();
+    request<Library>("/audio/voices", { signal: controller.signal })
+      .then(data => { if (!controller.signal.aborted) setLibrary(data); })
+      .catch(e => { if (!controller.signal.aborted) setError(e.message); });
+    return () => controller.abort();
+  }, [voice, library]);
   function open(id: string) {
     if (surface && tabId) surface.open(audioWork(account,id), {kind:"audio-home",id:tabId});
     else location.assign(`/audio-studio?work=${encodeURIComponent(id)}`);
@@ -106,6 +117,27 @@ export function AudioHome({ account, initial = 0, tabId }: { account: string; in
     setMode(index);
     remember(next, index, voice);
   }
+  const selected = library?.voices.find(v => v.voice_id === voice?.settings.voice_id);
+  const model = library?.models.find(m => m.id === voice?.settings.model_id && selected?.models[m.id] && selected.models[m.id] !== "register");
+  const price = speechPrice(model);
+  const text = drafts[mode] ?? "";
+  const limit = Array.from(text).length > 50000;
+  async function generate() {
+    if (!voice || !model || !price || limit || !text.trim()) return;
+    setBusy(true);
+    setError("");
+    try {
+      const { voice_id, rate, pitch } = voice.settings;
+      const body = JSON.stringify({ operation: "generate", capability: "speech_synthesis", replace: true,
+        title: Array.from(text.trim().split("\n")[0]).slice(0, 32).join(""), segment: "1", text,
+        model_id: model.id, parameters: { voice_id, rate, pitch } });
+      if (attempt.current.body !== body) attempt.current = { body, key: crypto.randomUUID() };
+      const result = await request<{work_id:string}>("/audio/tasks", { method: "POST", body,
+        headers: { "Content-Type": "application/json", "Idempotency-Key": attempt.current.key } });
+      update("");
+      open(result.work_id);
+    } catch (e) { setError((e as Error).message); setBusy(false); }
+  }
   async function create() {
     setBusy(true);
     setError("");
@@ -131,13 +163,16 @@ export function AudioHome({ account, initial = 0, tabId }: { account: string; in
         <button className="sound-primary" onClick={()=>open(localWork.work_id)}>打开草稿</button>
       </div>
     </Dialog>}
-    {screen===2 && <AudioStudio account={account} picker={{ standalone:true, current: voice?.settings.voice_id ?? "",
+    {(screen===2 || picking) && <AudioStudio account={account} picker={{ standalone:screen===2, current: voice?.settings.voice_id ?? "",
       onAssist: v => assist({ label:`文字配音 · ${v.name}`, reference:{kind:"audio_creation",mode:"文字配音",voice_id:v.voice_id} }),
-      onClose: () => change(0), onPick(v, library) {
+      onClose: () => picking ? setPicking(false) : change(0), onPick(v, library) {
+        setLibrary(library);
+        setError("");
         const selected = v && { name: v.name, settings: voiceSettings(v, library.models) };
         setVoice(selected);
         remember(drafts, mode, selected);
-        change(0);
+        if (picking) setPicking(false);
+        else change(0);
       } }}/>}
     {screen===0 && <><div className="sound-hero"><div><h1>声音创作</h1><p>从一句话、一篇文章或一段对话开始</p></div><div className="sound-wave"/></div>
     <div className="sound-paper">
@@ -157,14 +192,20 @@ export function AudioHome({ account, initial = 0, tabId }: { account: string; in
             catch { setError("无法读取文稿，请粘贴文字。"); } finally { setBusy(false); }
           }}/>
         </label>
-        {voice && <button disabled={busy} onClick={() => change(2)}><AudioLines size={16}/>{voice.name}</button>}
+        <button disabled={busy} aria-haspopup="dialog" onClick={() => setPicking(true)}><AudioLines size={16}/>{voice?.name || "选择声音"}</button>
         <button className="sound-delegate" disabled={busy} onClick={()=>assist({
           label:[modes[mode].title,voice?.name].filter(Boolean).join(" · "),
           reference:{kind:"audio_creation",mode:modes[mode].title,voice_id:voice?.settings.voice_id},
         },drafts[mode])}><MessageCirclePlus size={16}/>Agent 协助</button>
-        <button className="sound-primary" disabled={busy || !drafts[mode]?.trim()} onClick={create}>
+        <button className={mode ? "sound-primary" : "sound-manuscript"} disabled={busy || !text.trim()} onClick={create}>
           进入文稿<ArrowRight size={17}/></button>
       </div>
+      {mode===0 && <div className="sound-row sound-submit">
+        <small role="status">{limit ? "单次最多 50000 字，请缩短文稿或分段配音。" : !voice ? "请选择朗读声音" :
+          !library ? "正在读取计费信息…" : price || "当前声音不可用，请重新选择。"}</small>
+        <button className="sound-primary" disabled={busy || !price || !text.trim() || limit} onClick={generate}>
+          <AudioLines size={17}/>生成配音</button>
+      </div>}
     </div>{!!items.length && <div className="sound-row sound-recent"><h2>继续创作</h2>
       <button onClick={() => change(1)}>全部作品<ArrowRight size={15}/></button></div>}</>}
     {screen===1 && <><div className="sound-row"><h1>我的作品</h1><button className="sound-primary" onClick={() => change(0)}><Plus size={17}/>新建作品</button></div>
