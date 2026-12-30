@@ -45,6 +45,7 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
       voices: ["龙安灵心", "龙安欢", "龙安风悦","清晨旁白","深夜电台","晚风来信"].map((name, i) => ({ name, voice_id: `v${i}`,
         kind: i<3?"preset":i===3?"clone":"design", models: { flash: "preset", plus: "preset" }, rate: 1, pitch: 1 })),
     });
+    if (path === "/resources/browse") return send({items:[],path:"",next_cursor:null});
     if (path === "/models/available") return send({ default_model_id: "model", models: [
       { id: "model", name: "验收模型", version: 1, capabilities: ["chat"], prices: {}, available: true,
         supports_tools: true, context_capacity: 128000, max_output_tokens: 4000 }] });
@@ -84,16 +85,47 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
   const button = name => page.getByRole("button", { name, exact: true });
   const progress = page.getByRole("slider",{name:"播放进度"});
   const screenshot = name => page.screenshot({ path: `playwright/${name}.png`, animations: "disabled" });
+  const focused = async locator => {
+    await locator.waitFor();
+    await page.waitForFunction(el => document.activeElement === el, await locator.elementHandle(), {timeout:2000});
+  };
   await button("配音设置").click();
   await button("应用到全部段落").waitFor();
   await page.keyboard.press("Escape");
-  await button("第 1 段设置").click();
-  await button("模型：qwen-audio-3.1-tts-flash").click();
-  await page.getByRole("option", { selected: true }).waitFor();
+  await focused(button("配音设置"));
+  await button("第 1 段设置").press("Enter");
+  await focused(page.getByPlaceholder("可选"));
+  const modelButton = button("模型：qwen-audio-3.1-tts-flash");
+  await modelButton.press("Enter");
+  await focused(page.getByRole("option", { selected: true }));
+  await page.getByRole("option",{selected:false}).first().hover();
+  await focused(page.getByRole("option", { selected:true }));
+  await screenshot("model-hover");
+  await page.mouse.move(1,1);
+  await page.keyboard.press("ArrowDown");
+  await focused(page.getByRole("option", { selected:false }).first());
+  if (!await page.getByRole("option",{selected:true}).getByText("qwen-audio-3.1-tts-flash").count()) throw Error("方向键修改了已选模型");
   await screenshot("models");
   await page.keyboard.press("Escape");
+  await focused(modelButton);
   await screenshot("settings");
+  await button("龙安灵心").press("Enter");
+  const searchVoice = page.getByLabel("搜索声音");
+  await focused(searchVoice);
+  await searchVoice.fill("不存在的音色");
+  await page.getByText(/没找到匹配的声音/).waitFor();
+  if (await page.locator(".sound-settings").isVisible()) throw Error("选择声音时露出底层配音设置");
+  await screenshot("voice-empty");
+  await button("创建声音").press("Enter");
+  await focused(button("复刻声音"));
+  await page.keyboard.press("Tab");
+  await focused(button("设计声音"));
+  await page.keyboard.press("Enter");
+  await focused(page.getByLabel("声音描述"));
   await page.keyboard.press("Escape");
+  await focused(button("龙安灵心"));
+  await page.keyboard.press("Escape");
+  await focused(button("第 1 段设置"));
   const script = page.getByLabel("第 2 段文稿");
   const long = "树荫挡住了直射的阳光，叶片蒸发也会带走热量。\n\n沿着这条街走下去，你会发现每个路口都有不一样的声音。\n\n".repeat(4);
   await script.fill(long);
@@ -106,7 +138,7 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await screenshot("voices-mobile");
   await button("用此声音").first().click();
-  await button("龙安欢").waitFor();
+  await focused(button("龙安欢"));
   await screenshot("settings-mobile");
   if (await script.inputValue() !== long || !page.url().endsWith("?work=first")) throw Error("切换声音丢失草稿");
   await page.evaluate(() => localStorage.removeItem("script:test:first"));
@@ -220,12 +252,22 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
   await page.setViewportSize({width:1360,height:850});
   await button("创建声音").click();
   await button("复刻声音").click();
+  await focused(button("开始录音"));
   await screenshot("record");
+  await button("从资源库选择").press("Enter");
+  await page.getByRole("dialog",{name:"选择参考录音"}).waitFor();
+  await page.locator(".modal .willow-picker").waitFor();
+  await page.evaluate(() => document.fonts.ready.then(() => true));
+  await screenshot("resource-picker");
+  await page.keyboard.press("Escape");
+  await focused(button("从资源库选择"));
   await button("返回").click();
+  await focused(button("创建声音"));
   await button("创建声音").click();
   await button("设计声音").click();
   await screenshot("design");
-  await button("返回").click();
+  await page.keyboard.press("Escape");
+  await focused(button("创建声音"));
   await button("用于作品").first().click();
   await button("龙安灵心").waitFor();
   if (page.url() !== `${base}/audio-studio`) throw Error("选用声音没有返回首页");
@@ -248,7 +290,11 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
   await screenshot("dirty");
   await page.goto(`${base}/audio-studio?list=1`);
   await button("Agent 协助：树荫下的城市").click();
-  await button("打开草稿").waitFor();
+  await focused(button("打开草稿"));
+  await page.keyboard.press("Escape");
+  await focused(button("Agent 协助：树荫下的城市"));
+  await page.keyboard.press("Enter");
+  await focused(button("打开草稿"));
   await screenshot("draft-review");
   await button("打开草稿").click();
   await script.click();

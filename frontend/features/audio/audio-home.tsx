@@ -125,7 +125,7 @@ export function AudioHome({ account, initial = 0, tabId }: { account: string; in
     {!tabId && <WorkspaceHeader title="音频工作台" titleContent={<div className="sound-actions">{nav}</div>}/>}
     <div className="workspace-body sound-page">{tabId && <div className="sound-actions">{nav}</div>}
     <main className="sound-home" key={screen}>
-    {localWork && <Dialog title="这篇作品有未保存的修改" onClose={()=>setLocalWork(undefined)}>
+    {localWork && <Dialog title="这篇作品有未保存的修改" restoreTrigger initialFocusSelector=".sound-primary" onClose={()=>setLocalWork(undefined)}>
       <div className="sound-settings">
         <p>先打开《{localWork.title}》检查草稿，再点击「Agent 协助」保存并引用最新文稿。</p>
         <button className="sound-primary" onClick={()=>open(localWork.work_id)}>打开草稿</button>

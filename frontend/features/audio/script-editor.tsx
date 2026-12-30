@@ -246,8 +246,10 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask }: 
         </div>
       </div>
     </article>)}
-    {line && (whole || active===line.segment && settings===line.segment) && <Dialog title={whole?"作品配音":`第 ${selectedIndex+1} 段 · 配音设置`} busy={busy} onClose={()=>{setSettings("");setWhole(undefined)}}>
-      <fieldset disabled={busy} className="sound-settings">
+    {line && (whole || active===line.segment && settings===line.segment) && <Dialog title={whole?"作品配音":`第 ${selectedIndex+1} 段 · 配音设置`}
+      restoreTrigger initialFocusSelector={whole ? ".sound-fields button" : ".sound-fields input"}
+      busy={busy} onClose={()=>{setSettings("");setWhole(undefined)}}>
+      <fieldset disabled={busy} className="sound-settings" data-picking={!!picking}>
         <div className="sound-fields" data-whole={!!whole}>
           {!whole&&<label>角色<input placeholder="可选" value={line.role} maxLength={80} onChange={e => edit({ role: e.target.value })}/></label>}
           <div>声音库<button aria-haspopup="dialog" onClick={() => setPicking("line")}>

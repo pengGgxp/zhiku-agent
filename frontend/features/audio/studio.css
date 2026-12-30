@@ -155,7 +155,9 @@
 .au-search,.au-tags,.au-methods { display:flex; gap:8px; align-items:center; }
 .au-layout .au-search label { display:flex; align-items:center; gap:6px; border:1px solid var(--line); border-radius:10px; padding:8px 12px; }
 .au-search h3 + label { max-width:52%; margin-left:auto; }
-.au-layout .au-search input[type=search] { padding:0; border:0; background:none; width:100%; }
+.au-layout .au-search input[type=search],.sound-filters input[type=search] { padding:0; border:0; background:none; width:100%; outline:none; box-shadow:none; }
+:is(.au-layout .au-search,.sound-filters) label:focus-within { outline:2px solid var(--focus-ring); outline-offset:-2px; }
+.modal:has(.sound-settings[data-picking=true]) { visibility:hidden; }
 .au-layout .sound-filters { margin:0; gap:15px; }
 .au-layout .sound-filters button { padding:0 2px; border-radius:0; font-size:13px; }
 .au-methods { flex-direction:column; }
@@ -170,6 +172,10 @@
 .au-sources { justify-content:center; }
 .au-picker aside > .au-row:empty { display:none; }
 .au-picker { container-type: inline-size; padding: 16px 12px 4px; }
+.modal .au-picker { padding:16px 20px 20px; }
+.modal .au-layout :is(textarea,input:not([type="search"],[type="range"],[type="checkbox"])):focus {
+  outline:2px solid var(--focus-ring); outline-offset:-2px; box-shadow:none;
+}
 .au-picker .au-layout { grid-template-columns: minmax(0, 1fr); }
 .au-picker .au-layout aside { max-height: none; overflow: visible; border: 0; padding: 0; }
 .au-layout button.au-model { border: 1px solid var(--line); justify-content: space-between; text-align: left; min-width: 0; }
