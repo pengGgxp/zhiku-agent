@@ -245,6 +245,28 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
   await page.setViewportSize({width:1360,height:850});
   await button("我的作品").click();
   await screenshot("works");
+  const search = page.getByRole("searchbox",{name:"搜索作品"});
+  await search.fill("树荫");
+  await page.locator(".sound-open").first().click();
+  await button("生成整篇").waitFor();
+  await screenshot("whole-script");
+  if (samples.length) {
+    let full;
+    await page.route(`${base}/api/audio/tasks`,route=>{
+      full=route.request().postDataJSON();
+      const task={task_id:"whole",request:full,terminal:true,status:"completed",download_url:"/audio/tasks/test-0/content"};
+      work.tasks.push(task);
+      return route.fulfill({json:task});
+    },{times:1});
+    await button("生成整篇").click();
+    await page.getByText("整篇录音",{exact:false}).first().waitFor();
+    if (!full.whole_script || full.text!==Object.values(work.segments).map(row=>row.text).join("\n") ||
+      await page.locator(".sound-tools button[aria-label^=试听]").count()!==3) throw Error("整篇生成改变分段");
+  }
+  await button("返回我的作品").click();
+  await search.waitFor();
+  if (await search.inputValue()!=="树荫") throw Error("返回后丢失作品搜索");
+  await search.fill("");
   await button("声音库").click();
   await button("管理清晨旁白").first().waitFor();
   await screenshot("library");
@@ -364,6 +386,12 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
     await screenshot("quick-home");
     await page.setViewportSize({width:375,height:812});
     await screenshot("quick-mobile");
+    await button("龙安灵心").click();
+    await button("已选用").waitFor();
+    await page.waitForFunction(()=>getComputedStyle(document.querySelector(".modal > div")).transform==="none");
+    await screenshot("quick-picker-mobile");
+    await page.keyboard.press("Escape");
+    await focused(button("龙安灵心"));
     await button("生成配音").click();
     await button("生成中…").waitFor();
     if (calls.length!==1 || calls[0].text!==text || !calls[0].replace || calls[0].parameters.voice_id!=="v0") throw Error("首次生成参数错误");
@@ -382,8 +410,8 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
     await button("重试保存").click();
     await page.getByText("已保存到资源库").waitFor();
     if (calls[1].candidate_id!=="take-1" || calls[1].operation!=="save") throw Error("保存目标错误");
-    await page.getByLabel("第 1 段文稿").fill("新的开场。");
-    await button("选择作品声音").click();
+    await page.getByRole("textbox",{name:"文字配音"}).fill("新的开场。");
+    await button("龙安灵心").click();
     await button("用此声音").first().click();
     await button("重新生成").click();
     await page.getByText("文稿保存失败",{exact:false}).first().waitFor();

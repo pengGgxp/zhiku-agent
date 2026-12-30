@@ -173,6 +173,12 @@
 .au-picker aside > .au-row:empty { display:none; }
 .au-picker { container-type: inline-size; padding: 16px 12px 4px; }
 .modal .au-picker { padding:16px 20px 20px; }
+.selection-surface:has(.au-picker) { max-height:min(52dvh,460px); overflow:auto; }
+.selection-surface .au-picker { padding:8px 12px; }
+.au-choice[data-picked=true] { background:var(--brand-soft); }
+@media(max-width:640px) {
+  .modal:has(.au-picker .au-search) { inset:auto 0 0; width:100%; max-width:none; max-height:82dvh; border-radius:20px 20px 0 0; transform:none; margin:0; padding:0; }
+}
 .modal .au-layout :is(textarea,input:not([type="search"],[type="range"],[type="checkbox"])):focus {
   outline:2px solid var(--focus-ring); outline-offset:-2px; box-shadow:none;
 }

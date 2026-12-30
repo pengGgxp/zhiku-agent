@@ -1,7 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, AudioLines, BookOpen, FileUp, Users, LayoutGrid, List, Search, Plus, MessageCirclePlus } from "lucide-react";
+import { ArrowRight, AudioLines, Users, LayoutGrid, List, Search, Plus, MessageCirclePlus } from "lucide-react";
+import { Narration } from "./narration";
+import { ScriptEditor } from "./script-editor";
+import { ChoiceMenu } from "../../components/ui/choice-menu";
 import { useRouter } from "next/navigation";
 import { Dialog } from "../../components/ui/dialog";
 import { stageWork, type WorkMention } from "../workspace/work-reference";
@@ -20,7 +23,6 @@ export function Cover({ id }: { id: string }) {
 
 const modes = [
   { title: "文字配音", Icon: AudioLines, hint: "写下一句想听到的话…" },
-  { title: "长文朗读", Icon: BookOpen, hint: "粘贴文章或导入文稿，每段单独配音…" },
   { title: "多人对白", Icon: Users, hint: "小满：今天去哪儿？\n小雨：沿着河，一直走到海边。" },
 ] as const;
 type Summary = { work_id: string; version: number; title: string; updated_at: string; segment_count: number; adopted_count: number; has_roles: boolean };
@@ -31,7 +33,7 @@ export function StudioNav({ screen, change }: { screen: number; change?: (i: num
     : <a key={name} aria-current={screen===i?"page":undefined} href={["/audio-studio","/audio-studio?list=1","/audio-studio?voices=1"][i]}>{name}</a>)}</nav>;
 }
 
-export function AudioHome({ account, initial = 0, tabId }: { account: string; initial?: number; tabId?: string }) {
+export function AudioHome({ account, initial = 0, tabId, workId }: { account: string; initial?: number; tabId?: string; workId?:string|null }) {
   const surface = useWorkspaceWork();
   const router = useRouter();
   const [screen, setScreen] = useState(initial);
@@ -45,7 +47,9 @@ export function AudioHome({ account, initial = 0, tabId }: { account: string; in
   }
   useEffect(() => setScreen(initial), [initial]);
   const [voice, setVoice] = useState<{ name: string; settings: ReturnType<typeof voiceSettings> }>();
-  const [picking, setPicking] = useState(false);
+  const [rate,setRate] = useState(1);
+  const scroll = useRef(0);
+  const page = useRef<HTMLDivElement>(null);
   const [library, setLibrary] = useState<Library>();
   const attempt = useRef({ body: "", key: "" });
   useEffect(() => {
@@ -58,7 +62,10 @@ export function AudioHome({ account, initial = 0, tabId }: { account: string; in
   }, [voice, library]);
   function open(id: string) {
     if (surface && tabId) surface.open(audioWork(account,id), {kind:"audio-home",id:tabId});
-    else location.assign(`/audio-studio?work=${encodeURIComponent(id)}`);
+    else {
+      scroll.current = page.current?.scrollTop ?? 0;
+      history.pushState({audioSource:screen}, "", `/audio-studio?work=${encodeURIComponent(id)}${screen===1?"&list=1":""}`);
+    }
   }
   const [mode, setMode] = useState(0);
   const [drafts, setDrafts] = useState<string[]>([]);
@@ -98,14 +105,23 @@ export function AudioHome({ account, initial = 0, tabId }: { account: string; in
     if (screen===1 && (query.trim() || filter) && offset != null && !loading && !loadError) void load(offset);
   }, [screen, query, filter, offset, loading, loadError]);
   useEffect(() => {
-    void load(0);
+    if (workId) return;
+    setBusy(false);
+    if (!items.length || screen===0) void load(0);
+    if (page.current) page.current.scrollTop=scroll.current;
     try {
       const saved = JSON.parse(localStorage.getItem(key) || "{}");
-      setDrafts(saved.drafts ?? []);
-      setMode(saved.mode ?? 0);
+      const restored = saved.drafts ?? [];
+      if (restored[1]) {
+        restored[0] = [restored[0],restored[1]].filter(Boolean).join("\n\n");
+        restored[1] = "";
+      }
+      setDrafts(restored);
+      setMode(saved.mode===2 ? 2 : 0);
       setVoice(saved.voice);
+      setRate(saved.voice?.settings.rate ?? 1);
     } catch { /* 本地草稿不可用时仍可创作。 */ }
-  }, [key]);
+  }, [key,workId]);
   function remember(drafts: string[], mode: number, voiceChoice: typeof voice) {
     try { localStorage.setItem(key, JSON.stringify({ drafts, mode, voice: voiceChoice })); }
     catch { setError("浏览器未能保存草稿，请先复制文稿。"); }
@@ -127,7 +143,7 @@ export function AudioHome({ account, initial = 0, tabId }: { account: string; in
     setBusy(true);
     setError("");
     try {
-      const { voice_id, rate, pitch } = voice.settings;
+      const { voice_id, pitch } = voice.settings;
       const body = JSON.stringify({ operation: "generate", capability: "speech_synthesis", replace: true,
         title: Array.from(text.trim().split("\n")[0]).slice(0, 32).join(""), segment: "1", text,
         model_id: model.id, parameters: { voice_id, rate, pitch } });
@@ -142,7 +158,7 @@ export function AudioHome({ account, initial = 0, tabId }: { account: string; in
     setBusy(true);
     setError("");
     try {
-      const lines = splitScript(drafts[mode], mode === 2).map(row => ({ ...row, ...voice?.settings }));
+      const lines = splitScript(drafts[mode], true).map(row => ({ ...row, ...voice?.settings,rate }));
       if (lines.length > 500) throw new Error("单篇最多 500 段，请分篇导入。");
       const work = await request<Summary>("/audio/script", { method: "PUT",
         headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lines }) });
@@ -153,9 +169,17 @@ export function AudioHome({ account, initial = 0, tabId }: { account: string; in
   const visible = screen === 0 ? items.slice(0,3) : items.filter(item =>
     item.title.toLowerCase().includes(query.trim().toLowerCase()) && (!filter || !!item.adopted_count === (filter===2)));
   const nav = <StudioNav screen={screen} change={change}/>;
+  if (workId) return <ScriptEditor key={workId} id={workId} account={account} source={initial} change={change}/>;
+  function pick(v:Library["voices"][number]|undefined, data:Library) {
+    setLibrary(data);
+    setError("");
+    const choice = v && {name:v.name, settings:{...voiceSettings(v,data.models),rate}};
+    setVoice(choice);
+    remember(drafts,mode,choice);
+  }
   return <>
     {!tabId && <WorkspaceHeader title="音频工作台" titleContent={<div className="sound-actions">{nav}</div>}/>}
-    <div className="workspace-body sound-page">{tabId && <div className="sound-actions">{nav}</div>}
+    <div ref={page} className="workspace-body sound-page">{tabId && <div className="sound-actions">{nav}</div>}
     <main className="sound-home" key={screen}>
     {localWork && <Dialog title="这篇作品有未保存的修改" restoreTrigger initialFocusSelector=".sound-primary" onClose={()=>setLocalWork(undefined)}>
       <div className="sound-settings">
@@ -163,50 +187,32 @@ export function AudioHome({ account, initial = 0, tabId }: { account: string; in
         <button className="sound-primary" onClick={()=>open(localWork.work_id)}>打开草稿</button>
       </div>
     </Dialog>}
-    {(screen===2 || picking) && <AudioStudio account={account} picker={{ standalone:screen===2, current: voice?.settings.voice_id ?? "",
+    {screen===2 && <AudioStudio account={account} picker={{ standalone:true, current: voice?.settings.voice_id ?? "",
       onAssist: v => assist({ label:`文字配音 · ${v.name}`, reference:{kind:"audio_creation",mode:"文字配音",voice_id:v.voice_id} }),
-      onClose: () => picking ? setPicking(false) : change(0), onPick(v, library) {
-        setLibrary(library);
-        setError("");
-        const selected = v && { name: v.name, settings: voiceSettings(v, library.models) };
-        setVoice(selected);
-        remember(drafts, mode, selected);
-        if (picking) setPicking(false);
-        else change(0);
+      onClose: () => change(0), onPick(v, library) {
+        pick(v,library);
+        change(0);
       } }}/>}
-    {screen===0 && <><div className="sound-hero"><div><h1>声音创作</h1><p>从一句话、一篇文章或一段对话开始</p></div><div className="sound-wave"/></div>
-    <div className="sound-paper">
-      <div className="sound-row">{modes.map(({ title, Icon }, i) =>
-        <button key={title} disabled={busy} aria-pressed={i === mode} onClick={() => update(drafts[i] ?? "", i)}>
-          <Icon size={16}/>{title}</button>)}</div>
-      <textarea aria-label={modes[mode].title} disabled={busy} value={drafts[mode] ?? ""}
-        onChange={e => update(e.target.value)} placeholder={modes[mode].hint}/>
-      <div className="sound-row sound-start">
-        <label className="sound-upload"><FileUp size={16}/>导入文稿
-          <input type="file" disabled={busy} accept=".txt,.md" onChange={async e => {
-            const file = e.target.files?.[0];
-            e.target.value = "";
-            if (!file) return;
-            setBusy(true);
-            try { update([drafts[mode], await file.text()].filter(Boolean).join("\n")); }
-            catch { setError("无法读取文稿，请粘贴文字。"); } finally { setBusy(false); }
-          }}/>
-        </label>
-        <button disabled={busy} aria-haspopup="dialog" onClick={() => setPicking(true)}><AudioLines size={16}/>{voice?.name || "选择声音"}</button>
-        <button className="sound-delegate" disabled={busy} onClick={()=>assist({
-          label:[modes[mode].title,voice?.name].filter(Boolean).join(" · "),
-          reference:{kind:"audio_creation",mode:modes[mode].title,voice_id:voice?.settings.voice_id},
-        },drafts[mode])}><MessageCirclePlus size={16}/>Agent 协助</button>
-        <button className={mode ? "sound-primary" : "sound-manuscript"} disabled={busy || !text.trim()} onClick={create}>
-          进入文稿<ArrowRight size={17}/></button>
-      </div>
-      {mode===0 && <div className="sound-row sound-submit">
-        <small role="status">{limit ? "单次最多 50000 字，请缩短文稿或分段配音。" : !voice ? "请选择朗读声音" :
-          !library ? "正在读取计费信息…" : price || "当前声音不可用，请重新选择。"}</small>
+    {screen===0 && <><div className="narration-title">
+      <ChoiceMenu label="创作方式" triggerClass="narration-mode" value={String(mode)} disabled={busy}
+        options={modes.map(({title,Icon},i)=>({value:String(i*2),label:title,content:<><Icon size={16}/>{title}</>}))}
+        onChange={i=>update(drafts[Number(i)]??"",Number(i))}/><div className="sound-wave"/></div>
+    <Narration account={account} dialogue={mode===2} busy={busy} text={text} voice={voice && {name:voice.name,voice_id:voice.settings.voice_id}}
+      rate={rate} price={mode ? undefined : price} onText={value=>update(value)} onVoice={pick}
+      onRate={n=>{
+        setRate(n);
+        const next=voice && {...voice,settings:{...voice.settings,rate:n}};
+        setVoice(next);
+        remember(drafts,mode,next);
+      }}
+      actions={<button disabled={busy} onClick={()=>assist({
+        label:[modes[mode/2].title,voice?.name].filter(Boolean).join(" · "),
+        reference:{kind:"audio_creation",mode:modes[mode/2].title,voice_id:voice?.settings.voice_id},
+      },text)}><MessageCirclePlus size={16}/>Agent 协助</button>}
+      submit={mode ? <button className="sound-primary" disabled={busy || !text.trim()} onClick={create}>分配角色<ArrowRight size={16}/></button> :
         <button className="sound-primary" disabled={busy || !price || !text.trim() || limit} onClick={generate}>
-          <AudioLines size={17}/>生成配音</button>
-      </div>}
-    </div>{!!items.length && <div className="sound-row sound-recent"><h2>继续创作</h2>
+          <AudioLines size={17}/>生成配音</button>}/>
+    {!!items.length && <div className="sound-row sound-recent"><h2>继续创作</h2>
       <button onClick={() => change(1)}>全部作品<ArrowRight size={15}/></button></div>}</>}
     {screen===1 && <><div className="sound-row"><h1>我的作品</h1><button className="sound-primary" onClick={() => change(0)}><Plus size={17}/>新建作品</button></div>
       <div className="sound-filters">{["全部","草稿","已配音"].map((name,i)=><button key={name} aria-current={filter===i} onClick={()=>setFilter(i)}>{name}</button>)}

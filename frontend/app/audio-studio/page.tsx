@@ -5,7 +5,6 @@ import { WorkspaceShell } from "../../features/workspace/workspace-shell";
 import { AudioStudio } from "../../features/audio/audio-studio";
 import { useAuth } from "../../features/auth/session";
 import { useSearchParams } from "next/navigation";
-import { ScriptEditor } from "../../features/audio/script-editor";
 import { Suspense } from "react";
 import { AudioHome } from "../../features/audio/audio-home";
 
@@ -21,9 +20,8 @@ function AudioRoute() {
   return (
     <WorkspaceShell screen="audio">
       {!work && params.has("task") && <WorkspaceHeader title="音频工作台" />}
-      {work ? <ScriptEditor key={`${account}:${work}`} account={account} id={work}/>
-        : params.has("task") ? <AudioStudio key={account} account={account}/>
-        : <AudioHome key={account} account={account} initial={params.has("voices")?2:params.has("list")?1:0}/>}
+      {!work && params.has("task") ? <AudioStudio key={account} account={account}/>
+        : <AudioHome key={account} account={account} workId={work} initial={params.has("voices")?2:params.has("list")?1:0}/>}
     </WorkspaceShell>
   );
 }
