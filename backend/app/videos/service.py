@@ -38,6 +38,7 @@ class Options(BaseModel):
     seconds: int | None = Field(default=None, strict=True)
     size: str | None = None
     first_frame: Source | None = None
+    reference_image: Source | None = None
     video: Source | None = None
 
     @property
@@ -54,9 +55,10 @@ def combinations(model, lines):
     pairs = {}
     for line in lines:
         for spec in specifications(model, line.video_adapter):
-            pairs[spec.size, spec.seconds] = spec.first_frame or pairs.get((spec.size, spec.seconds), False)
-    return [{"size": size, "seconds": seconds, "first_frame": frame}
-            for (size, seconds), frame in pairs.items()]
+            pair = pairs.setdefault((spec.size, spec.seconds), spec.public())
+            pair["first_frame"] |= spec.first_frame
+            pair["reference_image"] |= spec.reference_image
+    return list(pairs.values())
 
 
 def models(db, access):
@@ -79,13 +81,14 @@ def models(db, access):
                 specs = combinations(model, lines)
                 item.update(specs=specs, sizes=list(dict.fromkeys(s["size"] for s in specs)),
                             seconds=list(dict.fromkeys(s["seconds"] for s in specs)),
-                            first_frame=any(s["first_frame"] for s in specs))
+                            first_frame=any(s["first_frame"] for s in specs),
+                            reference_image=any(s["reference_image"] for s in specs))
             result.append(item)
     return {"models": result}
 
 
 def source_file(db, access, payload):
-    ref = payload.get("video") or payload.get("first_frame")
+    ref = payload.get("video") or payload.get("first_frame") or payload.get("reference_image")
     if not ref:
         return None
     resource, version = resolve_input(db, access, ref)
@@ -95,7 +98,7 @@ def source_file(db, access, payload):
         if version.content_type != "video/mp4":
             raise HTTPException(422, "原片请选择 MP4 视频")
     elif version.content_type not in ("image/png", "image/jpeg", "image/webp"):
-        raise HTTPException(422, "首帧请选择 PNG、JPEG 或 WebP 图片")
+        raise HTTPException(422, "请选择 PNG、JPEG 或 WebP 图片")
     return resource, version
 
 
@@ -103,13 +106,16 @@ def route(db, access, options):
     lines = resolve_candidates(db, account_id=access.user_id, model_id=options.model_id,
                                capability=options.capability)
     if options.video:
-        if options.first_frame or options.seconds is not None or options.size is not None:
+        if options.first_frame or options.reference_image or options.seconds is not None or options.size is not None:
             raise HTTPException(422, "视频编辑仅需原片和提示词")
         return lines[0]
+    if options.first_frame and options.reference_image:
+        raise HTTPException(422, "首帧和参考图请选择一种")
     model = db.get(CatalogModel, options.model_id)
     for line in lines:
         for spec in specifications(model, line.video_adapter):
-            if (options.size, options.seconds) == (spec.size, spec.seconds) and (spec.first_frame or not options.first_frame):
+            if spec.supports(options.size, options.seconds, first_frame=bool(options.first_frame),
+                             reference_image=bool(options.reference_image)):
                 return line
     raise HTTPException(422, "当前模型不支持该时长、画面尺寸或素材组合，请重新选择")
 

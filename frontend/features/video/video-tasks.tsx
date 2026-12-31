@@ -4,19 +4,21 @@ import { message } from "../images/use-studio-task";
 import type { ResourceFile } from "../resources/willow/willow-api";
 
 type Model = { model_id: string; name: string; capability: "video_generation" | "video_edit";
-  specs?: { seconds: number; size: string; first_frame: boolean }[];
-  seconds?: number[]; sizes?: string[]; first_frame?: boolean };
+  specs?: { seconds: number; size: string; first_frame: boolean; reference_image: boolean }[];
+  seconds?: number[]; sizes?: string[]; first_frame?: boolean; reference_image?: boolean };
 type Reference = Pick<ResourceFile, "id" | "version" | "revision">;
 export type VideoTask = { task_id: string; active: boolean; status: string; summary: string;
   model_name: string; credits: string; settled: boolean; resource?: ResourceFile;
-  payload: { prompt: string; model_id: string; seconds?: number; size?: string; video?: Reference; first_frame?: Reference } };
+  payload: { prompt: string; model_id: string; seconds?: number; size?: string; video?: Reference;
+    first_frame?: Reference; reference_image?: Reference } };
 const post = (body: string) => ({ method: "POST", body, headers: { "Content-Type": "application/json" } });
 const base = "/video-studio";
 export function sizeLabel(size: string) {
+  const orientation = (w: number, h: number) => w === h ? "方形" : w > h ? "横屏" : "竖屏";
   const [resolution, width, height] = size.split(":");
-  if (width && height) return `${Number(width) > Number(height) ? "横屏" : "竖屏"} ${resolution}（${width}:${height}）`;
+  if (width && height) return `${orientation(Number(width), Number(height))} ${resolution}（${width}:${height}）`;
   const [w, h] = size.split("x").map(Number);
-  return `${w > h ? "横屏" : "竖屏"} ${w} × ${h}`;
+  return `${orientation(w, h)} ${w} × ${h}`;
 }
 export const reference = (file?: ResourceFile) => file && ({ id: file.id, version: file.version, revision: file.revision });
 

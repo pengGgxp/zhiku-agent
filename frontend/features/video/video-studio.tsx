@@ -21,7 +21,7 @@ import "./video-studio.css";
 const Picker = dynamic(() => import("../resources/willow/willow-explorer").then(m => m.WillowExplorer),
   { ssr: false, loading: () => <p role="status">正在打开资源库…</p> });
 const sources = [{ value: "local", label: "从本地选择" }, { value: "library", label: "从资源库选择" }];
-type Role = "首帧" | "原片";
+type Role = "首帧" | "参考图" | "原片";
 type Assets = Partial<Record<Role, ResourceFile>>;
 const images = (item: DirectItem) => item.content_type?.startsWith("image/") || /\.(jpe?g|png|webp|avif|gif)$/i.test(item.name);
 const videos = (item: DirectItem) => item.content_type?.startsWith("video/") || /\.(mp4|mov|webm|mkv|avi|m4v)$/i.test(item.name);
@@ -46,7 +46,7 @@ export function VideoStudio({ account }: { account: string }) {
   const local = useRef<HTMLInputElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const focus = () => requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
-  const source = assets.原片 ? "原片" : assets.首帧 ? "首帧" : "文字";
+  const source = assets.原片 ? "原片" : assets.首帧 ? "首帧" : assets.参考图 ? "参考图" : "文字";
   const historyState = useVideoTasks(account, setError);
   const [selection, setSelection] = useState({ video_generation: "", video_edit: "" });
   const [duration, setDuration] = useState<number>();
@@ -54,28 +54,30 @@ export function VideoStudio({ account }: { account: string }) {
   const capability = assets.原片 ? "video_edit" : "video_generation";
   const choices = historyState.models?.filter(m => m.capability === capability) ?? [];
   const model = selection[capability] ? choices.find(m => m.model_id === selection[capability]) : choices[0];
-  const specs = model?.specs?.filter(s => !assets.首帧 || s.first_frame) ?? [];
+  const specs = model?.specs?.filter(s => (!assets.首帧 || s.first_frame) && (!assets.参考图 || s.reference_image)) ?? [];
   const sizes = [...new Set(specs.map(s => s.size))];
   const dimensions = size ?? sizes[0];
-  const durations = specs.filter(s => s.size === dimensions).map(s => s.seconds);
+  const durations = specs.filter(s => s.size === dimensions).map(s => s.seconds).sort((a, b) => a - b);
   const seconds = duration ?? durations[0];
   const issue = !historyState.models ? "" : !model ? (choices.length ? "原模型已不可用，请重新选择。" :
     assets.原片 ? "暂无可用的视频编辑模型。" : "暂无可用的视频生成模型。") :
     assets.首帧 && !model.first_frame ? "当前模型不支持首帧，请更换模型或移除图片。" :
+    assets.参考图 && !model.reference_image ? "当前模型不支持参考图，请更换模型或移除图片。" :
     !assets.原片 && (!durations.includes(seconds!) || !sizes.includes(dimensions!)) ? "当前模型不支持原规格，请重新选择。" : "";
   const spec = { model_id: model?.model_id, ...(assets.原片 ? { video: reference(assets.原片) } :
-    { seconds, size: dimensions, first_frame: reference(assets.首帧) }) };
+    { seconds, size: dimensions, first_frame: reference(assets.首帧), reference_image: reference(assets.参考图) }) };
   const quote = useQuote(model && !issue ? JSON.stringify(spec) : "", historyState.revision);
   const locked = busy || uploading || historyState.pending;
   async function reuse(task: VideoTask, edit: boolean) {
     const original = task.payload;
-    const ref = edit ? task.resource : original.video ?? original.first_frame;
-    const isVideo = edit || !!original.video;
+    const ref = edit ? task.resource : original.video ?? original.first_frame ?? original.reference_image;
+    const role = edit || original.video ? "原片" : original.reference_image ? "参考图" : "首帧";
+    const isVideo = role === "原片";
     setUploading(true);
     try {
       const file = ref && await request<ResourceFile>(`/resources/${ref.id}`);
       if (file && ref && (file.revision !== ref.revision || file.version !== ref.version)) throw Error("素材已更新，请重新选择。");
-      change(file ? isVideo ? { 原片: file } : { 首帧: file } : {});
+      change(file ? { [role]: file } : {});
       setText(edit ? "" : original.prompt); setPreview(undefined);
       if (!edit) {
         setSelection({ ...selection, [isVideo ? "video_edit" : "video_generation"]: original.model_id });
@@ -123,7 +125,7 @@ export function VideoStudio({ account }: { account: string }) {
         { source: "resource_upload", directory: "", conflict: "keep_both" }, task.signal, () => {});
       task.signal.throwIfAborted();
       validate(saved, role);
-      change(role === "首帧" && assets.原片 ? { 首帧: saved } : { ...assets, [role]: saved });
+      change({ [role]: saved });
     } catch (e) { if (!task.signal.aborted) setError(message(e)); }
     finally { controller.current = null; setUploading(false); }
   }
@@ -161,7 +163,7 @@ export function VideoStudio({ account }: { account: string }) {
         onClose={() => setPicker(undefined)} restoreFocusSelector={`#video-${picker}`}>
         <Picker accept={picker === "原片" ? videos : images} select={async file => {
           validate(file, picker);
-          change({ ...assets, [picker]: file }); setPicker(undefined);
+          change({ [picker]: file }); setPicker(undefined);
         }}/>
       </Dialog>}
       <section className="studio-composer" aria-label="视频创作">
@@ -185,7 +187,8 @@ export function VideoStudio({ account }: { account: string }) {
             <textarea aria-label="视频描述" ref={input} rows={preview === undefined ? 2 : 4} maxLength={12000}
               value={preview ?? text} readOnly={busy} onChange={e => preview === undefined ? setText(e.target.value) : setPreview(e.target.value)}
               placeholder={assets.原片 ? "想改动原片的哪些地方？哪些要保留？" :
-                assets.首帧 ? "描述接下来的动作和镜头运动…" : "描述画面、主体动作和镜头运动…"}/>
+                assets.首帧 ? "描述接下来的动作和镜头运动…" :
+                assets.参考图 ? "描述要参考图片的哪些内容，以及它们如何出现在视频里…" : "描述画面、主体动作和镜头运动…"}/>
             <PromptAssist account={account} videoSource={source} text={text} references={roles.length} apply={setText}
               preview={preview} setPreview={setPreview} busy={busy} wait={setBusy} focus={focus}/>
           </div>
@@ -195,7 +198,8 @@ export function VideoStudio({ account }: { account: string }) {
               if (file) void upload(file, e.target.dataset.role as Role);
               e.target.value = "";
             }}/>
-            {!roles.length && model?.first_frame && choose("首帧", "添加图片")}
+            {!roles.length && model?.first_frame && choose("首帧", model.reference_image ? "添加首帧" : "添加图片")}
+            {!roles.length && model?.reference_image && choose("参考图", "添加参考图")}
             {!roles.length && historyState.models?.some(m => m.capability === "video_edit") && choose("原片", "编辑视频")}
             {assets.原片 && <button disabled={busy} onClick={capture}>用当前帧作首帧</button>}
           </div>

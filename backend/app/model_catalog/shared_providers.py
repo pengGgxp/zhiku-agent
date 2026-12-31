@@ -153,7 +153,7 @@ def configuration_error(row, connection, capability):
         return "请先为标准模型和线路选择对应能力"
     protocol = effective_protocol(row, connection, capability)
     if capability == "video_edit" and not ADAPTERS[adapter_for(row, connection)].edit:
-        return "此视频协议仅支持文字生成，请取消该线路的视频编辑能力"
+        return "此视频适配器不支持视频编辑，请取消该线路的视频编辑能力"
     if capability == "video_generation" and not specifications(row.catalog_model, adapter_for(row, connection)):
         return "标准模型与视频线路没有共同规格，请检查时长、分辨率和画幅"
     if capability in AUDIO and protocol not in {"bailian_audio", "volcengine_audio", "siliconflow_audio"}:

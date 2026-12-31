@@ -1,4 +1,5 @@
 import json
+from base64 import b64encode
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -21,7 +22,9 @@ def test_adapter_selection_requires_exact_supplier_and_model():
     mapping = SimpleNamespace(model="minimax-h3", technical_parameters={})
     connection = SimpleNamespace(base_url="https://newapi.dragon3api.com/v1")
     assert adapter_for(mapping, connection) == "dragonapi_minimax_h3"
-    assert [s.size for s in specifications(mapping, adapter_for(mapping, connection))] == ["768p:16:9"]
+    specs = specifications(mapping, adapter_for(mapping, connection))
+    assert {s.size for s in specs} == {f"768p:{ratio}" for ratio in ("16:9", "9:16", "1:1", "4:3", "3:4", "21:9")}
+    assert {s.seconds for s in specs} == set(range(4, 31))
     connection.base_url = "https://newapi.dragon3api.com.example/v1"
     assert adapter_for(mapping, connection) == "openai_videos"
     connection.base_url = "https://api.ai-pixel.online/v1"
@@ -37,8 +40,8 @@ def test_admin_video_catalog_and_invalid_adapter(studio):
     data = client.get("/site/admin/model-connections/video-adapters").json()
     profiles = {item["id"]: item for item in data["adapters"]}
     assert profiles[data["default"]]["edit"]
-    assert profiles["dragonapi_minimax_h3"]["specs"] == [
-        {"size": "768p:16:9", "seconds": 4, "first_frame": False}]
+    assert {"size": "768p:1:1", "seconds": 30, "first_frame": False, "reference_image": True} in (
+        profiles["dragonapi_minimax_h3"]["specs"])
     path = "/site/admin/model-mappings"
     line = client.get(path).json()[0]
     result = client.post(path, json={"connection_id": line["connection_id"], "connection_version": line["connection_version"],
@@ -55,6 +58,8 @@ def studio(accounts, monkeypatch, resource_store, request):
     config = {"seconds": [4, 8]}
     if protocol:
         config["sizes"] = ["1280x720", "768p:16:9", "720x1280"]
+    if protocol == "dragonapi_minimax_h3":
+        config["sizes"].append("768p:9:16")
     created = client.post("/site/admin/unified-models", json={
         "name": "Video", "model_key": "my-video", "capabilities": ["video_generation", "video_edit"],
         "technical_parameters": {"video_config": config},
@@ -207,9 +212,12 @@ def test_json_video_mapping(studio, size, fields):
     client, db, owner, options, factory, calls = studio
     models = client.get("/video-studio/models").json()["models"]
     assert len(models) == 1 and models[0]["capability"] == "video_generation"
-    assert models[0]["specs"] == [{"size": size, "seconds": 4, "first_frame": False}]
+    dragon = size == "768p:16:9"
+    assert models[0]["specs"] == [
+        {"size": key, "seconds": seconds, "first_frame": False, "reference_image": dragon}
+        for key in ([size, "768p:9:16"] if dragon else [size]) for seconds in ([4, 8] if dragon else [4])]
     options["size"] = size
-    for invalid in ({"seconds": 8}, {"size": "1280x720" if size != "1280x720" else "768p:16:9"},
+    for invalid in ({"seconds": 12 if dragon else 8}, {"size": "1280x720" if dragon else "768p:16:9"},
                     {"first_frame": {"id": str(uuid4()), "version": 1, "revision": "sample"}}):
         assert client.post("/video-studio/quote", json={**options, **invalid}).status_code == 422
     credits = client.post("/video-studio/quote", json=options).json()["credits"]
@@ -224,6 +232,31 @@ def test_json_video_mapping(studio, size, fields):
 
 
 @pytest.mark.parametrize("studio", ["dragonapi_minimax_h3"], indirect=True)
+def test_dragon_reference_image_and_portrait_pricing(studio):
+    client, db, owner, options, factory, calls = studio
+    image = png()
+    file = upload(client, "reference.png", image)
+    ref = {key: file[key] for key in ("id", "version", "revision")}
+    options.update(size="768p:9:16", seconds=8, reference_image=ref)
+    assert client.post("/video-studio/quote", json={**options, "first_frame": ref}).status_code == 422
+    quote = client.post("/video-studio/quote", json=options)
+    assert quote.status_code == 200 and float(quote.json()["credits"]) == 10
+    payload = dict(options, prompt="参考图中的主体缓慢转身", request_id=str(uuid4()), confirmed_credits="10")
+    created = client.post("/video-studio/tasks", json=payload)
+    assert created.status_code == 202, created.text
+    identifier = created.json()["task_id"]
+    for _ in range(3):
+        tasks.run(identifier, factory)
+    body = json.loads(calls[0].content)
+    assert body == {"model": "model-a", "prompt": payload["prompt"], "seconds": 8,
+                    "resolution": "768p", "aspect_ratio": "9:16", "content": [
+                        {"type": "image_url", "role": "reference_image",
+                         "url": "data:image/png;base64," + b64encode(image).decode()}]}
+    assert client.get(f"/video-studio/tasks/{identifier}").json()["payload"]["reference_image"] == ref
+    assert list(db.scalars(select(UsageEvent.units))) == [8]
+
+
+@pytest.mark.parametrize("studio", ["dragonapi_minimax_h3"], indirect=True)
 def test_mixed_lines_select_by_requested_size_before_submission(studio):
     client, db, owner, options, factory, calls = studio
     path = "/site/admin/model-mappings"
@@ -234,7 +267,8 @@ def test_mixed_lines_select_by_requested_size_before_submission(studio):
         "name": "pixel", "model": "seedance2.5-A", "model_id": options["model_id"], "enabled": True,
         "supports_chat": False, "priority": -100, "technical_parameters": {"video_protocol": "pixel_seedance_25"}})
     assert second.status_code == 201, second.text
-    assert set(client.get("/video-studio/models").json()["models"][0]["sizes"]) == {"1280x720", "768p:16:9"}
+    assert set(client.get("/video-studio/models").json()["models"][0]["sizes"]) == {
+        "1280x720", "768p:16:9", "768p:9:16"}
     result = client.post("/video-studio/tasks", json=dict(options, prompt="海浪", request_id=str(uuid4()),
                          confirmed_credits="5"))
     assert result.status_code == 202, result.text

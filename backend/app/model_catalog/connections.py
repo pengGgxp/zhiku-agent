@@ -116,8 +116,7 @@ def video_adapters(actor=Depends(site_admin)):
 
     return {"default": DEFAULT, "defaults": VideoConfig(), "adapters": [
         {"id": key, "name": item.name, "host": item.host, "model": item.model, "protocol": item.protocol,
-         "edit": item.edit, "specs": [{"size": s.size, "seconds": s.seconds, "first_frame": s.first_frame}
-                                      for s in item.specs]} for key, item in ADAPTERS.items()]}
+         "edit": item.edit, "specs": [s.public() for s in item.specs]} for key, item in ADAPTERS.items()]}
 
 
 @router.get("/image-presets")
