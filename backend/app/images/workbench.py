@@ -2,8 +2,9 @@
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.files.business import resource_version
-from app.workbench.works import Editing
+from app.files.assets import source
+from app.models import ImageTask
+from app.workbench.works import Editing, Candidates
 from .schemas import Reference
 
 
@@ -30,7 +31,7 @@ class State(BaseModel):
 
 def pin(db, access, state):
     for item in state["refs"]:
-        _, version = resource_version(db, access, item)
+        _, version = source(db, access, "image", item, claim=True)
         if version.content_type not in ("image/png", "image/jpeg", "image/webp"):
             raise HTTPException(422, "参考图格式不可用")
 
@@ -38,9 +39,14 @@ def pin(db, access, state):
 def selection(db, access, work, value):
     for item in work.state["refs"]:
         if value == {"reference_id": item["id"]}:
-            resource_version(db, access, item)
+            source(db, access, "image", item)
             return
     raise HTTPException(409, "参考图选区已失效")
 
 
-editor = Editing("image", State, selection, ("generate_image", "edit_image"), "图片", pin, 12000)
+def remove(task, identifier):
+    task.outputs = [o for o in task.outputs if o.get("resource", {}).get("id") != identifier]
+
+
+candidates = Candidates(ImageTask, ImageTask.outputs, lambda outputs: [o["resource"] for o in outputs if o.get("resource")], remove)
+editor = Editing("image", State, selection, ("generate_image", "edit_image"), "图片", pin, 12000, candidates)

@@ -42,6 +42,9 @@ def test_save_reopen_isolation_and_deleted_source(accounts, resource_store, kind
     assert owner.get(url).json() == saved
     assert other.get(url).status_code == 404
     assert other.get(base).json()["items"] == []
+    assert owner.get(base, params={"q": "我的"}).json()["items"][0]["work_id"] == saved["work_id"]
+    assert owner.get(base, params={"q": "%"}).json()["items"] == []
+    assert other.get(base, params={"q": "我的"}).json()["items"] == []
     assert owner.get(url.replace(kind, "image" if kind == "video" else "video")).status_code == 404
     target = dict(kind=kind, work_id=saved["work_id"], version=1, selection=selection)
     assert contracts.resolve(db, access, target) == target

@@ -11,7 +11,7 @@ from app.agent.tool_jobs import validate_owner
 from app.billing.amounts import amount, decimal_string, exact_charge
 from app.billing.credits import authorization_hold, ensure_account, settle_catalog_usage
 from app.billing.workspace import context_for_workspace, multiplier, operation_snapshot
-from app.files.business import resource_version
+from app.files.assets import source
 from app.workbench.contracts import task_fields
 from app.workbench.works import versioned
 from app.files.quotas import check_capacity
@@ -88,14 +88,16 @@ def models(db, access):
     return {"models": result}
 
 
-def source_file(db, access, payload):
+def source_file(db, access, payload, *, claim=False):
     ref = payload.get("video") or payload.get("first_frame") or payload.get("reference_image")
     if not ref:
         return None
-    resource, version = resource_version(db, access, ref)
+    resource, version = source(db, access, "video", ref, claim=claim)
     if payload.get("video"):
         if version.content_type != "video/mp4":
             raise HTTPException(422, "原片请选择 MP4 视频")
+    elif version.size_bytes > 20 * 1024**2:
+        raise HTTPException(413, "单张参考图不能超过 20 MiB")
     elif version.content_type not in ("image/png", "image/jpeg", "image/webp"):
         raise HTTPException(422, "请选择 PNG、JPEG 或 WebP 图片")
     return resource, version
@@ -159,9 +161,12 @@ def create(db, access, options, key, execution=None, request_id=None, *, target=
                 row.workbench_version != (target.version if target else None)):
             raise HTTPException(409, "该请求已提交，请勿更改内容后重复使用")
     else:
+        check_capacity(db, access.user_id, 1)
         if target:
             versioned(db, access, "video", target, lock=True)
-        check_capacity(db, access.user_id, 1)
+        if any((payload.get(key) or {}).get("revision", "").startswith("wb:")
+               for key in ("first_frame", "reference_image", "video")):
+            source_file(db, access, payload)
         line = route(db, access, options)
         identifier = uuid4()
         bill = operation_snapshot(db, access.user_id, identifier, "video", capabilities=(options.capability,),

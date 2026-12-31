@@ -34,6 +34,9 @@ if __name__ == "__main__":
             raise OSError("synthetic storage failure")
         objects[key] = stream.read()
     workspace_files.upload_fileobj = put
+    from app.infra import storage as fixture_storage
+    fixture_storage.upload_fileobj = put
+    fixture_storage.delete_object = lambda key: objects.pop(key, None)
     storage_downloads.download_range_fileobj = lambda key, start, end: io.BytesIO(objects[key][start:end + 1])
     storage = MemoryMount()
     storage.objects = objects

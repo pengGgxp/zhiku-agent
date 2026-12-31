@@ -32,6 +32,7 @@ def resource_store(monkeypatch, tmp_path):
         return io.BytesIO(objects[key][start:end+1])
     monkeypatch.setattr(chat_attachments, "upload_fileobj", put)
     monkeypatch.setattr(workspace_files, "upload_fileobj", put)
+    monkeypatch.setattr("app.infra.storage.upload_fileobj", put)
     monkeypatch.setattr(resource_cache, "download_range_fileobj", get)
     monkeypatch.setattr("app.files.downloads.download_range_fileobj", get)
     monkeypatch.setattr("app.infra.storage.delete_object", lambda key: objects.pop(key, None))

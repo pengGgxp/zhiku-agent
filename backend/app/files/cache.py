@@ -83,7 +83,16 @@ def read_bytes(db, access, resource, version, *, offset=0, limit=None, stream=Fa
     from app.files.workspace import owned
     if access.session_hash:
         access = access.revalidate(db)
-    owned(db, access, access.user_id, resource.id)
+    from app.files.assets import PrivateVersion, source as resolve_source
+    private = isinstance(resource, PrivateVersion)
+
+    def verify():
+        if private:
+            resolve_source(db, access, resource.domain, dict(id=resource.id, version=1, revision=revision))
+        else:
+            owned(db, access, access.user_id, resource.id)
+
+    verify()
     config = get_settings()
     root = Path(config.resource_cache_dir)
     root.mkdir(parents=True, exist_ok=True)
@@ -97,14 +106,17 @@ def read_bytes(db, access, resource, version, *, offset=0, limit=None, stream=Fa
     stripe = hashlib.sha256(identity.encode()).hexdigest()[:2]
     with FileLock(str(root / f"{stripe}.lock"), timeout=120):
         if access.session_hash: access = access.revalidate(db)
-        db.refresh(resource)
-        owned(db, access, access.user_id, resource.id)
-        db.refresh(version)
-        if version.file_id != resource.id or version.deleted_at or version.available is False:
-            raise HTTPException(404, "资源版本已删除或不可用")
-        from app.files.operations import file_revision
-        if revision and file_revision(resource) != revision:
-            raise HTTPException(409, "素材已更新，请重新选择")
+        if private:
+            verify()
+        else:
+            db.refresh(resource)
+            owned(db, access, access.user_id, resource.id)
+            db.refresh(version)
+            if version.file_id != resource.id or version.deleted_at or version.available is False:
+                raise HTTPException(404, "资源版本已删除或不可用")
+            from app.files.operations import file_revision
+            if revision and file_revision(resource) != revision:
+                raise HTTPException(409, "素材已更新，请重新选择")
         full = cached(root, full_key, version.size_bytes, version.content_hash, stream=stream)
         if full is not None:
             return full if stream else full[offset:offset + length]
@@ -134,7 +146,9 @@ def read_bytes(db, access, resource, version, *, offset=0, limit=None, stream=Fa
                             data.write(block)
                         else:
                             data.extend(block)
-            if revision:
+            if private:
+                verify()
+            elif revision:
                 from app.files.business import resource_version
                 resource_version(db, access, {"id": str(resource.id), "version": version.version, "revision": revision})
             if offset == 0 and length == version.size_bytes:

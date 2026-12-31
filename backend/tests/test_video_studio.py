@@ -116,7 +116,7 @@ def test_catalog_generation(studio, accounts, monkeypatch):
     assert client.post(path + "/cancel").status_code == 409
     tasks.run(identifier, factory)
     with monkeypatch.context() as m:
-        m.setattr(tasks.business, "deliver", lambda *_a, **_kw: 1 / 0)
+        m.setattr("app.files.business.deliver", lambda *_a, **_kw: 1 / 0)
         tasks.run(identifier, factory)
     assert client.get(path).json()["status"] == "save_failed"
     assert client.post(path + "/resume").status_code == 200
@@ -321,6 +321,13 @@ def test_video_candidates_belong_to_original_work_version(studio):
     assert result["status"] == "completed" and result["work_version"] == 1
     assert client.get(path).json()["state"]["prompt"] == "停止"
     assert client.get(url, params={"work_id": str(uuid4())}).json()["tasks"] == []
+    file = result["resource"]
+    assert file["revision"].startswith("wb:video:")
+    assert client.get(file["download_url"]).content[4:8] == b"ftyp"
+    export = file["download_url"].replace("/download", "/export")
+    delivered = client.post(export).json()
+    assert client.post(export).json()["id"] == delivered["id"]
     assert client.delete(path + "?version=2").is_success
-    assert client.get(result["resource"]["download_url"]).content[4:8] == b"ftyp"
+    assert client.get(file["download_url"]).status_code == 404
+    assert client.get(delivered["download_url"]).content[4:8] == b"ftyp"
     assert len(calls) == 3

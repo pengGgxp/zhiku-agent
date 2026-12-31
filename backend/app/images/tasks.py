@@ -13,7 +13,7 @@ from sqlalchemy import select
 from ..identity.auth import Access
 from app.workbench.contracts import task_fields
 from app.workbench.works import versioned
-from app.files.business import resource_version
+from app.files.assets import source, PrivateVersion
 from app.billing.amounts import amount, exact_charge
 from app.billing.credits import authorization_hold, ensure_account, settle_legacy_images
 from app.infra.db import SessionLocal
@@ -118,8 +118,11 @@ def validate_references(db, access, references):
     """资源元数据刷新可能提交事务，须在整批预占前完成。"""
     for reference in references:
         from app.files.operations import file_revision
-        resource, version = resource_version(db, access, reference.model_dump(mode="json"), require_revision=False)
-        reference.revision = file_revision(resource)
+        resource, version = source(db, access, "image", reference.model_dump(mode="json"), require_revision=False)
+        if not isinstance(resource, PrivateVersion):
+            reference.revision = file_revision(resource)
+        if version.size_bytes > 20 * 1024**2:
+            raise HTTPException(413, "单张参考图不能超过 20 MiB")
         if version.content_type not in ("image/png", "image/jpeg", "image/webp"):
             raise HTTPException(422, "参考资源必须为 PNG、JPEG 或 WebP 图片")
     db.commit()
@@ -144,6 +147,8 @@ def admit(db, access, items, key, digest, agent_tool_execution_id=None, *, studi
 
     def replay(existing):
         if len(existing) != len(items) or any(row.content_hash != digest or
+                row.workbench_work_id != (target.work_id if target else None) or
+                row.workbench_version != (target.version if target else None) or
                 row.agent_tool_execution_id != agent_tool_execution_id for row in existing):
             raise HTTPException(409, "此图片请求已提交，请勿更换内容重复提交")
         db.commit()
@@ -166,8 +171,13 @@ def admit(db, access, items, key, digest, agent_tool_execution_id=None, *, studi
     existing = db.scalars(lookup).all()
     if existing:
         return replay(existing)
+    from app.files.quotas import lock_workspace
+    lock_workspace(db, access.user_id)
     if target:
         versioned(db, access, "image", target, lock=True)
+    for ref in references:
+        if (ref.revision or "").startswith("wb:"):
+            source(db, access, "image", ref.model_dump(mode="json"))
     rows = []
     try:
         for index, (item, credits) in enumerate(items):
@@ -295,7 +305,7 @@ def run(identifier, factory=None, *, agent_tool_execution_id=None, check_active=
             preparation_stage = "references"
             references = []
             for reference in row.payload["references"]:
-                resource, version = resource_version(db, access, reference)
+                resource, version = source(db, access, "image", reference)
                 raw = read_bytes(db, access, resource, version, revision=reference["revision"])
                 references.append(validate_image(raw))
             # read_bytes 会提交事务，因此提交上游请求前需要重新加锁领取任务。
@@ -450,7 +460,7 @@ def _open_output(value):
 
 
 def _save_outputs(identifier, factory):
-    from app.files.business import deliver
+    from app.files.assets import output as save_candidate
     from io import BytesIO
     from app.infra.storage import delete_object
     factory = factory or SessionLocal
@@ -468,7 +478,7 @@ def _save_outputs(identifier, factory):
                     continue
                 data = _open_output(output["encrypted_data"])
                 suffix = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}[output["mime"]]
-                resource = deliver(db, access, f"images/{row.id}/{index+1}.{suffix}", BytesIO(data),
+                resource = save_candidate(db, access, row, "image", f"images/{row.id}/{index+1}.{suffix}", BytesIO(data),
                                    len(data), hashlib.sha256(data).hexdigest(), output["mime"], uploaded=uploaded)
                 outputs.append({"mime": output["mime"], "size": output["size"], "resource": resource})
             row.outputs = outputs

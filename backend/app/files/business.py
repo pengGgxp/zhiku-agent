@@ -15,7 +15,10 @@ from app.models import AccountCleanupObject, BusinessFile, WorkspaceFile
 
 
 # 私有直传入口只接受已注册用途；限制沿用各域原有规则。
-PRIVATE_UPLOADS = {"audio_transcription": ("audio", 2 * 1024**3, "录音不能超过 2 GB")}
+PRIVATE_UPLOADS = {
+    "image_asset": ("image", 20 * 1024**2, "图片过大"),
+    "video_asset": ("video", 2 * 1024**3, "视频过大"),
+    "audio_transcription": ("audio", 2 * 1024**3, "录音不能超过 2 GB")}
 
 
 def get(db, uid, domain, key):

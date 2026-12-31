@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from app.files.cache import read_bytes, read_stream
 from app.files.operations import workspace_lock
-from app.files import business
+from app.files.assets import output
 from app.identity.auth import Access, aware, now
 from app.infra.db import SessionLocal
 from app.infra.storage import delete_object
@@ -88,7 +88,7 @@ def save(db, row, client, uploaded):
     with stream:
         access = Access(row.account_id, row.session_hash).revalidate(db)
         with workspace_lock(db, row.account_id):
-            row.resource = business.deliver(db, access, f"videos/{row.id}.mp4", stream, size, digest,
+            row.resource = output(db, access, row, "video", f"videos/{row.id}.mp4", stream, size, digest,
                                             "video/mp4", uploaded=uploaded)
             settle(db, row, "completed")
             db.commit()

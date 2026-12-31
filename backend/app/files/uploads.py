@@ -182,6 +182,10 @@ def publish(db, access, row):
     if row.source in PRIVATE_UPLOADS:
         # 任务接管前保留预占，未提交的素材由过期上传清理。
         row.state, row.result = "sealed", {"upload_id": str(row.id)}
+        if row.source.endswith("_asset"):
+            from app.files.assets import sealed
+            row.result = sealed(row, PRIVATE_UPLOADS[row.source][0]).view()
+            row.revision = head.get("ETag")
         db.commit()
         return row.result
     kind = mimetypes.guess_type(name)[0] or "application/octet-stream"

@@ -209,3 +209,21 @@ def test_work_batch_pins_reference_and_keeps_old_delivery(accounts, monkeypatch,
     objects[next(k for k in objects if k.endswith("frame.png"))] = b"new"
     tasks.run(late["task_id"], factory)
     assert client.get("/image-tasks/" + late["task_id"]).json()["status"] == "failed"
+    file = result["files"][0]
+    base = "/workbench/image/works"
+    assert client.get(base).json()["items"][0]["cover"] == file
+    assert file["revision"].startswith("wb:image:")
+    assert client.get(file["download_url"].replace("/image/", "/video/")).status_code == 404
+    ref = {k: file[k] for k in ("id", "version", "revision")}
+    new = client.post(base, json={"title": "副本", "state": {"prompt": "", "refs": [dict(ref, name="副本")]}}).json()
+    frame = client.post("/video-studio/from-image/" + file["id"])
+    assert frame.status_code == 201, frame.text
+    video = frame.json()["state"]["assets"]["首帧"]
+    assert video["revision"].startswith("wb:video:")
+    discard = f"{base}/{work['work_id']}/candidates/{file['id']}"
+    assert client.delete(discard + "?version=2").status_code == 409
+    assert client.delete(discard + "?version=1").is_success
+    assert client.get(file["download_url"]).content == png()
+    assert client.delete(f"{base}/{new['work_id']}?version=1").is_success
+    assert client.get(file["download_url"]).status_code == 404
+    assert client.get(f"/workbench/video/files/{video['id']}/download").content == png()
