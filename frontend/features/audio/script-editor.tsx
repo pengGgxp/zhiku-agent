@@ -329,7 +329,7 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask, so
     {error && <p role="alert">{error} <button onClick={() => act(async () => setWork(await request<Work>(endpoint)))}>重新读取</button></p>}
     {stale && <p role="alert">作品已有新版本。本地修改仍保留，请复制需要的内容后再
       <button onClick={clearDraft}>放弃本地修改并打开新版</button></p>}
-    {picking && <AudioStudio account={account} picker={{ current: picking==="line"?line.voice_id:mixed?"":commonId, onClose: () => setPicking(undefined),
+    {picking && <AudioStudio account={account} picker={{ script:picking==="line"?line.text:fullText, current: picking==="line"?line.voice_id:mixed?"":commonId, onClose: () => setPicking(undefined),
       onPick(v, data) {
         setLibrary(data);
         if(picking==="line")edit(voiceSettings(v, data.models, line.model_id));

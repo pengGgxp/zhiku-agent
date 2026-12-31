@@ -5,11 +5,13 @@ import { Tooltip } from "../../components/ui/tooltip";
 import { AnswerFeedback, type Feedback } from "./answer-feedback";
 import { MessageFileProvider, MessageFiles } from "./conversation-files";
 import { AudioResults } from "../audio/handoff";
+import { VoiceSuggestion } from "../audio/voice-assist";
 import { QuestionContent, AnswerContent } from "./message-content";
 import type { Message } from "./message-types";
 import type { useConversationInspector } from "./conversation-inspector";
 
 type Props = {
+  precedingReference?: Message["work_reference"];
   message: Message;
   conversationId: string;
   actions: ReturnType<typeof useConversationInspector>["actions"];
@@ -20,7 +22,7 @@ type Props = {
   branching: boolean;
 };
 
-export function ChatMessage({ message, conversationId, highlighted, actions, onFeedback, onCopied, onBranch, branching }: Props) {
+export function ChatMessage({ message, precedingReference, conversationId, highlighted, actions, onFeedback, onCopied, onBranch, branching }: Props) {
   const count = message.citations.length + (message.web_sources?.length ?? 0);
   const activeChunk = actions.activeCitation?.messageId === message.id ? actions.activeCitation.chunk : undefined;
   return (
@@ -39,6 +41,9 @@ export function ChatMessage({ message, conversationId, highlighted, actions, onF
         <MessageFileProvider key={message.id} open={actions.openFile} activeChunk={activeChunk} events={message.tool_events}>
           <AnswerContent message={message} conversationId={conversationId} openCitation={actions.openCitation} />
           <AudioResults events={message.tool_events}/>
+          {message.status === "completed" && !message.refused && message.content.trim() &&
+            precedingReference?.kind === "audio_creation" && precedingReference.mode === "声音设计" && precedingReference.draft_id &&
+            <VoiceSuggestion id={precedingReference.draft_id} text={message.content}/>}
           {["failed", "cancelled", "interrupted"].includes(
             message.status,
           ) && (

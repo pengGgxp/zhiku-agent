@@ -8,7 +8,7 @@ export type WorkReference = {
   end?: number;
 };
 
-export type AudioCreation = { kind: "audio_creation"; mode: "文字配音" | "长文朗读" | "多人对白"; voice_id?: string };
+export type AudioCreation = { kind: "audio_creation"; mode: "文字配音" | "长文朗读" | "多人对白" | "声音设计"; voice_id?: string; draft_id?: string };
 export type MessageReference = WorkReference | AudioCreation;
 export type WorkMention = { reference: MessageReference; label: string };
 
