@@ -21,6 +21,7 @@ from ..models import ChatMessage, ContextOperation, Conversation, Document, Docu
 from app.model_catalog.thinking import decrypt_display_thinking
 from .attachments import select_attachments
 from .messages import conversation_read, conversation_selections, live_conversation, message_read, resolve_input_mentions
+from .messages import resolve_work_reference
 from .schemas import ContextRequest, ConversationCreate, ConversationRename, ExtensionSelection, SteerRequest, StopRequest, TurnRequest
 from .stream import event, event_text, subscribe
 
@@ -77,6 +78,63 @@ def create(payload: ConversationCreate, request: Request,
     db.commit()
     db.refresh(conversation)
     return conversation_read(conversation, True, available=available)
+
+@router.post("/{conversation_id}/messages/{message_id}/branch", status_code=201)
+def branch(conversation_id: UUID, message_id: UUID, request: Request,
+           db: Session = Depends(get_db), access: Access = Depends(get_access)):
+    """从已完成的回答创建独立历史，不复制执行记录或模型私有状态。"""
+    from .attachments import attachment_resource
+
+    source = live_conversation(db, conversation_id, access)
+    answer = db.get(ChatMessage, message_id)
+    if not answer or answer.conversation_id != source.id or answer.role != "assistant":
+        raise HTTPException(404, "回答不存在")
+    if answer.status != "completed":
+        raise HTTPException(409, "只能从已完成的回答新建对话")
+    target = Conversation(owner_id=access.user_id, account_id=access.user_id,
+                          title=f"{source.title[:194]} · 分支", title_source="manual", next_sequence=0)
+    db.add(target)
+    db.flush()
+    checked = access.revalidate(db)
+    question = None
+    for row in db.scalars(select(ChatMessage).where(ChatMessage.conversation_id == source.id,
+            ChatMessage.sequence <= answer.sequence).order_by(ChatMessage.sequence)):
+        if row.role == "user":
+            question = row
+            continue
+        if row.role != "assistant" or row.status != "completed":
+            question = None
+            continue
+        if question and question.status == "completed":
+            files, manifest = [], {}
+            for item in question.attachments:
+                key = str(item.id)
+                saved = (question.attachment_manifest or {}).get(key, {})
+                part = {"attachment_id": key, **saved}
+                if not question.attachment_manifest:
+                    part.update(sha256=item.content_hash, size_bytes=item.size_bytes,
+                                legacy_at=question.created_at.isoformat())
+                try:
+                    attachment_resource(db, checked, part, check_only=True)
+                except (HTTPException, OSError, ValueError):
+                    continue
+                files.append(item)
+                manifest[key] = {"sha256": part["sha256"], "size_bytes": item.size_bytes,
+                                 "content_type": item.content_type, "reference_only": True}
+            db.add(ChatMessage(conversation_id=target.id, sequence=target.next_sequence,
+                role="user", content=question.content, attachments=files, attachment_manifest=manifest))
+            target.next_sequence += 1
+        question = None
+        db.add(ChatMessage(conversation_id=target.id, sequence=target.next_sequence, role="assistant",
+            content=row.content, refused=row.refused, refusal_reason=row.refusal_reason,
+            citations=row.citations, web_sources=row.web_sources))
+        target.next_sequence += 1
+    record_audit(db, owner_user_id=access.user_id, actor_user_id=access.user_id,
+                 action="conversation.created", resource_type="conversation", resource_id=target.id,
+                 metadata={"knowledge_base_count": 0}, request=request)
+    db.commit()
+    return {"id": str(target.id)}
+
 
 @router.get("")
 def listing(cursor: str | None = None, db: Session = Depends(get_db), access: Access = Depends(get_access)):
@@ -552,6 +610,8 @@ def send(conversation_id: UUID, payload: TurnRequest, db: Session = Depends(get_
     resource_ids = ([UUID(item["id"]) for item in resource_mentions] if retry
         else list(dict.fromkeys(payload.resource_ids)))
     checked_access = access.revalidate(db)
+    work_reference = resolve_work_reference(db, checked_access,
+        (previous_user.work_reference if previous_user else None) if retry else payload.work_reference)
     current_mentions = resolve_input_mentions(db, checked_access, mention_ids, knowledge_base_mention_ids,
         resource_ids, skip_unavailable=bool(retry))
     saved_mentions = ({"document_mentions": document_mentions, "knowledge_base_mentions": knowledge_base_mentions,
@@ -570,7 +630,7 @@ def send(conversation_id: UUID, payload: TurnRequest, db: Session = Depends(get_
         manager = ContextManager(factory, checked_access, conversation.id, provider_config, None, None, None)
         history = manager.history(db, conversation)
         web_search = payload.web_search if "web_search" in payload.model_fields_set else None
-        require_tools = (web_search is True or uses_selected_extensions(db, checked_access, conversation)
+        require_tools = (work_reference is not None or web_search is True or uses_selected_extensions(db, checked_access, conversation)
                          or bool(saved_mentions["knowledge_base_mentions"] or saved_mentions["document_mentions"])
                          or manager.requires_tools())
         prefer_native = attachment_manifest(attachments, None, modes, previous_manifest)
@@ -629,6 +689,7 @@ def send(conversation_id: UUID, payload: TurnRequest, db: Session = Depends(get_
     user_message = ChatMessage(
         conversation_id=conversation.id, sequence=next_sequence - 2,
         role="user", content=query, attachments=attachments, attachment_manifest=manifest,
+        work_reference=work_reference,
         **saved_mentions,
     )
     db.add(user_message)

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { latestWorkChange } from '../features/workspace/work-reference.ts';
 import { registerHooks } from 'node:module';
 
 // Node 直接执行测试时为打包器的相对导入补全扩展名。
@@ -8,6 +9,19 @@ const hook = registerHooks({ resolve(id, context, next) {
 } });
 const { applyMessageEvent, upsert, recoveryStatus } = await import('../features/chat/message-stream.ts');
 hook.deregister();
+
+test('同一工具回放和旧版本不会覆盖已确认的作品，其他作品不触发刷新', () => {
+  const work = { kind: 'audio', id: 'a' };
+  const change = (version, work_id = 'a') => ({ kind: 'audio', work_id, version });
+  const event = (message, ref, call_id = 'edit') => applyMessageEvent(message, 'r', 'tool_result',
+    { call_id, status: 'completed', work_change: ref });
+  const saved = event({ request_id: 'r', content: '' }, change(4));
+  assert.equal(event(saved, change(4)), saved);
+  assert.equal(event(saved, change(2)), saved);
+  const recovered = JSON.parse(JSON.stringify(event(saved, change(7, 'b'), 'other')));
+  assert.deepEqual(latestWorkChange(work, [recovered, event(saved, change(3), 'late')]), change(4));
+  assert.equal(latestWorkChange(undefined, [saved]), undefined);
+});
 
 test('重连时撤回失败片段，保留上一轮和工具记录', () => {
   assert.match(recoveryStatus({ category: 'network_wait', attempt: 2, max_attempts: 5 }), /2\/5/);

@@ -7,9 +7,19 @@ from app.files import business
 from app.identity.auth import get_access
 from app.infra.db import get_db
 from app.models import AudioTask
-from . import records, tasks, voices
+from . import records, tasks, voices, transcription
 
 router = APIRouter(prefix="/audio", tags=["audio"])
+
+
+@router.get("/transcription")
+def config(db=Depends(get_db), access=Depends(get_access)):
+    return transcription.config(db, access.user_id)
+
+
+@router.put("/transcription/speaker")
+def rename(payload: transcription.Rename, db=Depends(get_db), access=Depends(get_access)):
+    return transcription.rename(db, access.user_id, payload)
 
 
 @router.get("/voices")
@@ -18,8 +28,9 @@ def library(db=Depends(get_db), access=Depends(get_access)):
 
 
 @router.post("/voices")
-def manage(payload: voices.Change, db=Depends(get_db), access=Depends(get_access)):
-    return voices.change(db, access, payload)
+def manage(payload: voices.Change, idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+           db=Depends(get_db), access=Depends(get_access)):
+    return voices.change(db, access, payload, idempotency_key=idempotency_key)
 
 
 @router.api_route("/voices/{key}/sample", methods=["GET", "HEAD"])
@@ -39,6 +50,11 @@ def history(offset: int = Query(0, ge=0), db=Depends(get_db), access=Depends(get
 @router.get("/works/{identifier}")
 def work(identifier: UUID, db=Depends(get_db), access=Depends(get_access)):
     return records.detail(db, access.user_id, identifier)
+
+
+@router.put("/script")
+def script(payload: records.Script, db=Depends(get_db), access=Depends(get_access)):
+    return records.save_script(db, access.user_id, payload)
 
 
 @router.put("/segments")
@@ -69,10 +85,9 @@ def task(identifier: UUID, db=Depends(get_db), access=Depends(get_access)):
 
 @router.api_route("/tasks/{identifier}/content", methods=["GET", "HEAD"])
 def content(identifier: UUID, request: Request, inline: bool = False, db=Depends(get_db), access=Depends(get_access)):
-    from mimetypes import guess_extension
     row = records.owned(db, access.user_id, AudioTask, identifier)
     if not row.object_key:
         raise HTTPException(404, "素材不存在")
     return business.download(db, access, request, "audio", row.object_key,
-        filename=f"{identifier}{guess_extension(row.content_type) or '.audio'}",
+        filename=str(identifier),
         resource=f"audio:{identifier}", inline=inline)

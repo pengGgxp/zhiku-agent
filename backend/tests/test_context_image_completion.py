@@ -139,7 +139,7 @@ def test_image_completion_restore_compact_and_settlement(client, monkeypatch, pr
         assert len(reads) == 1 and len(requests) == 2
         followup, _ = turn(http, str(conversation_id), "IMAGE-FOLLOWUP 继续看已有图片")
         assert followup[-1][1]["status"] == "completed", followup[-1]
-        assert encoded in json.dumps(requests[2])
+        assert encoded not in json.dumps(requests[2])
         assert len(reads) == 1
         compacted = compact(http, str(conversation_id), str(provider_id))
         assert compacted[-1][1]["status"] == "completed", compacted[-1]

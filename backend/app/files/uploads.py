@@ -23,7 +23,7 @@ router = APIRouter(prefix="/file-uploads", tags=["file-uploads"])
 class UploadInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_id: UUID
-    source: Literal["chat_upload", "resource_upload"]
+    source: Literal["chat_upload", "resource_upload", "audio_transcription"]
     filename: str = Field(min_length=1, max_length=255)
     size_bytes: int = Field(gt=0, strict=True)
     directory: str = ""
@@ -55,6 +55,12 @@ def reserve(db, access, row, *, keep_both=False):
     limit = quotas.settings(db).upload_limit_bytes
     if row.size_bytes > limit:
         raise HTTPException(413, f"单个文件不能超过 {limit // quotas.MIB} MiB")
+    if row.source == "audio_transcription":
+        if row.size_bytes > 2 * 1024**3:
+            raise HTTPException(413, "录音不能超过 2 GB")
+        quotas.check_capacity(db, access.user_id, row.size_bytes, exclude_key=row.object_key)
+        row.reserved_bytes, row.state = row.size_bytes, "uploading"
+        return row.object_key
     files, dirs, _ = mutations.snapshot(db, access)
     parent = str(PurePosixPath(row.path).parent)
     if row.source == "resource_upload" and parent != "." and parent not in dirs:
@@ -107,7 +113,7 @@ def start(payload: UploadInput, db=Depends(get_db), access=Depends(get_access)):
             row = owned(db, access, payload.request_id)
             if row.signature != signature:
                 raise HTTPException(409, "上传内容已变化，请重新选择文件")
-            if row.state != "completed":
+            if row.state not in {"completed", "sealed"}:
                 try:
                     reserve(db, access, row)
                     store = ops.storage(db)
@@ -123,6 +129,8 @@ def start(payload: UploadInput, db=Depends(get_db), access=Depends(get_access)):
                 revision=payload.revision if payload.conflict == "replace" and payload.source == "resource_upload" else None,
                 object_key=f"accounts/{access.user_id}/file-uploads/{uuid4()}",
                 expires_at=now() + timedelta(hours=24))
+            if payload.source == "audio_transcription":
+                row.object_key = f"accounts/{access.user_id}/business/audio/{uuid4()}"
             reserve(db, access, row, keep_both=payload.conflict == "keep_both")
             store = ops.storage(db)
             key = row.object_key
@@ -168,6 +176,11 @@ def publish(db, access, row):
     if not head or int(head["Content-Length"]) != row.size_bytes:
         raise HTTPException(409, "文件大小已变化，请重新选择文件")
     name = PurePosixPath(row.path).name
+    if row.source == "audio_transcription":
+        # 任务接管前保留预占，未提交的录音由过期上传清理。
+        row.state, row.result = "sealed", {"upload_id": str(row.id)}
+        db.commit()
+        return row.result
     kind = mimetypes.guess_type(name)[0] or "application/octet-stream"
     digest = ""
     if row.source == "chat_upload":
@@ -219,7 +232,7 @@ def receipt(identifier: UUID, db=Depends(get_db), access=Depends(get_access)):
 def complete(identifier: UUID, db=Depends(get_db), access=Depends(get_access)):
     with ops.workspace_lock(db, access.user_id):
         row = owned(db, access, identifier)
-        if row.state == "completed":
+        if row.state in {"completed", "sealed"}:
             return row.result
         if row.state != "uploading":
             raise HTTPException(409, "请重新开始上传")
@@ -228,7 +241,8 @@ def complete(identifier: UUID, db=Depends(get_db), access=Depends(get_access)):
         except Exception:
             pause(db, row)
             raise
-        cleanup(db, row)
+        if row.state != "sealed":
+            cleanup(db, row)
         return result
 
 
@@ -252,6 +266,8 @@ def stop(identifier: UUID, resumable: bool = False, db=Depends(get_db), access=D
         row = owned(db, access, identifier)
         if row.state == "completed":
             return
+        if row.state == "sealed":
+            resumable = False
         row.reserved_bytes, row.state = 0, "paused" if resumable else "cancelled"
         db.commit()
         if not resumable:

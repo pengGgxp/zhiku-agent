@@ -16,6 +16,7 @@ export function Dialog({
   sidePanel = false,
   settingsWindow = false,
   restoreFocusSelector,
+  restoreTrigger = false,
   anchorFocusRef,
   anchor,
   anchorWidth = 360,
@@ -35,6 +36,7 @@ export function Dialog({
   sidePanel?: boolean;
   settingsWindow?: boolean;
   restoreFocusSelector?: string;
+  restoreTrigger?: boolean;
   /** 菜单确认后可指定下一处输入位置；取消时仍回到触发按钮。 */
   anchorFocusRef?: React.RefObject<HTMLElement | null>;
   anchor?: HTMLElement | null;
@@ -50,6 +52,7 @@ export function Dialog({
   const animateSurface = animatedOpen !== undefined && !anchor && !fullScreen && !sidePanel && !settingsWindow;
   const { Root, Portal, Content, Overlay, Close, Title, Description } = DialogPrimitive;
   const contentRef = useRef<HTMLDivElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
   const reducedMotion = useShouldReduceMotion();
   const interactedOutside = useRef(false);
   const [position, setPosition] = useState<CSSProperties>();
@@ -133,6 +136,7 @@ export function Dialog({
           className={anchor ? "selection-surface" : `modal ${animateSurface ? "modal-animated" : ""} ${wide ? "modal-wide" : ""} ${fullScreen ? "modal-fullscreen" : ""} ${sidePanel ? "modal-side-panel" : ""} ${settingsWindow ? "modal-settings" : ""}`}
           style={anchor ? position : undefined}
           onOpenAutoFocus={event => {
+            if (restoreTrigger && document.activeElement instanceof HTMLElement) opener.current = document.activeElement;
             if (initialFocusSelector) {
               const target = contentRef.current?.querySelector<HTMLElement>(initialFocusSelector);
               if (target) { event.preventDefault(); target.focus({ preventScroll: true }); }
@@ -162,11 +166,12 @@ export function Dialog({
               }
               return;
             }
-            if (!restoreFocusSelector) return;
+            if (!restoreFocusSelector && !restoreTrigger) return;
             event.preventDefault();
             requestAnimationFrame(() => {
-              const target = Array.from(document.querySelectorAll<HTMLElement>(restoreFocusSelector))
-                .find(element => element.getClientRects().length > 0);
+              const target = restoreFocusSelector ? Array.from(document.querySelectorAll<HTMLElement>(restoreFocusSelector))
+                .find(element => element.getClientRects().length > 0) : opener.current;
+              if (restoreTrigger && !target?.isConnected) return;
               const dialogs = Array.from(document.querySelectorAll('[role="dialog"][data-state="open"]'));
               if (dialogs.length && (!target || !dialogs.some(dialog => dialog.contains(target)))) return;
               (target ?? document.querySelector<HTMLElement>("[data-workspace-menu]"))?.focus();

@@ -168,7 +168,7 @@ def test_model_capability_is_explicit_and_multimodal_protocols(accounts, objects
     assert repr(messages) == original
     assert estimate_input(messages) > 1000
     summary = attachments.summary_content(messages)
-    assert summary[1]["type"] == "chat_image" and "private-key" not in summary[0]["text"]
+    assert isinstance(summary, str) and "image.png" in summary and "private-key" not in summary
     with pytest.raises(LLMConfigurationError, match="图片"):
         attachments.model_messages(messages, replace(config, supports_images=False))
     objects[row.object_key] = b"tampered"
@@ -222,14 +222,12 @@ def test_send_history_retry_and_no_extra_attachment_charge(client, objects, monk
     fail = False
     retried, _ = turn(http, conv["id"], None, retry_message_id=failed[-1][1]["id"])
     assert retried[-1][1]["status"] == "completed"
-    assert any(part["type"] == "chat_image" for part in calls[-1][1]["content"])
-    # Incompatible history is rejected before a hold or a new message.
+    assert "chat_image" not in str(calls[-1][1]) and image.json()["resource_id"] in str(calls[-1][1])
+    # 历史图片只保留引用，切换文字模型仍能继续。
     selected.supports_images = False; db.commit()
-    count = len(db.scalars(select(CreditLedgerEntry)).all())
-    result = http.post(f"/conversations/{conv['id']}/messages", json={
-        "request_id": str(uuid4()), "model_id": str(selected.model_id), "query": "next"})
-    assert result.status_code == 422 and len(calls) == 3
-    assert len(db.scalars(select(CreditLedgerEntry)).all()) == count
+    result, _ = turn(http, conv["id"], "next")
+    assert result[-1][1]["status"] == "completed" and len(calls) == 4
+    assert "chat_image" not in str(calls[-1]) and image.json()["resource_id"] in str(calls[-1])
     assert http.delete(f"/conversations/{conv['id']}").status_code == 204
     assert http.get(f"/chat/attachments/{document['id']}/content").status_code == 200
     attachments.cleanup(db, SimpleNamespace(delete=lambda key: objects.pop(key)))
@@ -362,7 +360,7 @@ def test_images_reach_actual_http_stream_and_usage_is_authoritative(accounts, ob
     assert "data:image/png;base64," in repr(seen) and "private-key" not in repr(seen)
 
 
-def test_compaction_treats_images_as_images_and_retains_original(client, objects, monkeypatch):
+def test_compaction_references_images_and_retains_original(client, objects, monkeypatch):
     from test_conversation_streaming import context_fixture, summary_provider, compact
     from app.models import ChatMessage, ContextCheckpoint
     http, db, conversation, provider = context_fixture(client, length=60, capacity=26000)
@@ -376,9 +374,9 @@ def test_compaction_treats_images_as_images_and_retains_original(client, objects
     events = compact(http, conversation, provider)
     assert events[-1][1]["status"] == "completed", events
     summary = calls[0][1]["content"]
-    assert summary[1]["type"] == "chat_image"
-    assert "_chat/" not in summary[0]["text"]
-    assert "record-3" in summary[0]["text"] and "record-4" in summary[0]["text"]
+    assert isinstance(summary, str) and item["resource_id"] in summary
+    assert "_chat/" not in summary
+    assert "record-3" in summary and "record-4" in summary
     db.expire_all()
     assert db.get(ChatMessage, original.id).attachments[0].id == UUID(item["id"])
     assert db.scalars(select(ContextCheckpoint)).first().through_sequence == 7

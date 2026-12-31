@@ -7,10 +7,13 @@ import type { MentionDocument, MentionKnowledgeBase, MentionResource } from "./d
 
 export type DisplayBlock = { id: string; type: "text"; text: string; stage?: "pending" | "commentary" | "intermediate" | "final"; status?: string }
   | { id: string; type: "user"; text: string; attachments?: ChatAttachment[];
+    work_reference?: import("../workspace/work-reference").MessageReference;
     document_mentions?: MentionDocument[]; knowledge_base_mentions?: MentionKnowledgeBase[]; resource_mentions?: MentionResource[] }
   | { id: string; type: "activity"; call_id: string }
   | { id: string; type: "thinking"; round: number; status: string; text?: string };
 export type ToolEvent = {
+  audio_task?: { work_id: string; task_id: string };
+  work_change?: import("../workspace/work-reference").WorkReference & { created?: boolean };
   call_id: string; execution_id?: string; name: string; label: string; kind: string; status: string;
   outcome?: "success" | "feedback" | "blocked" | "failed" | "uncertain";
   summary?: string; result_count?: number;

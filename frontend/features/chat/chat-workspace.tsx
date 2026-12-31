@@ -27,12 +27,15 @@ import type { Conversation } from "./conversation-types";
 import { useConversationHistory } from "./use-conversation-history";
 import { useConversationInspector } from "./conversation-inspector";
 import { ApiError, request, streamRequest } from "../../lib/http/api";
-import { InlineConversationTitle } from "./conversation-history";
+import { ConversationSearch, InlineConversationTitle } from "./conversation-history";
 import { useAuth } from "../auth/session";
 import { listPublicModels, type PublicModelList } from "../../lib/unified-models";
 import { ConversationNavigation, updateConversation } from "./conversation-navigation";
 import { generationPhase } from "./generation-phase";
 import { WorkspaceNavigation, useWorkspaceInspector } from "../workspace/workspace-shell";
+import { WorkSurface, useWorkSurface } from "../workspace/work-surface";
+import { latestWorkChange, type WorkMention } from "../workspace/work-reference";
+import { audioHomeTab, audioWork } from "../audio/handoff";
 import { WorkspaceHeader, WorkspaceSkeleton } from "../workspace/workspace-header";
 import { useUiStore } from "../workspace/ui-store";
 import { AnimatePresence, Motion, springPress, springToast } from "../../components/ui/motion";
@@ -137,7 +140,36 @@ export function ChatWorkspace({
   const router = useRouter();
   const { session } = useAuth();
   const inspector = useWorkspaceInspector();
+  const workScope = (id: string | null) => JSON.stringify([session?.user.id, id, libraryId]);
+  const searchParams = useSearchParams();
+  const assist = !reader && !libraryId && !conversationId ? searchParams.get("assist") : null;
+  const account = session.user.id;
+  const surface = useWorkSurface(workScope(conversationId) + (assist ?? ""),
+    !reader && conversationId ? `work-scene:${account}:${conversationId}` : "",
+    item => item.kind === "audio" ? audioWork(account, item.id)
+      : item.kind === "audio-home" ? audioHomeTab(account, item.id) : undefined);
+  const workOpen = !!surface.work && surface.layout !== "chat";
+  useLayoutEffect(() => {
+    if (!workOpen) return;
+    inspector.setWorkOpen(true);
+    return () => inspector.setWorkOpen(false);
+  }, [workOpen, inspector.setWorkOpen]);
   const [conversation, setConversation] = useState<Conversation | null>(null);
+  const [mention, setMention] = useState<WorkMention>();
+  const [choosing, setChoosing] = useState(false);
+  const transferTo = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!conversationId || transferTo.current !== conversationId) return;
+    transferTo.current = null;
+    surface.show("split");
+  }, [conversationId]);
+  const target = mention?.reference;
+  const change = useMemo(() => conversation?.id === conversationId
+    ? latestWorkChange(surface.work, conversation.messages) : undefined, [conversation, conversationId, surface.work]);
+  const taskId = useMemo(() => surface.work && conversation?.id === conversationId
+    ? conversation.messages.flatMap(message => message.tool_events ?? [])
+      .findLast(event => event.audio_task?.work_id === surface.work?.id)?.audio_task?.task_id
+    : undefined, [conversation, conversationId, surface.work]);
   const [manualChoice, setDraftExtensions] = useState<DraftExtensionSelection | null>(null);
   const [question, setQuestion] = useState("");
   const [documentMentions, setDocumentMentions] = useState<DraftMention[]>([]);
@@ -210,7 +242,8 @@ export function ChatWorkspace({
   const restoredModelFor = useRef<string | null>(null);
   const cache = useRef(new Map<string, Conversation>());
   const draftPrefix = `rag-chat-draft:${session.user.id}:`;
-  const draftRouteKey = draftPrefix + (conversationId ?? (reader?.extension ? `extension:${reader.extension.key}`
+  const draftRouteKey = draftPrefix + (conversationId ?? (assist ? `assist:${assist}`
+    : reader?.extension ? `extension:${reader.extension.key}`
     : reader?.resources ? `resources:${reader.resources.map(r => r.id).join(",")}` : reader ? `reader:${reader.documents.map(d=>d.id).join(",")}` : libraryId ? `new-library:${libraryId}` : "new"));
   const draftLibrary = libraryId ? libraries.find(item => item.id === libraryId && item.status !== "archived") : undefined;
   const libraryEntryBlocked = !!libraryId && (libraryLoading || libraryError || !draftLibrary);
@@ -221,10 +254,13 @@ export function ChatWorkspace({
   const draftReady = useRef(false);
   const draftSending = useRef(false);
   const cacheScope = useRef(draftPrefix);
-  const liveDraft = useRef({ text: question, mentions: documentMentions, attachments: attachments.ready, scroll: 0, follow: true });
-  liveDraft.current = { text: question, mentions: documentMentions,
+  const liveDraft = useRef({ mention, text: question, mentions: documentMentions, attachments: attachments.ready, scroll: 0, follow: true });
+  liveDraft.current = { mention, text: question, mentions: documentMentions,
     attachments: attachments.ready.filter(item => !!item.resource_id), scroll: scrollArea.current?.scrollTop ?? 0, follow: follow.current };
   function restoreHeld(entries: HeldInput[], prepend = false) {
+    const first = entries[0]?.workReference;
+    setMention(first && entries.every(item => JSON.stringify(item.workReference) === JSON.stringify(first))
+      ? { reference: first, label: first.kind === "audio" ? "音频作品" : first.mode } : undefined);
     const draft = liveDraft.current;
     const { text, mentions } = mergeHeldText(draft, entries, prepend);
     liveDraft.current = { ...draft, text, mentions };
@@ -240,7 +276,6 @@ export function ChatWorkspace({
       report(new Error(rejection.error));
     }
   }
-  const searchParams = useSearchParams();
   const targetMessage = searchParams.get("message");
   const [highlightedMessage, setHighlightedMessage] = useState<string | null>(null);
   function saveDraft() {
@@ -255,7 +290,7 @@ export function ChatWorkspace({
   persistDraft.current = saveDraft;
   useEffect(() => {
     if (draftKey.current === draftRouteKey) saveDraft();
-  }, [question, documentMentions, attachments.ready.map(item => item.id).join(",")]);
+  }, [question, mention, documentMentions, attachments.ready.map(item => item.id).join(",")]);
   useEffect(() => {
     const save = () => persistDraft.current();
     window.addEventListener("pagehide", save);
@@ -348,6 +383,22 @@ export function ChatWorkspace({
   }, []);
   const history = useConversationHistory(session.user.id, conversation, cache);
   const { setConversations, refreshList } = history;
+  const [branching, setBranching] = useState(false);
+  async function branch(id: string, messageId: string) {
+    if (branching) return;
+    setBranching(true);
+    try {
+      const created = await request<{ id: string }>(`/conversations/${id}/messages/${messageId}/branch`, { method: "POST" });
+      void refreshList();
+      if (viewRef.current?.id !== id) return;
+      if (reader) reader.onCreated(created.id);
+      else router.push(`/?conversation=${encodeURIComponent(created.id)}`);
+    } catch (error) {
+      setNotice({ text: error instanceof Error ? error.message : "新建对话失败，请重试" });
+    } finally {
+      setBranching(false);
+    }
+  }
   const stopGeneration = useCallback(async () => {
     const active = generation.current;
     if (!active) return;
@@ -416,7 +467,9 @@ export function ChatWorkspace({
         text += token + " ";
       }
     }
-    liveDraft.current = { text, mentions,
+    setChoosing(false);
+    setMention(draft?.mention);
+    liveDraft.current = { text, mentions, mention: draft?.mention,
       attachments: Array.isArray(draft?.attachments) ? draft.attachments : [],
       scroll: draft?.scroll ?? 0, follow: draft?.follow ?? true };
     setQuestion(text);
@@ -569,7 +622,7 @@ export function ChatWorkspace({
 
   function newChat() {
     saveDraft();
-    if (libraryId) {
+    if (libraryId || assist) {
       setDraftExtensions(null);
       setSidebar(false);
       router.push("/?chat=1", { scroll: false });
@@ -585,9 +638,10 @@ export function ChatWorkspace({
     setConversationError("");
     setLoading(false);
     setQuestion("");
+    setMention(undefined);
     setDocumentMentions([]);
     draftKey.current = draftPrefix + "new";
-    liveDraft.current = { text: "", mentions: [], attachments: [], scroll: 0, follow: true };
+    liveDraft.current = { mention: undefined, text: "", mentions: [], attachments: [], scroll: 0, follow: true };
     try { sessionStorage.removeItem(draftKey.current); } catch { /* Optional persistence. */ }
     setAsking(false);
     setSidebar(false);
@@ -653,10 +707,11 @@ export function ChatWorkspace({
     const leading = question.length - question.trimStart().length;
     const mentions = documentMentions.map(item => ({ ...item, start: item.start - leading, end: item.end - leading }));
     const entry: HeldInput = { id: crypto.randomUUID(), text, turn: mode === "steer" ? turn : undefined,
-      attachments: attachments.ready, mentions };
+      attachments: attachments.ready, mentions, workReference: target };
+    setMention(undefined);
     setQuestion("");
     setDocumentMentions([]);
-    liveDraft.current = { ...liveDraft.current, text: "", mentions: [], attachments: [] };
+    liveDraft.current = { ...liveDraft.current, mention: undefined, text: "", mentions: [], attachments: [] };
     attachments.reset(false);
     if (mode === "interrupt") {
       await stop(entry);
@@ -667,6 +722,7 @@ export function ChatWorkspace({
     const submit = () => request<{ id: string; status: string; error?: string }>(`/conversations/${id}/requests/${turn}/steer`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message_id: entry.id, text, attachment_ids: entry.attachments?.map(item => item.id),
+        work_reference: entry.workReference,
         ...(Object.keys(draftMedia.modes).length ? { attachment_modes: draftMedia.modes } : {}),
         document_ids: mentions.filter(item => item.kind === "document").map(item => item.id),
         knowledge_base_ids: mentions.filter(item => item.kind === "knowledge_base").map(item => item.id),
@@ -714,12 +770,13 @@ export function ChatWorkspace({
   }
 
   async function send(queued?: HeldInput) {
+    const reference = queued ? queued.workReference : target;
     const input = queued?.text ?? question;
     const turnAttachments = queued ? queued.attachments ?? [] : attachments.ready;
     const turnMentionsDraft = queued ? queued.mentions ?? [] : documentMentions;
     const toolMedia = planAttachments(turnAttachments, selectedModel, true);
     const webSearch = resolveWebSearch(webMode, webAvailable, !toolMedia.error);
-    const requiresTools = webSearch === true || hasSelectedExtensions(selectedExtensions) || knowledgeMentionCount(turnMentionsDraft) > 0;
+    const requiresTools = !!reference || webSearch === true || hasSelectedExtensions(selectedExtensions) || knowledgeMentionCount(turnMentionsDraft) > 0;
     let media = requiresTools ? toolMedia : planAttachments(turnAttachments, selectedModel);
     const sourceDraftKey = draftKey.current;
     if (
@@ -761,6 +818,7 @@ export function ChatWorkspace({
         try { sessionStorage.setItem(draftPrefix + current.id, JSON.stringify(liveDraft.current)); } catch { /* Optional persistence. */ }
         try { sessionStorage.removeItem(sourceDraftKey); } catch { /* Optional persistence. */ }
         draftKey.current = nextDraftKey;
+        surface.adopt(workScope(current.id));
         if (reader) reader.onCreated(current.id);
         else router.replace(`/?conversation=${encodeURIComponent(current.id)}`, {
           scroll: false,
@@ -789,6 +847,7 @@ export function ChatWorkspace({
         document_mentions: turnDocumentMentions,
         knowledge_base_mentions: turnKnowledgeBaseMentions,
         resource_mentions: turnResourceMentions,
+        work_reference: reference,
         status: "completed",
         citations: [],
         traces: [],
@@ -807,6 +866,7 @@ export function ChatWorkspace({
           document_ids: turnDocumentMentions.map(item => item.id),
           knowledge_base_ids: turnKnowledgeBaseMentions.map(item => item.id),
           resource_ids: turnResourceMentions.map(item => item.id),
+          work_reference: reference,
           ...(query ? { query } : {}), attachment_ids: turnAttachments.map(item => item.id),
           ...(Object.keys(media.modes).length ? { attachment_modes: media.modes } : {}),
         },
@@ -819,10 +879,18 @@ export function ChatWorkspace({
           }
           if (epoch.current !== currentEpoch || controller.signal.aborted)
             return;
+          if (!reader && name === "tool_result") {
+            const event = data as ToolEvent;
+            const created = event.work_change;
+            if (event.status === "completed" && created?.kind === "audio" && created.created) {
+              surface.open(audioWork(account, created.work_id));
+            }
+          }
           if (name === "submitted") {
             if (queued) setHeld(items => items.filter(item => item.id !== queued.id));
             else {
               draftSending.current = false;
+              setMention(value => value?.reference === reference ? undefined : value);
               setDocumentMentions([]);
               attachments.reset(false);
             }
@@ -1079,7 +1147,31 @@ export function ChatWorkspace({
         </Tooltip>
       } />
       </>}
-      <div className={`chat-main${starting && !reader ? " chat-start" : ""}`}>
+      {choosing && mention && <ConversationSearch libraries={libraries} recent={history.conversations} onClose={() => setChoosing(false)} onSelect={id => {
+        setChoosing(false);
+        try {
+          const key = draftPrefix + id;
+          const saved = JSON.parse(sessionStorage.getItem(key) || "{}");
+          if (saved.mention) throw Error("该对话草稿已引用其他作品，请先处理原引用。");
+          const merged = mergeHeldText({ text: saved.text ?? "", mentions: saved.mentions ?? [] },
+            [{ id, text: question, mentions: documentMentions }], false);
+          sessionStorage.setItem(key, JSON.stringify({ ...saved, ...merged, mention,
+            attachments: [...(saved.attachments ?? []), ...attachments.ready] }));
+          attachments.reset(false);
+          setQuestion("");
+          setDocumentMentions([]);
+          setMention(undefined);
+          transferTo.current = id;
+          router.push(`/?conversation=${encodeURIComponent(id)}`, { scroll: false });
+        } catch (error) { report(error); }
+      }}/>}
+      <WorkSurface newTab={() => surface.open(audioHomeTab(account, crypto.randomUUID()))}
+        surface={{ ...surface, change, taskId, embedded: !!reader, mention: (value, text) => {
+        if (text) setQuestion(old => [old, text].filter(Boolean).join("\n\n"));
+        setMention(value);
+        if (surface.layout === "hidden") surface.show("floating");
+        requestAnimationFrame(() => composerInput.current?.focus());
+      } }} starting={starting && !reader} running={running}>
         {conversationError && <div className="workspace-request-error" role="alert">
           <CircleAlert size={16} /><span>{conversationError}</span>
           <button className="secondary" onClick={() => setReloadAttempt(value => value + 1)}><RefreshCw size={15} />重试</button>
@@ -1102,12 +1194,14 @@ export function ChatWorkspace({
             <WorkspaceSkeleton variant="messages" />
           ) : !conversation?.messages.length ? reader?.extension?.intro ?? null : (
             <div className="chat-transcript">
-              {conversation.messages.map(message => (
+              {conversation.messages.map((message, index, messages) => (
                 <Fragment key={message.id}>
                 <ChatMessage message={message} conversationId={conversation.id} actions={reader ? {...actions,
                   openCitation: (citation, id) => reader.onCitation(citation,id,()=>actions.openCitation(citation,id))} : actions}
+                  precedingReference={messages[index-1]?.role === "user" ? messages[index-1].work_reference : undefined}
                   highlighted={highlightedMessage === message.id}
                   onCopied={() => setNotice({ text: "已复制" })}
+                  branching={branching} onBranch={() => void branch(conversation.id, message.id)}
                   onFeedback={feedback => setConversation(current => current?.id === conversation.id
                     ? { ...current, messages: current.messages.map(item => item.id === message.id ? { ...item, feedback } : item) }
                     : current)}
@@ -1127,7 +1221,7 @@ export function ChatWorkspace({
           follow.current = true; setLatest(false);
         }}><ArrowDown size={14} />回到最新</button></div>}
         <div className="composer-area">
-          {starting && !reader && <h2 className="composer-greeting">今天想完成什么？</h2>}
+          {starting && !reader && !surface.work && <h2 className="composer-greeting">今天想完成什么？</h2>}
           {running && <div className="turn-status">
             <Loader2 size={15} className="spin" aria-hidden="true" />
             <span role="status">
@@ -1145,7 +1239,8 @@ export function ChatWorkspace({
           {[...heldInputs.filter(item => item.turn && !conversation?.messages.some(message =>
             message.request_id === item.turn && message.display_blocks?.some(block => block.type === "user" && block.id === item.id))),
             ...heldInputs.filter(item => !item.turn)].map(item => {
-            const summary = [item.text, ...(item.attachments ?? []).map(attachment => attachment.filename)].filter(Boolean).join(" · ");
+            const ref = item.workReference;
+            const summary = [ref?.kind === "audio" ? `作品 v${ref.version}` : ref?.mode, item.text, ...(item.attachments ?? []).map(attachment => attachment.filename)].filter(Boolean).join(" · ");
             const requireTools = webMode === "on" || hasSelectedExtensions(selectedExtensions) || !!item.mentions?.length;
             const mediaError = !item.turn && selectedModel?.available
               ? webUnavailableError || planAttachments(item.attachments ?? [], selectedModel, requireTools).error : "";
@@ -1181,6 +1276,16 @@ export function ChatWorkspace({
               else void send();
             }}
           >
+            {mention && target && <div className="work-reference">
+              {target.kind === "audio" ? <button type="button" className="text-button" title={mention.label}
+                onClick={() => surface.open(audioWork(account, target.work_id, target.segment, target.task_id))}>
+                <span>{mention.label}</span> · v{target.version}</button> :
+                <span className="audio-intent" title={mention.label}>{mention.label}</span>}
+              <button type="button" aria-label="取消本条消息的作品引用" onClick={() => setMention(undefined)}><X size={14}/></button>
+              {!conversationId && !conversation && <button type="button" className="text-button"
+                disabled={asking || attachments.blocked}
+                onClick={() => setChoosing(true)}>选择已有对话</button>}
+            </div>}
             <DraftAttachments items={attachments.items} disabled={draftReferencesDisabled} modes={draftMedia.modes}
               onRemove={attachments.remove} onRetry={item => void attachments.retry(item)} />
             {attachments.limitError && <p className="chat-attachment-warning" role="alert">{attachments.limitError}</p>}
@@ -1322,14 +1427,14 @@ export function ChatWorkspace({
               )}
             </div>
           </form>
-          {starting && !reader && !question && !attachments.items.length && !libraryEntryBlocked && !extensionBusy &&
+          {starting && !reader && !surface.work && !question && !attachments.items.length && !libraryEntryBlocked && !extensionBusy &&
             <ComposerRecent user={session.user.id} libraries={libraryLoading || libraryError ? [] : libraries}
               conversations={history.conversations} onChoose={({ id, name }) => insertReference({ kind: "knowledge_base", id, name })} />}
           {!starting && <div className="composer-meta">
             <span>AI 回答仅供参考，请核对来源</span>
           </div>}
         </div>
-      </div>
+      </WorkSurface>
       <AnimatePresence>
         {notice && (
           <Motion.div

@@ -1,0 +1,110 @@
+.work-passthrough { display: contents; }
+.work-surface {
+  container: work / inline-size;
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  isolation: isolate;
+}
+.work-editor {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  background: var(--surface);
+}
+.work-toolbar, .work-chat-tools {
+  display: flex;
+  align-items: center;
+  padding: 8px 12px;
+  gap: 4px;
+}
+.work-editor[hidden] { display: none; }
+.work-toolbar { border-bottom: 1px solid var(--line); min-width: 0; padding-block: 0; gap: 12px; }
+.work-toolbar { gap: 4px; }
+.work-divider { display: none; }
+.work-resume { display: flex; justify-content: flex-end; padding: 4px 14px 0; }
+.work-resume button { padding: 7px; border-radius: 8px; color: var(--muted); }
+.work-resume button:hover { background: var(--hover); }
+.work-tabs {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.work-tabs > div { display: flex; flex: none; align-items: center; height: 46px; padding-inline: 4px; color: var(--muted); position: relative; }
+.work-toolbar .work-layout { margin-left: auto; }
+.work-tabs > div + div::before { content: ""; position: absolute; left: -2px; height: 16px; border-left: 1px solid color-mix(in srgb, var(--line) 65%, var(--border-strong)); }
+.work-tabs > div[data-active=true] { box-shadow: inset 0 -2px var(--ink); font-weight: 600; color: var(--ink); }
+.work-tabs span { max-width: 168px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.work-tabs > div button { color: inherit; }
+.work-tabs > div button:first-child { padding-left: 12px; }
+.work-toolbar button, .work-chat-tools button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  min-height: 32px;
+  border-radius: 8px;
+  color: var(--ink);
+  font-size: 13px;
+}
+.work-toolbar button:hover, .work-chat-tools button:hover { background: var(--surface-muted); }
+.work-body { flex: 1; min-height: 0; overflow: auto; }
+.work-chat-tools { justify-content: space-between; padding-block: 4px; }
+.work-surface > .chat-main {
+  --workspace-content-padding: 12px;
+  position: absolute;
+  inset: auto 0 12px;
+  margin-inline: auto;
+  width: min(580px, calc(100% - 24px));
+  max-height: calc(100% - 72px);
+  z-index: 1;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  box-shadow: var(--shadow-soft);
+  overflow-y: auto;
+}
+.work-surface[data-expanded="true"] > .chat-main { height: min(620px, 78%); }
+.work-surface[data-expanded="false"] > .chat-main > :is(.chat-messages, .conversation-latest),
+.work-surface[data-layout="hidden"] > .chat-main { display: none; }
+.work-surface .chat-main > .composer-area { padding: 0 10px 10px; }
+.work-surface .composer-meta { display: none; }
+@container work (width < 840px) {
+  .work-toolbar .work-layout { display: none; }
+  .work-toolbar > button:last-child { margin-left: auto; }
+  .work-surface:not([data-layout="hidden"]) > .work-editor > .work-body { padding-bottom: 236px; scroll-padding-bottom:236px; }
+}
+@container work (width >= 840px) {
+  .work-surface[data-layout="split"] > .chat-main {
+    position: relative;
+    inset: auto;
+    flex: 0 0 clamp(320px, var(--chat-width), calc(100% - 410px));
+    max-height: none;
+    height: auto;
+    margin: 0;
+    border: none;
+    border-right: 1px solid var(--line);
+    border-radius: 0;
+    box-shadow: none;
+  }
+  .work-surface[data-layout="split"] > .chat-main > :is(.chat-messages, .conversation-latest) { display: block; }
+  .work-surface[data-layout="split"] .work-chat-tools { display: none; }
+  .work-divider {
+    position: relative; z-index: 3; display: block; width: 10px; margin-inline: -5px;
+    touch-action: none; cursor: col-resize; flex: none; user-select: none;
+  }
+  .work-surface:not([data-layout="split"]) .work-divider { margin-inline: 0 -10px; }
+  .work-divider::before { content: ""; position: absolute; inset: 0 auto 0 4px; width: 2px; }
+  .work-divider:is(:hover,:focus-visible,[data-drag=true])::before { background: var(--muted); }
+  .work-divider[data-snap=true]::after {
+    content: "进入完整视图"; position: absolute; top: 45%; left: 12px; white-space: nowrap;
+    background: var(--ink); color: var(--surface); padding: 6px 10px; border-radius: 8px;
+  }
+  .work-surface[data-layout="floating"] > .work-editor > .work-body { padding-bottom: 236px; scroll-padding-bottom:236px; }
+}

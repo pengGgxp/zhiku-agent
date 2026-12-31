@@ -60,6 +60,7 @@ export function ConversationNavigation({ screen, history, selected, onNew, onLea
     try {
       if (action === "delete") {
         await request(`/conversations/${item.id}`, { method: "DELETE" });
+        try { localStorage.removeItem(`work-scene:${session.user.id}:${item.id}`); } catch { /* 本地存储不可用。 */ }
         onChange?.(item.id);
         try { sessionStorage.removeItem(`rag-chat-draft:${session.user.id}:${item.id}`); } catch { /* 本地存储不可用。 */ }
       } else {

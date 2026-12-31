@@ -31,6 +31,14 @@ def put(db, uid, domain, data, mime):
     key = f"accounts/{uid}/business/{domain}/{uuid4()}"
     row = BusinessFile(account_id=uid, domain=domain, object_key=key, size_bytes=len(data),
                        content_type=mime, content_hash=hashlib.sha256(data).hexdigest())
+    _journal(db, key)
+    storage.upload_fileobj(io.BytesIO(data), key, mime)
+    db.add(row)
+    db.flush()
+    return row
+
+
+def _journal(db, key):
     if db.get_bind().dialect.name == "postgresql":
         # 上传前独立登记补偿，持锁期间清理器跳过；业务事务回滚或进程中断后自动可清理。
         with Session(db.get_bind()) as journal:
@@ -40,7 +48,28 @@ def put(db, uid, domain, data, mime):
         if pending is None:
             raise HTTPException(409, "文件写入已失效，请重试")
         db.delete(pending)
-    storage.upload_fileobj(io.BytesIO(data), key, mime)
+
+
+def capture_audio(db, uid, store, source, size, mime, *, upload=None, etag=None):
+    """接管已封存的私有直传，或按资源版本在桶内复制，避免读取整段录音。"""
+    lock_workspace(db, uid)
+    check_capacity(db, uid, size, exclude_key=source if upload else None)
+    head = store.head(source)
+    if (not head or head["Content-Length"] != size or not head.get("ETag")
+            or str(head.get("Type")).lower() == "symlink" or etag and head["ETag"] != etag):
+        raise HTTPException(409, "原录音已变化，请重新选择")
+    if upload:
+        key = source
+        upload.state, upload.multipart_id, upload.reserved_bytes = "completed", "", 0
+    else:
+        key = f"accounts/{uid}/business/audio/{uuid4()}"
+        _journal(db, key)
+        store.copy(source, key, etag=head["ETag"], create=True)
+        live = store.head(key)
+        if not live or live["Content-Length"] != size or live.get("CRC64") != head.get("CRC64"):
+            raise HTTPException(409, "录音副本校验失败")
+    row = BusinessFile(account_id=uid, domain="audio", object_key=key, size_bytes=size,
+                       content_type=mime, content_hash="")
     db.add(row)
     db.flush()
     return row

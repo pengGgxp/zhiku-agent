@@ -4,7 +4,7 @@ export type OfficePages = { pages: string[]; width: number; height: number; disp
 const MAX_EXPANDED = 150 * 1024 * 1024;
 
 // Check actual ZIP sizes before allowing document renderers to decode resources.
-async function safeArchive(blob: Blob, signal: AbortSignal) {
+async function safeArchive(blob: Blob, signal: AbortSignal, only?:string) {
   const magic = new Uint8Array(await blob.slice(0, 8).arrayBuffer());
   if (magic.join(",") === "208,207,17,224,161,177,26,225")
     throw new Error("文档已加密或格式不受支持，请下载后查看");
@@ -20,7 +20,7 @@ async function safeArchive(blob: Blob, signal: AbortSignal) {
       if (paths.size >= 4000 || paths.has(entry.filename) || /(^|\/)\.\.($|\/)|[\\\x00]/.test(entry.filename))
         throw new Error("文档无法安全读取，请下载后查看");
       paths.add(entry.filename);
-      if (entry.directory) continue;
+      if (entry.directory || (only && entry.filename !== only)) continue;
       declared += entry.uncompressedSize;
       if (declared > MAX_EXPANDED || entry.uncompressedSize > 50 * 1024 * 1024
         || entry.uncompressedSize > Math.max(1024 * 1024, entry.compressedSize * 1000))
@@ -33,6 +33,7 @@ async function safeArchive(blob: Blob, signal: AbortSignal) {
         chunks.push(new Uint8Array(chunk));
       } }), { signal, checkSignature: true });
       let data = new Blob(chunks);
+      if (only) return data;
       if (entry.filename.endsWith(".rels")) {
         const xml = new DOMParser().parseFromString(await data.text(), "application/xml");
         if (xml.querySelector("parsererror")) throw new Error("文档内容损坏，请重新导出");
@@ -41,8 +42,21 @@ async function safeArchive(blob: Blob, signal: AbortSignal) {
       }
       await writer.add(entry.filename, new BlobReader(data), { level: 0, signal });
     }
+    if (only) throw new Error("未找到 Word 正文，请重新导出 DOCX。");
     return await writer.close();
   } finally { await reader.close(); }
+}
+
+export async function wordText(blob:Blob, signal:AbortSignal) {
+  const body=await safeArchive(blob,signal,"word/document.xml");
+  const xml=new DOMParser().parseFromString(await body.text(),"application/xml");
+  if(xml.querySelector("parsererror")) throw new Error("无法读取 Word 正文，请重新导出 DOCX。");
+  const ns=xml.documentElement.namespaceURI;
+  const paragraphs=Array.from(xml.getElementsByTagNameNS(ns,"p"));
+  return paragraphs.map(p=>Array.from(p.getElementsByTagNameNS(ns,"*"))
+    .filter(node=>node.closest("p")===p)
+    .map(node=>node.localName==="t"?node.textContent:node.localName==="tab"?" ":
+      ["br","cr"].includes(node.localName)?"\n":"").join("")).join("\n");
 }
 
 export async function renderOffice(blob: Blob, kind: "docx" | "pptx", signal: AbortSignal): Promise<OfficePages> {

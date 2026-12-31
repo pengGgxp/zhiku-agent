@@ -1,23 +1,28 @@
-import { Check, ChevronRight, CircleAlert, Copy, Puzzle, Search } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, Copy, GitBranch, Puzzle, Search } from "lucide-react";
 import { CopyButton, CopyButtonIcon } from "@animate-ui/react/primitives/buttons/copy";
 import { Motion } from "../../components/ui/motion";
 import { Tooltip } from "../../components/ui/tooltip";
 import { AnswerFeedback, type Feedback } from "./answer-feedback";
 import { MessageFileProvider, MessageFiles } from "./conversation-files";
+import { AudioResults } from "../audio/handoff";
+import { VoiceSuggestion } from "../audio/voice-assist";
 import { QuestionContent, AnswerContent } from "./message-content";
 import type { Message } from "./message-types";
 import type { useConversationInspector } from "./conversation-inspector";
 
 type Props = {
+  precedingReference?: Message["work_reference"];
   message: Message;
   conversationId: string;
   actions: ReturnType<typeof useConversationInspector>["actions"];
   highlighted: boolean;
   onFeedback: (value: Feedback | null) => void;
   onCopied: () => void;
+  onBranch: () => void;
+  branching: boolean;
 };
 
-export function ChatMessage({ message, conversationId, highlighted, actions, onFeedback, onCopied }: Props) {
+export function ChatMessage({ message, precedingReference, conversationId, highlighted, actions, onFeedback, onCopied, onBranch, branching }: Props) {
   const count = message.citations.length + (message.web_sources?.length ?? 0);
   const activeChunk = actions.activeCitation?.messageId === message.id ? actions.activeCitation.chunk : undefined;
   return (
@@ -35,6 +40,10 @@ export function ChatMessage({ message, conversationId, highlighted, actions, onF
       ) : (
         <MessageFileProvider key={message.id} open={actions.openFile} activeChunk={activeChunk} events={message.tool_events}>
           <AnswerContent message={message} conversationId={conversationId} openCitation={actions.openCitation} />
+          <AudioResults events={message.tool_events}/>
+          {message.status === "completed" && !message.refused && message.content.trim() &&
+            precedingReference?.kind === "audio_creation" && precedingReference.mode === "声音设计" && precedingReference.draft_id &&
+            <VoiceSuggestion id={precedingReference.draft_id} text={message.content}/>}
           {["failed", "cancelled", "interrupted"].includes(
             message.status,
           ) && (
@@ -63,6 +72,12 @@ export function ChatMessage({ message, conversationId, highlighted, actions, onF
                       copiedIcon={<Check size={15} color="var(--success)" />}
                     />
                   </CopyButton>
+                </Tooltip>
+              )}
+              {message.status === "completed" && (
+                <Tooltip content="从这里新建对话">
+                  <button type="button" className="icon-button" aria-label="从这里新建对话"
+                    disabled={branching} onClick={onBranch}><GitBranch size={15} /></button>
                 </Tooltip>
               )}
               {message.status === "completed" && (

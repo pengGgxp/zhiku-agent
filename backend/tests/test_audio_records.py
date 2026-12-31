@@ -22,6 +22,78 @@ from test_auth_postgres import auth_postgres
 from test_resources import access_for, resource_store, upload
 
 
+def test_transcription(studio, monkeypatch, accounts):
+    import httpx
+    from unittest.mock import Mock
+    from app.audio import transcription as asr
+    from app.models import SiteModelProvider, CatalogModel, UsageEvent
+    from app.tasks import process_audio_task
+    from test_audio_catalog import rate
+
+    s = studio
+    limit = 2 * 1024**3
+    model = s.db.get(CatalogModel, UUID(s.model))
+    s.db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == model.id)).model = "fun-asr"
+    model.prices = {**model.prices, asr.ASR: rate(("input:ms", 1000, "0.01"))}
+    from app.files import quotas
+    settings = quotas.settings(s.db)
+    settings.free_storage_bytes = limit
+    s.db.add(settings)
+    s.db.commit()
+    store = Mock(spec=asr.OssStorage)
+    store.begin.return_value = "parts"
+    store.head.return_value = {"Content-Length": limit, "ETag": "etag"}
+    store.read_url.return_value = "https://test.oss-cn-beijing.aliyuncs.com/audio?Signature=private"
+    monkeypatch.setattr(asr.operations, "storage", lambda db: store)
+    monkeypatch.setattr(process_audio_task, "apply_async", Mock())
+    assert s.client.get("/audio/transcription").json()["model_id"] == s.model
+    payload = dict(request_id=str(uuid4()), filename="访谈.wav", source="audio_transcription", size_bytes=limit)
+    assert s.client.post("/file-uploads", json={**payload, "size_bytes": limit+1}).status_code == 413
+    response = s.client.post("/file-uploads", json=payload)
+    assert response.is_success, response.text
+    root = "/file-uploads/" + payload["request_id"]
+    source = s.client.post(root + "/complete").json()
+    args = dict(operation="generate", capability=asr.ASR, model_id=s.model, **source,
+                parameters={"diarization_enabled": True})
+    queued = s.submit("asr", **args)
+    assert s.submit("asr", **args) == queued
+    assert inventory(s.db, s.uid)["used_bytes"] == limit
+    assert not store.copy.called and not store.delete.called
+    transport = Mock()
+    def response(data):
+        return httpx.Response(200, json=data, request=httpx.Request("GET", "https://example.org"))
+    transport.post.return_value = response({"output": {"task_id": "remote"}})
+    transport.get.side_effect = [response({"output": {"task_id": "remote", "task_status": "RUNNING"}}),
+        httpx.ReadTimeout("查单中断"),
+        response({"output": {"task_id": "remote", "task_status": "SUCCEEDED", "results": [
+            {"transcription_url": "https://test.aliyuncs.com/text"}]}, "usage": {"duration": 12}})]
+    from contextlib import nullcontext
+    transport.stream.return_value = nullcontext(response({"transcripts": [{"sentences": [
+        {"text": "你好", "begin_time": 500, "end_time": 1500, "speaker_id": 0}]}]}))
+    transport.URL = httpx.URL
+    monkeypatch.setattr(asr, "httpx", transport)
+    for state in ("checking", "checking", "uncertain"):
+        result = s.run(queued)
+        assert result["status"] == state, result
+    retried = s.client.post("/audio/tasks/control", json={"task_id": queued["task_id"], "action": "retry"})
+    assert retried.json()["task_id"] == queued["task_id"]
+    result = s.run(queued)
+    assert result["status"] == "completed"
+    assert transport.post.call_count == 1
+    assert transport.post.call_args.kwargs["json"]["input"] == {"file_urls": [store.read_url.return_value]}
+    assert "private" not in str(s.db.get(AudioTask, UUID(result["task_id"])).receipt)
+    assert s.db.scalar(select(UsageEvent)).units == 12000
+    work = s.client.get(result["view_url"]).json()
+    assert work["segments"]["transcript"]["lines"][0]["text"] == "你好"
+    rename = dict(work_id=work["work_id"], version=work["version"], speaker=0, name="小满")
+    other = accounts[0][1]
+    register(other, "other@example.com")
+    assert other.put("/audio/transcription/speaker", json=rename).status_code == 404
+    assert s.client.put("/audio/transcription/speaker", json=rename).is_success
+    assert s.client.put("/audio/transcription/speaker", json=rename).status_code == 409
+    assert s.client.get(result["view_url"]).json()["segments"]["transcript"]["names"] == {"0": "小满"}
+
+
 @pytest.fixture
 def studio(audio, resource_store, monkeypatch):
     client, db, uid, model = audio
@@ -121,11 +193,140 @@ class Provider:
         return b"output", "audio/mpeg"
 
 
+def test_dialogue_wav():
+    import wave
+    from app.audio.dialogue import repair_wav
+
+    stream = io.BytesIO()
+    with wave.open(stream, "wb") as output:
+        output.setparams((2, 2, 24000, 0, "NONE", ""))
+        output.writeframes(b"\x01\x00\x02\x00" * 24000)
+    good = stream.getvalue()
+    raw = good[:4] + b"\xbf\xff\xff\x7f" + good[8:40] + b"\x9b\xff\xff\x7f" + good[44:]
+    assert repair_wav(good) == repair_wav(raw) == good
+    with pytest.raises(ValueError):
+        repair_wav(raw[:-1])
+
+
+def test_dialogue_timeout(studio, monkeypatch):
+    import httpx
+    from app.audio import dialogue
+    from app.models import SiteModelProvider
+
+    s = studio
+    mapping = s.db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == UUID(s.model)))
+    mapping.model = dialogue.MODEL
+    s.db.commit()
+    work = s.client.put("/audio/script", json={"lines": [
+        {"segment": "a", "role": "甲", "text": "你好"}, {"segment": "b", "role": "乙", "text": "请进"}]}).json()
+    calls = []
+
+    def timeout(*args, **kwargs):
+        calls.append(kwargs["timeout"])
+        raise httpx.ReadTimeout("timeout")
+
+    monkeypatch.setattr(httpx, "post", timeout)
+    balance = s.db.get(UserCreditAccount, s.uid).balance
+    args = dict(operation="generate", model_id=s.model, capability="speech_synthesis", segment="a",
+                text="你好\n请进", work_id=work["work_id"], version=work["version"], whole_script=True)
+    first = s.submit("first", **args)
+    result = s.run(first)
+    assert result["status"] == "uncertain" and result["error"] == dialogue.NO_RESULT
+    assert s.db.get(AudioTask, UUID(first["task_id"])).receipt["timeout"] == 300
+    assert s.db.get(UserCreditAccount, s.uid).balance == balance
+    assert s.client.post("/audio/tasks/control", json={"task_id": first["task_id"], "action": "retry"}).status_code == 409
+    assert s.submit("first", **args)["task_id"] == first["task_id"]
+    legacy = s.submit("second", **args)
+    old = s.db.get(AudioTask, UUID(legacy["task_id"]))
+    old.status = "uncertain"
+    s.db.commit()
+    tasks.recover(s.factory)
+    tasks.recover(s.factory)
+    s.db.expire_all()
+    assert old.receipt["reservation_released"]
+    assert calls == [300] and s.db.get(UserCreditAccount, s.uid).balance == balance
+
+
+def test_dialogue(studio, monkeypatch):
+    from unittest.mock import Mock
+    import httpx
+    from app.audio import dialogue, speech
+    from app.models import SiteModelProvider, AudioVoice
+
+    s = studio
+    mapping = s.db.scalar(select(SiteModelProvider).where(SiteModelProvider.model_id == UUID(s.model)))
+    mapping.model = dialogue.MODEL
+    s.db.commit()
+    library = s.client.get("/audio/voices").json()
+    assert library["dialogues"][0]["id"] == s.model and not library["models"]
+    lines = [{"segment": str(i), "role": name, "text": word} for i, (name, word) in
+             enumerate([("甲", "你好"), ("乙", "请进"), ("甲", "多谢")])]
+    work = s.client.put("/audio/script", json={"lines": lines}).json()
+    args = dict(operation="generate", model_id=s.model, capability="speech_synthesis", segment="0",
+                text="你好\n请进\n多谢", work_id=work["work_id"], version=work["version"], whole_script=True)
+    post = Mock(return_value=httpx.Response(200, json={"output": {"audio": {"url": "https://test.aliyuncs.com/a"}},
+                                                       "usage": {"input_tokens": 100, "output_tokens": 300}}))
+    monkeypatch.setattr(speech, "post", post)
+    monkeypatch.setattr(speech.adapter, "fetch", lambda *a: (b"wav", "audio/wav"))
+    first = s.submit("auto", **args)
+    assert s.submit("auto", **args)["task_id"] == first["task_id"]
+    result = s.run(first)
+    assert result["status"] == "completed"
+    assert s.client.get(result["download_url"]).headers["content-disposition"].endswith(".wav")
+    body = post.call_args.args[-1]["input"]
+    assert "references" not in body and body["text_prompt"].index("请进") < body["text_prompt"].index("多谢")
+    assert s.client.get("/audio/works").json()["items"][0]["has_recording"]
+    updated = s.client.get(first["view_url"]).json()
+    assert updated["segments"] == work["segments"]
+    lines[1]["voice_id"] = "fixed"
+    saved = s.client.put("/audio/script", json=dict(work_id=work["work_id"], version=updated["version"],
+                                                   lines=lines)).json()
+    args["version"] = saved["version"]
+    denied = s.client.post("/audio/tasks", json=args, headers={"Idempotency-Key": "unknown"})
+    assert denied.status_code == 404
+    fixed = tasks.business.put(s.db, s.uid, "audio", b"sample", "audio/wav")
+    s.db.add(AudioVoice(account_id=s.uid, voice_key="fixed", name="样音", kind="clone",
+                        settings={"authorized_at": "2026"}, object_key=fixed.object_key,
+                        content_type="audio/wav", size_bytes=6))
+    s.db.commit()
+    second = s.submit("mixed", **args)
+    assert s.run(second)["status"] == "completed"
+    assert post.call_count == 2
+    body = post.call_args.args[-1]["input"]
+    assert body["references"] == [{"audio": "data:audio/wav;base64,c2FtcGxl"}]
+    assert '"乙": "@voice1"' in body["text_prompt"]
+    assert "base64" not in str(second)
+    latest = s.client.get(first["view_url"]).json()
+    saved = s.run(s.submit("save-wav", operation="save", work_id=first["work_id"],
+                           version=latest["version"], candidate_id=first["task_id"]))
+    download = s.client.get(saved["resource"]["download_url"])
+    assert saved["resource"]["path"].endswith(".wav")
+    assert download.content == b"wav" and download.headers["content-disposition"].endswith(".wav")
+
+
+def test_whole_narration_preserves_script(studio, monkeypatch):
+    s = studio
+    adapter = Provider()
+    adapter.generate = lambda *args: ("receipt", adapter.usage)
+    monkeypatch.setitem(tasks.adapters, ("bailian_audio", "speech_synthesis"), adapter)
+    work = s.client.put("/audio/script", json={"lines": [
+        {"segment": "a", "text": "第一段"}, {"segment": "b", "text": "第二段"}]}).json()
+    row = s.submit("whole", operation="generate", model_id=s.model, capability="speech_synthesis",
+                   text="第一段\n第二段", work_id=work["work_id"], version=work["version"],
+                   segment="a", whole_script=True)
+    assert s.run(row)["status"] == "completed"
+    updated = s.client.get(row["view_url"]).json()
+    assert updated["segments"] == work["segments"]
+    assert s.client.put("/audio/segments", json=dict(work_id=work["work_id"], version=updated["version"],
+                        segment="a", text="第一段", candidate_id=row["task_id"])).status_code == 422
+
+
 def test_recovery_and_version_guard(studio, monkeypatch):
     s = studio
     adapter = Provider()
     monkeypatch.setitem(tasks.adapters, ("bailian_audio", "speech_synthesis"), adapter)
-    args = dict(operation="generate", model_id=s.model, capability="speech_synthesis", text="旧稿", replace=True)
+    args = dict(operation="generate", model_id=s.model, capability="speech_synthesis", text="旧稿", replace=True,
+                parameters={"voice_id": "preset", "rate": 1.2})
     balance = s.db.get(UserCreditAccount, s.uid).balance
     row = s.submit("1", **args)
     binding = s.db.get(AudioTask, UUID(row["task_id"])).receipt["binding"]
@@ -134,7 +335,10 @@ def test_recovery_and_version_guard(studio, monkeypatch):
     assert s.submit("1", **args)["task_id"] == row["task_id"]
     assert s.run(row)["status"] == "uncertain"
     assert s.run(row)["status"] == "uncertain"
-    edit = dict(work_id=row["work_id"], segment="1", version=1, text="用户新稿")
+    pending = s.client.get(row["view_url"]).json()
+    line = pending["segments"]["1"]
+    assert (line["text"], line["voice_id"], line["model_id"], line["rate"]) == ("旧稿", "preset", str(s.model), 1.2)
+    edit = dict(work_id=row["work_id"], segment="1", version=pending["version"], text="用户新稿")
     assert s.client.put("/audio/segments", json=edit).is_success
     assert s.client.put("/audio/segments", json=edit).status_code == 409
     retry = dict(task_id=row["task_id"], action="retry")
@@ -250,7 +454,8 @@ def test_retry_rejected_generation(studio, monkeypatch):
 
     adapter.generate = generate
     balance = s.db.get(UserCreditAccount, s.uid).balance
-    row = s.submit("rejected", operation="generate", model_id=s.model, capability="speech_synthesis")
+    row = s.submit("rejected", operation="generate", model_id=s.model, capability="speech_synthesis",
+                   text="首次配音", replace=True, parameters={"voice_id": "preset"})
     assert s.run(row)["status"] == "failed"
     assert s.db.get(UserCreditAccount, s.uid).balance == balance
     action = {"task_id": row["task_id"], "action": "retry"}
@@ -259,6 +464,8 @@ def test_retry_rejected_generation(studio, monkeypatch):
     assert s.client.post("/audio/tasks/control", json=action).json()["task_id"] == retry["task_id"]
     result = s.run(retry)
     assert result["status"] == "completed" and adapter.calls == 2 and adapter.lookups == 0
+    line = s.client.get(result["view_url"]).json()["segments"]["1"]
+    assert line["candidate_id"] == retry["task_id"] and line["voice_id"] == "preset"
     assert s.client.get(result["download_url"]).content == b"output"
     assert float(balance - s.db.get(UserCreditAccount, s.uid).balance) == 1.5
 
