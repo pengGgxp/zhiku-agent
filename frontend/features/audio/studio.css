@@ -160,10 +160,50 @@
 .modal:has(.sound-settings[data-picking=true]) { visibility:hidden; }
 .au-layout .sound-filters { margin:0; gap:15px; }
 .au-layout .sound-filters button { padding:0 2px; border-radius:0; font-size:13px; }
-.au-methods { flex-direction:column; }
-.au-methods button { display:grid; width:100%; grid-template-columns:54px 1fr; text-align:left; font-weight:600; }
-.au-methods svg { grid-row:1/3; width:50px; height:50px; padding:13px; border-radius:12px; background:var(--brand-soft); color:var(--ink); }
-.au-tone { height:76px; border-radius:12px; background-size:cover; }
+.au-methods { flex-direction:column; gap:0; padding:6px 14px; }
+.au-method + .au-method { border-top:1px solid var(--line); }
+.au-methods .au-method {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 42px minmax(0,1fr) auto;
+  gap: 14px;
+  align-items: center;
+  text-align: left;
+  padding: 18px 8px;
+  border-radius: 0;
+}
+.au-methods .au-method:hover,
+.au-methods .au-method:focus-visible { background: var(--surface-muted); }
+.au-method-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--ink);
+  background: var(--surface);
+}
+.au-method-copy { display:grid; gap:3px; min-width:0; }
+.au-method-copy strong { font-size: 15px; font-weight: 650; }
+.au-method-copy small { white-space: normal; line-height: 1.45; }
+.au-method-arrow { color: var(--muted); }
+.modal:has(.au-design) .modal-heading { position:sticky; top:0; z-index:1; background:var(--surface); }
+.au-design section { scroll-margin-block:76px 20px; }
+.au-design .au-tags { margin-top:-8px; gap:6px; }
+.au-design .au-tags button { padding:4px 8px; gap:3px; }
+@container (width < 360px) {
+  .au-design .au-tags { display:grid; grid-template-columns:1fr 1fr; }
+}
+.au-design label { font-weight:600; }
+.au-layout .au-design textarea { font-weight:400; padding:10px 12px; font-size:15px; line-height:1.65; resize:vertical; }
+.au-design .au-row input { flex:1 1 145px; }
+.au-design button.au-primary { border-radius:24px; min-height:40px; }
+@media(max-width:480px) {
+  .au-methods .au-method { gap:10px; grid-template-columns:36px minmax(0,1fr) auto; }
+  .au-method-icon { width:36px; height:36px; }
+  .au-layout .au-design textarea { font-size:16px; }
+}
 .au-tags { flex-wrap:wrap; }
 .au-tags button { font-size:12px; border-radius:20px; background:var(--hover); min-height:28px; padding:4px 9px; }
 .au-record { display:grid; justify-items:center; gap:20px; padding:22px 0; text-align:center; }

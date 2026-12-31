@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, AudioLines, Star, Download, Play, Pause, SlidersHorizontal, Mic2, WandSparkles, Check, Search, Plus, MessageCirclePlus } from "lucide-react";
+import { ArrowLeft, ArrowRight, AudioLines, Star, Download, Play, Pause, SlidersHorizontal, Mic2, WandSparkles, Check, Search, Plus, MessageCirclePlus } from "lucide-react";
 import { Dialog } from "../../components/ui/dialog";
 import { ChoiceMenu } from "../../components/ui/choice-menu";
 import { API_URL, request } from "../../lib/http/api";
@@ -89,12 +89,12 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
   const [selected, setSelected] = useState("");
   const [filter, setFilter] = useState("");
   const [tab, setTab] = useState("配音");
-  const creating = tab === "创建声音";
+  const creating = !browse && tab === "创建声音";
   const panel = useRef<HTMLDivElement>(null);
   const libraryTrigger = useRef("");
   const cloning = !browse && tab === "声音复刻";
   const modal = !!picker && !(standalone && (browse || cloning));
-  const focusTarget = browse ? ".au-search input" : creating ? ".au-methods button" :
+  const focusTarget = browse ? ".au-search input" : creating ? ".au-method" :
     cloning ? ".clone-record" : "textarea";
   useEffect(() => {
     if (modal) panel.current?.querySelector<HTMLElement>(focusTarget)?.focus({preventScroll:true});
@@ -115,6 +115,12 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
   const [loaded, setLoaded] = useState(false);
   const last = useRef({ body: "", key: "" });
   const design = tab === "声音设计";
+  const revealSample = useRef(false);
+  useEffect(() => {
+    if (!revealSample.current || !task?.terminal) return;
+    revealSample.current = false;
+    panel.current?.querySelector<HTMLElement>(".au-design section")?.scrollIntoView({block:"nearest"});
+  }, [task]);
   const voice = library.voices.find((v) => v.voice_id === selected);
   const choices = library.models.filter((m) => (design ? m.design : !voice || voice.models[m.id]));
   const model = choices.find((m) => m.id === filter) ?? choices[0];
@@ -228,6 +234,7 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
       const signature = JSON.stringify(body);
       if (last.current.body !== signature) last.current = { body: signature, key: crypto.randomUUID() };
       const result = await post<Task>("tasks", body, last.current.key);
+      revealSample.current = design;
       last.current.body = "";
       setTask(result);
       if (result.terminal) await refresh();
@@ -252,6 +259,7 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
     });
   }
   function begin(t: string) {
+    player.current?.pause();
     setTab(t); setFilter(""); setBrowse(false); setPlaying("");
   }
   const mine = library.voices.filter(v=>v.kind!=="preset");
@@ -269,11 +277,23 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
       initialFocusSelector=".clone-record" onClose={back}>{clone}</Dialog>;
   }
   const create = <button data-voice-source="create" className={standalone?"au-primary":""} onClick={()=>begin("创建声音")}><Plus size={17}/>创建声音</button>;
-  const content = (
-    <div ref={panel} className={picker ? "au-picker" : "workspace-body au-studio"}>
+  const methods = <div ref={panel} className="au-layout au-methods">
+    <button className="au-method" aria-describedby="clone-hint" onClick={()=>begin("声音复刻")}>
+      <span className="au-method-icon"><Mic2 size={20}/></span>
+      <span className="au-method-copy"><strong>复刻声音</strong><small id="clone-hint" aria-hidden>现场录音、上传文件或选用资源库录音</small></span>
+      <ArrowRight className="au-method-arrow" size={17}/>
+    </button>
+    <button className="au-method" aria-describedby="design-hint" onClick={()=>begin("声音设计")}>
+      <span className="au-method-icon"><WandSparkles size={20}/></span>
+      <span className="au-method-copy"><strong>设计声音</strong><small id="design-hint" aria-hidden>描述音色和语气，生成样音试听</small></span>
+      <ArrowRight className="au-method-arrow" size={17}/>
+    </button>
+  </div>;
+  function content(background = false) { return (
+    <div ref={background ? undefined : panel} className={picker ? "au-picker" : "workspace-body au-studio"}>
       <div className="au-layout">
-        {!browse && <main>
-          {picker ? <div className="au-row">
+        {!browse && !background && <main className={design ? "au-design" : undefined}>
+          {picker ? standalone && design ? null : <div className="au-row">
             <button disabled={busy} onClick={() => { setBrowse(true); setFilter(""); }}><ArrowLeft size={16}/>返回</button>
             {tab === "配音" && <strong>{voice?.name}</strong>}
           </div> : <nav className="au-row" aria-label="创作方式">
@@ -291,12 +311,7 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
               </button>
             ))}
           </nav>}
-          {creating ? <div className="au-methods">
-            <button aria-label="复刻声音" onClick={()=>begin("声音复刻")}><Mic2/>复刻声音<small>录一段话，或使用已有的授权录音</small></button>
-            <button aria-label="设计声音" onClick={()=>begin("声音设计")}><WandSparkles/>设计声音<small>用文字描述你想听见的音色</small></button>
-          </div> : (
-            <>
-              {design && (<><div className="au-tone" style={voiceArt(description || "voice")}/><label>
+              {design && (<><label>
                   声音描述
                   <textarea
                     value={description}
@@ -306,7 +321,8 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
                     placeholder="例如：温暖的中年男声，语气松弛，像在读一封家书"
                   />
                 </label><div className="au-tags">{["温柔自然","知性沉稳","少年感","故事感"].map(tag=>
-                  <button key={tag} onClick={()=>setDescription(old=>[old,tag].filter(Boolean).join("，").slice(0,500))}>{tag}</button>)}</div></>)}
+                  <button key={tag} disabled={description.includes(tag) || description.length + tag.length + 1 > 500}
+                    onClick={()=>{setDescription(old=>[old,tag].filter(Boolean).join("，"));panel.current?.querySelector("textarea")?.focus();}}><Plus size={13}/>{tag}</button>)}</div></>)}
               <label>
                 {design || picker ? "试听文案" : "配音文稿"}
                 <textarea
@@ -317,12 +333,12 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
                   placeholder="写下想让声音读出来的话…"
                 />
               </label>
-              <div className="au-row">
+              {(!design || choices.length !== 1) && <div className="au-row">
                 {!design && !picker && <strong>{voice?.name || "先从声音库选择声音"}</strong>}
                 {choices.length ? <ChoiceMenu label="配音模型" width={300} triggerClass="au-model"
                   value={model?.id ?? ""} onChange={setFilter}
-                  options={choices.map(m => ({ value: m.id, label: m.name }))}/> : <small>暂无兼容模型</small>}
-              </div>
+                  options={choices.map(m => ({ value: m.id, label: m.name }))}/> : <small>{design?"声音设计暂未开通":"暂无兼容模型"}</small>}
+              </div>}
               {!design && voice && (
                 <>
                   <div className="au-row">
@@ -398,8 +414,8 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
                   .join(" · ")}
               </p>
               {cap === "voice_cloning" && <p>首次使用需在此模型注册声音，注册后再生成配音。</p>}
-              {design && <p>生成样音会在当前模型创建新音色，试听后可另存。</p>}
               <div className="au-row">
+                {design && model && <small>生成新音色，试听后可保存</small>}
                 {!picker && !design && method && method !== "register" && (
                   <button disabled={disabled} onClick={() => generate(example)}>
                     生成试听
@@ -420,10 +436,8 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
                   {design ? "生成样音" : method === "register" ? "注册声音" : picker ? "生成试听" : "生成配音"}
                 </button>
               </div>
-            </>
-          )}
           {error && <p role="alert">{error}</p>}
-          {task && !creating && tab!=="声音复刻" && (
+          {task && (!picker || design === (task.request.capability === "voice_design")) && tab!=="声音复刻" && (
             <section aria-live="polite">
               <h3>
                 {task.error ||
@@ -443,7 +457,7 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
               })}>Agent 协助</button>}
               {task.download_url && (
                 <>
-                  <p>{task.request.text}</p>
+                  {(!design || task.request.text !== preview) && <p>{task.request.text}</p>}
                   <div className="au-row">
                     <audio controls preload="none" src={`${API_URL}${task.download_url}?inline=true`} />
                     <a href={API_URL + task.download_url}>
@@ -452,7 +466,7 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
                     {task.credits && <small>{task.credits} 积分</small>}
                   </div>
                   {task.request.capability === "voice_design" && (
-                    <form
+                    <form key={task.task_id}
                       className="au-row"
                       onSubmit={(e) => {
                         e.preventDefault();
@@ -467,7 +481,7 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
                         maxLength={80}
                         placeholder="为样音命名"
                       />
-                      <button disabled={busy}>{picker&&!standalone?"保存并选用":"另存为新声音"}</button>
+                      <button className="au-primary" disabled={busy}>{picker&&!standalone?"保存并选用":"保存到声音库"}</button>
                     </form>
                   )}
                 </>
@@ -528,7 +542,7 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
             </section>
           )}
         </main>}
-        {(!picker || browse) && <aside onClickCapture={e => {
+        {(!picker || browse || background) && <aside onClickCapture={e => {
           if (standalone && e.target instanceof Element) libraryTrigger.current =
             e.target.closest<HTMLElement>("[data-voice-source]")?.dataset.voiceSource ?? "";
         }}>
@@ -621,16 +635,17 @@ export function AudioStudio({ account, picker }: { account: string; picker?: Pic
         </aside>}
       </div>
     </div>
-  );
+  ); }
   function toggleFavorite(v: Voice) {
     return act(async () => {
       await post("voices", { action: "favorite", voice_id: v.voice_id, favorite: !v.favorite });
       await refresh();
     });
   }
-  return picker && modal ? <Dialog title={browse?picker.dialogue?`给${picker.dialogue.role}选声音`:"选择朗读声音":tab==="配音"?"试听与管理":tab}
+  if (!picker || !modal) return content();
+  return <>{standalone && content(true)}<Dialog title={browse?picker.dialogue?`给${picker.dialogue.role}选声音`:"选择朗读声音":tab==="配音"?"试听与管理":tab}
     subtitle={browse && picker.dialogue ? `共 ${picker.dialogue.count} 句 · 30 秒内的 WAV、MP3` : undefined}
     anchor={browse && window.innerWidth>640 ? picker.anchor : undefined} anchorWidth={430}
     restoreTrigger initialFocusSelector={focusTarget}
-    busy={busy} onClose={()=>standalone?setBrowse(true):picker.onClose()}>{content}</Dialog> : content;
+    busy={busy} onClose={()=>standalone || creating ? setBrowse(true) : picker.onClose()}>{creating ? methods : content()}</Dialog></>;
 }

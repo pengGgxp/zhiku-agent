@@ -53,6 +53,12 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask, so
   const [editing,setEditing]=useState(!!initialSegment);
   const [whole, setWhole] = useState<Line>();
   const [picking, setPicking] = useState<"all"|"line">();
+  const voiceTrigger = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    if (picking || !voiceTrigger.current) return;
+    voiceTrigger.current.focus({preventScroll:true});
+    voiceTrigger.current = null;
+  }, [picking]);
   const [track, setTrack] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [trigger,setTrigger]=useState(0);
@@ -365,7 +371,7 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask, so
       <fieldset disabled={busy} className="sound-settings" data-picking={!!picking}>
         <div className="sound-fields" data-whole={!!whole}>
           {!whole&&<label>角色<input placeholder="可选" value={line.role} maxLength={80} onChange={e => edit({ role: e.target.value })}/></label>}
-          <div>声音库<button aria-haspopup="dialog" onClick={() => setPicking("line")}>
+          <div>声音库<button aria-haspopup="dialog" onClick={e => {voiceTrigger.current = e.currentTarget; setPicking("line");}}>
             <AudioLines size={16}/>{voice?.name ?? "选择声音"}</button></div>
           <div>模型{models.length ? <ChoiceMenu label="模型" width={300} triggerClass="au-model" placeholder="选择模型"
             value={model?.id ?? ""} options={models.map(m => ({ label: m.name, value: m.id }))}

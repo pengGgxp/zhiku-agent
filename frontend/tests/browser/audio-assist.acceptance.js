@@ -417,6 +417,11 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
   await screenshot("library");
   await page.setViewportSize({width:390,height:844});
   await screenshot("library-mobile");
+  await button("创建声音").press("Enter");
+  await focused(button("复刻声音"));
+  await screenshot("voice-create-mobile");
+  await page.keyboard.press("Escape");
+  await focused(button("创建声音"));
   await page.setViewportSize({width:1360,height:850});
   await button("创建声音").click();
   await button("复刻声音").click();
@@ -450,6 +455,11 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
   await focused(button("创建声音"));
   await button("创建声音").click();
   await button("设计声音").click();
+  await focused(page.getByLabel("声音描述"));
+  await page.getByLabel("声音描述").fill("清亮的旁白");
+  await button("温柔自然").click();
+  await focused(page.getByLabel("声音描述"));
+  if (await button("温柔自然").isEnabled()) throw Error("声音描述重复添加风格");
   await screenshot("design");
   await page.keyboard.press("Escape");
   await focused(button("创建声音"));
