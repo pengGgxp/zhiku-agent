@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Folder, Mic, RotateCcw, Square, Upload } from "lucide-react";
+import { ArrowRight, Folder, Mic, RotateCcw, Square, Upload } from "lucide-react";
 import { Dialog } from "../../components/ui/dialog";
 import { ResourceLibrary } from "../resources/resource-library";
 import { directUpload } from "../resources/direct-upload";
@@ -9,6 +9,7 @@ import "./reference.css";
 import { recordWav } from "./record-wav";
 
 const scripts = [
+  "海边的灯塔亮了。\n沿着这条小路走，就能听见潮水的声音。",
   "清晨六点，街角的面包店刚刚开门。\n我买了一杯热咖啡，沿着河边慢慢走。\n风吹过来的时候，整个城市好像才刚睡醒。",
   "还记得那家旧书店吗？上周我又去了一趟。\n靠窗的位置还空着，桌上有一束栀子花。\n我翻开一本书，里面竟然夹着一张车票。",
 ];
@@ -19,11 +20,11 @@ type Props = {
   useSample?:(voice:Voice,data:Library)=>void;
   account:string; library:Library; refresh:(key?:string)=>Promise<Library>;
   task?:Task; setTask:(task:Task|undefined)=>void; pending:boolean;
-  error:string; setError:(value:string)=>void; back:()=>void; pick:(voice:Voice)=>void;
+  error:string; setError:(value:string)=>void; script?:string; setLocked:(locked:boolean)=>void; pick:(voice:Voice)=>void;
 };
 
 // 与声音库封面呼应的装饰纹样，实际录音另用播放器显示采样波形。
-const Ribbon = memo(function Ribbon({cover=false}:{cover?:boolean}) {
+export const Ribbon = memo(function Ribbon({cover=false}:{cover?:boolean}) {
   return <svg aria-hidden="true" className={cover?"clone-cover":"clone-ribbon"}
     viewBox={cover?"245 0 310 120":"0 0 820 120"} preserveAspectRatio="none" fill="none" stroke="currentColor" strokeWidth=".8">
     {Array.from({length:40},(_,i)=>{
@@ -39,16 +40,16 @@ const Ribbon = memo(function Ribbon({cover=false}:{cover?:boolean}) {
   </svg>;
 });
 
-function Recording({label,url}:{label:string;url:string}) {
+export function Recording({label,url}:{label:string;url:string}) {
   const [playing,setPlaying]=useState(false);
   return <div className="clone-clip" role="group" aria-label={label}>
-    <span>{label}</span>
+    {label && <span>{label}</span>}
     <WavePlayer key={url} urls={[url]} index={0} single trigger={0} playing={playing} onPlaying={setPlaying}
       onIndex={()=>{}} onFinish={()=>setPlaying(false)}/>
   </div>;
 }
 
-export function Reference({account,library,refresh,task,setTask,pending,error,setError,back,pick,useSample}:Props) {
+export function Reference({account,library,refresh,task,setTask,pending,error,setError,script,setLocked,pick,useSample}:Props) {
   const [index,setIndex]=useState(0);
   const [picker,setPicker]=useState(false);
   const [resource,setResource]=useState<Resource>();
@@ -62,7 +63,7 @@ export function Reference({account,library,refresh,task,setTask,pending,error,se
   const [recording,setRecording]=useState(false);
   const [seconds,setSeconds]=useState(0);
   const [voiceId,setVoiceId]=useState("");
-  const [text,setText]=useState("欢迎回来。今天，想和你聊聊那些被我们忘记的小事。");
+  const [text,setText]=useState(script || "欢迎回来。今天，想和你聊聊那些被我们忘记的小事。");
   const input=useRef<HTMLInputElement>(null);
   const panel=useRef<HTMLElement>(null);
   const recorder=useRef<MediaRecorder|null>(null);
@@ -79,6 +80,7 @@ export function Reference({account,library,refresh,task,setTask,pending,error,se
   const selected=!!file || !!resource;
   const price=model?.prices.voice_cloning?.specs.map(s=>`${Number((Number(s.credits_per_unit)/s.unit_size).toPrecision(12))} 积分`).join(" + ");
   const disabled=busy || pending;
+  useEffect(()=>{setLocked(busy || recording);},[busy,recording,setLocked]);
   useEffect(()=>{
     active.current=true;
     return ()=>{
@@ -100,9 +102,10 @@ export function Reference({account,library,refresh,task,setTask,pending,error,se
     return ()=>URL.revokeObjectURL(url);
   },[file]);
   useEffect(()=>{
+    if(!panel.current?.getClientRects().length)return;
     const target=panel.current?.querySelector<HTMLElement>(ready?"textarea":selected?"h1":".clone-record");
     target?.focus({preventScroll:true});
-    panel.current?.scrollIntoView({block:"start"});
+    if(selected)panel.current?.scrollIntoView({block:"nearest"});
   },[selected,ready]);
   function reset(){
     setFile(undefined);setResource(undefined);setOriginal("");setAuthorized(false);setFromMic(false);
@@ -225,13 +228,10 @@ export function Reference({account,library,refresh,task,setTask,pending,error,se
   return <section className="clone-page" ref={panel} onPlayCapture={e=>{
     panel.current?.querySelectorAll("audio").forEach(a=>{if(a!==e.target)a.pause();});
   }}>
-    <button className="clone-back" disabled={busy} onClick={back}><ArrowLeft size={16}/>返回声音库</button>
     {!selected ? <>
-      <h1>声音复刻</h1>
-      <div className="clone-rule">
-        <div className="clone-row"><small>{recording?"保持平常说话的语气":"找个安静的地方，照着读约 15 秒"}</small>
-          {recording?<span role="status">录音中 · {Math.floor(seconds/60)}:{String(seconds%60).padStart(2,"0")}</span>:
-            <button disabled={busy} onClick={()=>setIndex(1-index)}><RotateCcw size={15}/>换一段</button>}</div>
+      <div className="clone-intro">
+        <small>{recording?`录音中 · ${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,"0")}`:"找个安静的地方，用平常的语气读一遍"}</small>
+        {!recording && <button disabled={busy} onClick={()=>setIndex((index+1)%scripts.length)}><RotateCcw size={14}/>换一段</button>}
         <div className="clone-script">{scripts[index]}</div>
       </div>
       <Ribbon/>

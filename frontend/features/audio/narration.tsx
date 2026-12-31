@@ -95,7 +95,7 @@ export function Narration({account,text,busy,voice,rate,price,actions,submit,onT
     {!dialogue && (count>50000 ? <p role="alert">单次最多 50000 字，已保留全文。请缩短后再生成。</p> :
       voice && (price ? <details className="narration-price"><summary>按用量计费</summary>{price}</details> :
         <small className="narration-price">这个声音暂时无法配音，请换一个声音。</small>))}
-    {anchor && <AudioStudio account={account} picker={{anchor,current:voice?.voice_id || "",
+    {anchor && <AudioStudio account={account} picker={{anchor,script:text,current:voice?.voice_id || "",
       onClose:()=>setAnchor(undefined), onPick(v,data){onVoice(v,data);setAnchor(undefined);}}}/>}
   </>;
 }

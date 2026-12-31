@@ -13,6 +13,13 @@ from app.conversations.schemas import TurnRequest, SteerRequest
 from app.models import AudioTask, AudioVoice, AudioWork
 
 
+def test_voice_design_draft_round_trip():
+    ref = dict(kind="audio_creation", mode="声音设计", draft_id=str(uuid4()))
+    turn = TurnRequest(query="写一段音色描述", request_id=uuid4(), model_id=uuid4(), work_reference=ref)
+    with Session(create_engine("sqlite://")) as db:
+        assert resolve_work_reference(db, SimpleNamespace(user_id=uuid4()), turn.work_reference) == ref
+
+
 def test_audio_creation_rechecks_voice_owner_without_a_work():
     engine = create_engine("sqlite://")
     AudioVoice.__table__.create(engine)

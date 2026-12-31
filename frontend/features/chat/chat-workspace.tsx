@@ -1194,10 +1194,11 @@ export function ChatWorkspace({
             <WorkspaceSkeleton variant="messages" />
           ) : !conversation?.messages.length ? reader?.extension?.intro ?? null : (
             <div className="chat-transcript">
-              {conversation.messages.map(message => (
+              {conversation.messages.map((message, index, messages) => (
                 <Fragment key={message.id}>
                 <ChatMessage message={message} conversationId={conversation.id} actions={reader ? {...actions,
                   openCitation: (citation, id) => reader.onCitation(citation,id,()=>actions.openCitation(citation,id))} : actions}
+                  precedingReference={messages[index-1]?.role === "user" ? messages[index-1].work_reference : undefined}
                   highlighted={highlightedMessage === message.id}
                   onCopied={() => setNotice({ text: "已复制" })}
                   branching={branching} onBranch={() => void branch(conversation.id, message.id)}

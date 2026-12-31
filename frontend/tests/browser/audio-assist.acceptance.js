@@ -58,7 +58,7 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
       title,work_id:i?`work${i}`:"first",version:work.version,segment_count:3,adopted_count:i<3?3:0,updated_at:conversation.updated_at,
     })), next_offset: null });
     if (path === "/audio/voices") return send({
-      models: ["flash", "plus"].map(id => ({ id, name: `qwen-audio-3.1-tts-${id}`, instant: id === "flash",
+      models: ["flash", "plus"].map(id => ({ id, name: `qwen-audio-3.1-tts-${id}`, design:id==="plus", instant: id === "flash",
         prices: { ...(id==="plus"?{voice_cloning:{specs:[{key:"created:voices",unit_size:1,credits_per_unit:"3"}]}}:{}),speech_synthesis: { specs: [
           { key: "input:tokens", unit_size: 1000, credits_per_unit: "0.15" },
           { key: "output:tokens", unit_size: 1000, credits_per_unit: "1.2" }] } } })),
@@ -186,7 +186,6 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
     await page.locator(".au-search input:focus").waitFor();
     await screenshot("duo-sheet");
     await button("创建声音").click();
-    await button("复刻声音").click();
     if(await page.evaluate(async()=>navigator.mediaDevices && window.AudioWorkletNode &&
         (await navigator.permissions.query({name:"microphone"}).catch(()=>null))?.state==="granted")){
       await button("开始录音").click();
@@ -263,11 +262,11 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
   if (await page.locator(".sound-settings").isVisible()) throw Error("选择声音时露出底层配音设置");
   await screenshot("voice-empty");
   await button("创建声音").press("Enter");
-  await focused(button("复刻声音"));
-  await page.keyboard.press("Tab");
-  await focused(button("设计声音"));
-  await page.keyboard.press("Enter");
-  await focused(page.getByLabel("声音描述"));
+  await focused(button("开始录音"));
+  await button("声音设计").press("Enter");
+  await page.getByLabel("声音描述").waitFor();
+  await page.keyboard.press("Escape");
+  await focused(button("创建声音"));
   await page.keyboard.press("Escape");
   await focused(button("龙安灵心"));
   await page.keyboard.press("Escape");
@@ -417,13 +416,17 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
   await screenshot("library");
   await page.setViewportSize({width:390,height:844});
   await screenshot("library-mobile");
+  await button("创建声音").press("Enter");
+  await focused(button("开始录音"));
+  await screenshot("voice-create-mobile");
+  await page.keyboard.press("Escape");
+  await focused(button("创建声音"));
   await page.setViewportSize({width:1360,height:850});
   await button("创建声音").click();
-  await button("复刻声音").click();
   await focused(button("开始录音"));
   await screenshot("record");
   await button("换一段").click();
-  await page.getByText(/还记得那家旧书店/).waitFor();
+  await page.getByText(/清晨六点/).waitFor();
   await page.setViewportSize({width:390,height:844});
   await screenshot("clone-mobile");
   await page.setViewportSize({width:1360,height:850});
@@ -449,7 +452,14 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
   await button("返回声音库").click();
   await focused(button("创建声音"));
   await button("创建声音").click();
-  await button("设计声音").click();
+  await button("声音设计").click();
+  await page.getByLabel("声音描述").fill("清亮的旁白");
+  await button("温暖松弛").click();
+  await button("声音复刻").click();
+  await button("声音设计").click();
+  if(await page.getByLabel("声音描述").inputValue()!=="清亮的旁白，温暖松弛")throw Error("切换后丢失声音描述");
+  await button("温暖松弛").click();
+  if(await page.getByLabel("声音描述").inputValue()!=="清亮的旁白")throw Error("无法移除风格");
   await screenshot("design");
   await page.keyboard.press("Escape");
   await focused(button("创建声音"));
@@ -673,7 +683,6 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
     await page.getByRole("textbox",{name:"文字配音"}).fill(original);
     await page.locator(".narration-controls>button").first().click();
     await button("创建声音").click();
-    await button("复刻声音").click();
     await button("从资源库选择").click();
     await recordingRow.locator(".resource-item-name").click();
     await page.getByRole("textbox",{name:"声音名称"}).fill("夏日旁白");

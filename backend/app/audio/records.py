@@ -19,7 +19,8 @@ class AudioCreation(Input):
     """尚无作品时，仅引用创作方向和可选的账号声音。"""
 
     kind: Literal["audio_creation"]
-    mode: Literal["文字配音", "长文朗读", "多人对白"]
+    mode: Literal["文字配音", "长文朗读", "多人对白", "声音设计"]
+    draft_id: UUID | None = None
     voice_id: str | None = Field(default=None, min_length=1, max_length=100)
 
 
