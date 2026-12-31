@@ -28,8 +28,9 @@ def library(db=Depends(get_db), access=Depends(get_access)):
 
 
 @router.post("/voices")
-def manage(payload: voices.Change, db=Depends(get_db), access=Depends(get_access)):
-    return voices.change(db, access, payload)
+def manage(payload: voices.Change, idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+           db=Depends(get_db), access=Depends(get_access)):
+    return voices.change(db, access, payload, idempotency_key=idempotency_key)
 
 
 @router.api_route("/voices/{key}/sample", methods=["GET", "HEAD"])
