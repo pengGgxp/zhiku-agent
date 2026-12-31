@@ -1,5 +1,6 @@
 """OpenAI Videos 协议；所有内容均通过原连接读取。"""
 import re
+from base64 import b64encode
 
 import httpx
 
@@ -40,11 +41,16 @@ def submit(client, model, payload, source, adapter=DEFAULT):
             raise Rejected("视频线路不支持编辑或缺少原片")
         response = client.post("videos/edits", data=fields, files={"video": ("video.mp4", *source)})
     else:
-        spec = profile.match(payload.get("size"), payload.get("seconds"), source or payload.get("first_frame"))
-        if not spec or (payload.get("first_frame") and not source):
+        frame, reference = bool(payload.get("first_frame")), bool(payload.get("reference_image"))
+        spec = profile.match(payload.get("size"), payload.get("seconds"), first_frame=frame, reference_image=reference)
+        if not spec or (frame and reference) or (bool(source) != (frame or reference)):
             raise Rejected("视频线路不支持该规格或素材，请重新选择")
         fields.update(model=model, seconds=spec.seconds)
         if profile.protocol == "videos_json":
+            if reference:
+                data, mime = source
+                fields["content"] = [{"type": "image_url", "role": "reference_image",
+                                      "url": f"data:{mime};base64,{b64encode(data).decode('ascii')}"}]
             response = client.post("videos", json={**fields, **spec.parameters})
         else:
             fields.update(seconds=str(spec.seconds), size=spec.size)

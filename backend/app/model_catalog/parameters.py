@@ -46,6 +46,7 @@ class VideoConfig(BaseModel):
     seconds: list[int] = Field(default_factory=lambda: [4, 8, 12], min_length=1, strict=True)
     sizes: list[str] = Field(default_factory=lambda: ["1280x720", "720x1280"], min_length=1)
     first_frame: bool = True
+    reference_image: bool = True
 
     @model_validator(mode="after")
     def known_options(self):
