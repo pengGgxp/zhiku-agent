@@ -94,5 +94,5 @@ def test_submission_only_exposes_task_locator():
     call = SimpleNamespace(name="submit_audio", id="test")
     _, event = build_tool_result(call, {**task, "status": "queued", "request": {"text": "文稿"}},
                                  label="音频", kind="tool", activity={})
-    assert event["audio_task"] == task
+    assert event["work_candidate"] == {"kind": "audio", **task}
     assert "work_change" not in event

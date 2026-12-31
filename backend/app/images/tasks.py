@@ -11,6 +11,9 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from ..identity.auth import Access
+from app.workbench.contracts import task_fields
+from app.workbench.works import versioned
+from app.files.business import resource_version
 from app.billing.amounts import amount, exact_charge
 from app.billing.credits import authorization_hold, ensure_account, settle_legacy_images
 from app.infra.db import SessionLocal
@@ -34,7 +37,7 @@ def batch_key(row):
 def read(row):
     labels = {"queued": "等待生成", "running": "正在生成图片", "saving": "正在保存图片", "completed": "图片已生成",
               "partial": "部分图片已生成", "failed": "图片未能生成", "cancelled": "已停止", "uncertain": "生成结果待确认", "save_failed": "图片已生成，保存未完成"}
-    return {"task_id": str(row.id), "model_id": row.snapshot.get("standard_model_id"),
+    return {**task_fields(row), "task_id": str(row.id), "model_id": row.snapshot.get("standard_model_id"),
         "status": row.status, "summary": row.error or labels[row.status],
         "terminal": row.status in TERMINAL, "files": [o["resource"] for o in row.outputs if o.get("resource")],
         "credits": str(row.charged_credits), "cancel_requested": row.cancel_requested,
@@ -113,22 +116,23 @@ def recover(factory=None, *, agent_only=False):
 
 def validate_references(db, access, references):
     """资源元数据刷新可能提交事务，须在整批预占前完成。"""
-    from app.files.workspace import resolve_input
     for reference in references:
-        _, version = resolve_input(db, access, reference.model_dump(mode="json"))
+        from app.files.operations import file_revision
+        resource, version = resource_version(db, access, reference.model_dump(mode="json"), require_revision=False)
+        reference.revision = file_revision(resource)
         if version.content_type not in ("image/png", "image/jpeg", "image/webp"):
             raise HTTPException(422, "参考资源必须为 PNG、JPEG 或 WebP 图片")
     db.commit()
 
 
-def create(db, access, payload, key, *, agent_tool_execution_id=None, confirmed_credits=None):
+def create(db, access, payload, key, *, agent_tool_execution_id=None, confirmed_credits=None, target=None):
     request = payload.model_dump(mode="json", exclude={"model_id"} if payload.model_id is None else set())
     digest = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
-    rows = admit(db, access, [(payload, confirmed_credits)], key, digest, agent_tool_execution_id)
+    rows = admit(db, access, [(payload, confirmed_credits)], key, digest, agent_tool_execution_id, target=target)
     return read(rows[0])
 
 
-def admit(db, access, items, key, digest, agent_tool_execution_id=None, *, studio=False):
+def admit(db, access, items, key, digest, agent_tool_execution_id=None, *, studio=False, target=None):
     """按账号原子受理整批任务。工具由会话执行，手动提交由工作进程执行。"""
     from ..agent.tool_jobs import validate_owner
     access = access.revalidate(db)
@@ -147,12 +151,12 @@ def admit(db, access, items, key, digest, agent_tool_execution_id=None, *, studi
             dispatch(existing[0].id)
         return existing
 
-    references = {(ref.id, ref.version): ref for item, _ in items for ref in item.references}
+    references = [ref for item, _ in items for ref in item.references]
     if references:
         existing = db.scalars(lookup).all()
         if existing:
             return replay(existing)
-        validate_references(db, access, references.values())
+        validate_references(db, access, references)
         access = access.revalidate(db)
         validate_owner(db, agent_tool_execution_id, access)
 
@@ -162,12 +166,16 @@ def admit(db, access, items, key, digest, agent_tool_execution_id=None, *, studi
     existing = db.scalars(lookup).all()
     if existing:
         return replay(existing)
+    if target:
+        versioned(db, access, "image", target, lock=True)
     rows = []
     try:
         for index, (item, credits) in enumerate(items):
             request = item.model_dump(mode="json", exclude_none=True)
             row = stage_task(db, access, item, f"studio:{key}:{index}" if studio else key,
                              request, digest, agent_tool_execution_id, credits)
+            if target:
+                row.workbench_work_id, row.workbench_version = target.work_id, target.version
             rows.append(row)
         db.commit()
     except Exception:
@@ -254,7 +262,6 @@ def task_access(db, row):
 def run(identifier, factory=None, *, agent_tool_execution_id=None, check_active=None, on_progress=None):
     from .adapters import generate, validate_image, ImageRejected, ImageUncertain
     from app.model_catalog.providers import frozen_image_key, image_transport_key
-    from app.files.workspace import resolve_input
     from app.files.cache import read_bytes
     factory = factory or SessionLocal
     identifier = UUID(str(identifier))
@@ -288,8 +295,8 @@ def run(identifier, factory=None, *, agent_tool_execution_id=None, check_active=
             preparation_stage = "references"
             references = []
             for reference in row.payload["references"]:
-                resource, version = resolve_input(db, access, reference)
-                raw = read_bytes(db, access, resource, version)
+                resource, version = resource_version(db, access, reference)
+                raw = read_bytes(db, access, resource, version, revision=reference["revision"])
                 references.append(validate_image(raw))
             # read_bytes 会提交事务，因此提交上游请求前需要重新加锁领取任务。
             row = db.get(ImageTask, identifier, with_for_update=True, populate_existing=True)
@@ -443,7 +450,8 @@ def _open_output(value):
 
 
 def _save_outputs(identifier, factory):
-    from app.files.workspace import stage_generated_file
+    from app.files.business import deliver
+    from io import BytesIO
     from app.infra.storage import delete_object
     factory = factory or SessionLocal
     with factory() as db:
@@ -460,8 +468,8 @@ def _save_outputs(identifier, factory):
                     continue
                 data = _open_output(output["encrypted_data"])
                 suffix = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}[output["mime"]]
-                resource = stage_generated_file(db, access, f"images/{row.id}/{index+1}.{suffix}", data,
-                                                output["mime"], uploaded=uploaded)
+                resource = deliver(db, access, f"images/{row.id}/{index+1}.{suffix}", BytesIO(data),
+                                   len(data), hashlib.sha256(data).hexdigest(), output["mime"], uploaded=uploaded)
                 outputs.append({"mime": output["mime"], "size": output["size"], "resource": resource})
             row.outputs = outputs
             row.status = "cancelled" if row.cancel_requested else "failed" if not outputs else "completed" if len(outputs) == row.payload["count"] else "partial"

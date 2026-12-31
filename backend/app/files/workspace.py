@@ -1,4 +1,4 @@
-import base64, hashlib, json
+import base64, hashlib, io, json
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 from uuid import UUID, uuid4
@@ -104,12 +104,17 @@ def stage_generated_file(db, access, path, data, content_type, *, uploaded):
 
 
 def _stage_bytes(account_id, access, db, path, data, content_type, expected_version, uploaded=None):
+    return _stage_stream(account_id, access, db, path, io.BytesIO(data), len(data),
+                         hashlib.sha256(data).hexdigest(), content_type, expected_version, uploaded)
+
+
+def _stage_stream(account_id, access, db, path, stream, size, digest, content_type, expected_version=None, uploaded=None):
     path = valid_path(path)
-    if len(data) > MAX_BYTES:
+    if size > MAX_BYTES:
         raise HTTPException(413, "文件不能超过 200 MiB")
     from app.files.quotas import check_capacity
     from app.files.shared import object_key
-    check_capacity(db, access.user_id, len(data), exclude_key=object_key(access.user_id, path))
+    check_capacity(db, access.user_id, size, exclude_key=object_key(access.user_id, path))
     row = db.scalar(select(WorkspaceFile).where(
         WorkspaceFile.owner_user_id == access.user_id, WorkspaceFile.path == path).execution_options(populate_existing=True))
     active = row is not None and row.deleted_at is None
@@ -123,12 +128,11 @@ def _stage_bytes(account_id, access, db, path, data, content_type, expected_vers
             created_by=access.user_id, updated_by=access.user_id)
         db.add(row)
         db.flush()
-    digest = hashlib.sha256(data).hexdigest()
     row.content_type = content_type or row.content_type or "application/octet-stream"
     if row.content_type == "application/octet-stream":
         import mimetypes
         row.content_type = mimetypes.guess_type(path)[0] or row.content_type
-    row.size_bytes, row.content_hash = len(data), digest
+    row.size_bytes, row.content_hash = size, digest
     row.current_version, row.updated_by, row.deleted_at = 1, access.user_id, None
     row.expires_at = datetime(9999, 12, 31, tzinfo=timezone.utc)
     from app.files.shared import object_key
@@ -138,9 +142,9 @@ def _stage_bytes(account_id, access, db, path, data, content_type, expected_vers
     if active:
         raise HTTPException(409, "输出路径已有文件，请先在工作区移走该文件后重试")
     if mounted is not None and getattr(mounted, "conditional_create", False):
-        mounted.put(key, __import__('io').BytesIO(data), row.content_type, create=True)
+        mounted.put(key, stream, row.content_type, create=True)
     else:
-        upload_fileobj(__import__('io').BytesIO(data), key, row.content_type)
+        upload_fileobj(stream, key, row.content_type)
     row.live_etag = (mounted.head(key) or {}).get("ETag") if mounted else None
     if uploaded is not None and not active: uploaded.append(key)
     # The mounted directory is the source of truth. Keep exactly one current
@@ -151,11 +155,11 @@ def _stage_bytes(account_id, access, db, path, data, content_type, expected_vers
         WorkspaceFileVersion.version == 1).execution_options(populate_existing=True))
     if version_row is None:
         db.add(WorkspaceFileVersion(file_id=row.id, account_id=access.user_id, version=1,
-            object_key=key, content_type=row.content_type, size_bytes=len(data), content_hash=digest,
+            object_key=key, content_type=row.content_type, size_bytes=size, content_hash=digest,
             created_by=access.user_id))
     else:
         version_row.storage_key, version_row.content_type = key, row.content_type
-        version_row.size_bytes, version_row.content_hash = len(data), digest
+        version_row.size_bytes, version_row.content_hash = size, digest
         version_row.deleted_at, version_row.available = None, True
     db.flush()
     from app.operations.audit_log import record_audit

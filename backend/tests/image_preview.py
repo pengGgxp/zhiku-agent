@@ -53,7 +53,11 @@ if __name__ == "__main__":
             request = str(next(m["content"] for m in reversed(messages) if m["role"] == "user"))
             if messages[-1]["role"] != "tool":
                 call = ToolCall("image-ui", "generate_image", {"prompt": "合成蓝色方块"})
-                if "四张海报" in request:
+                if "建议测试" in request:
+                    call = ToolCall("draft", "suggest_workbench_draft", {"text": "云海上的山峰"})
+                elif "作品测试" in request:
+                    call = ToolCall("work", "edit_image_work_prompt", {"text": "已更新的山峰"})
+                elif "四张海报" in request:
                     call = ToolCall("posters", "generate_image", {"prompt": "四张海报", "count": 4})
                 elif "接手" in request:
                     call = ToolCall("history", "inspect_image_studio", {})
@@ -66,7 +70,7 @@ if __name__ == "__main__":
                         "references": [{"id": file["id"], "version": file["version"]}]})
                     yield "complete", ToolResponse(content=None, tool_calls=[call], usage=usage)
                     return
-                text = result.get("error") or f"图片已生成并保存，共 {len(result['files'])} 张。"
+                text = result.get("error") or result.get("summary") or f"图片已生成并保存，共 {len(result['files'])} 张。"
                 yield "delta", {"text": text}
                 yield "complete", ToolResponse(content=text, tool_calls=[], usage=usage)
             self.last_usage = usage

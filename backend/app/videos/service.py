@@ -11,9 +11,10 @@ from app.agent.tool_jobs import validate_owner
 from app.billing.amounts import amount, decimal_string, exact_charge
 from app.billing.credits import authorization_hold, ensure_account, settle_catalog_usage
 from app.billing.workspace import context_for_workspace, multiplier, operation_snapshot
-from app.files.operations import file_revision
+from app.files.business import resource_version
+from app.workbench.contracts import task_fields
+from app.workbench.works import versioned
 from app.files.quotas import check_capacity
-from app.files.workspace import resolve_input
 from app.model_catalog.video import specifications
 from app.model_catalog.providers import lock_model_admission
 from app.model_catalog.routing import resolve_candidates
@@ -91,9 +92,7 @@ def source_file(db, access, payload):
     ref = payload.get("video") or payload.get("first_frame") or payload.get("reference_image")
     if not ref:
         return None
-    resource, version = resolve_input(db, access, ref)
-    if file_revision(resource) != ref["revision"]:
-        raise HTTPException(409, "素材已更新，请重新选择")
+    resource, version = resource_version(db, access, ref)
     if payload.get("video"):
         if version.content_type != "video/mp4":
             raise HTTPException(422, "原片请选择 MP4 视频")
@@ -128,7 +127,7 @@ def quote(db, access, options, **_):
 
 
 def read(row):
-    return {"task_id": str(row.id), "status": row.status, "summary": row.error or LABELS[row.status],
+    return {**task_fields(row), "task_id": str(row.id), "status": row.status, "summary": row.error or LABELS[row.status],
             "active": row.status in ACTIVE, "model_name": row.snapshot["name"], "payload": row.payload,
             "credits": decimal_string(row.charged_credits if row.settled else row.held_credits), "settled": row.settled,
             "resource": row.resource, "created_at": row.created_at.isoformat(),
@@ -142,7 +141,7 @@ def owned(db, access, identifier, lock=False):
     return row
 
 
-def create(db, access, options, key, execution=None, request_id=None):
+def create(db, access, options, key, execution=None, request_id=None, *, target=None):
     from .tasks import dispatch
 
     payload = options.model_dump(mode="json", exclude_none=True, exclude={"confirmed_credits"})
@@ -155,9 +154,13 @@ def create(db, access, options, key, execution=None, request_id=None):
     ensure_account(db, access.user_id)
     row = db.scalar(lookup)
     if row:
-        if row.payload != payload or row.agent_tool_execution_id != execution:
+        if (row.payload != payload or row.agent_tool_execution_id != execution or
+                row.workbench_work_id != (target.work_id if target else None) or
+                row.workbench_version != (target.version if target else None)):
             raise HTTPException(409, "该请求已提交，请勿更改内容后重复使用")
     else:
+        if target:
+            versioned(db, access, "video", target, lock=True)
         check_capacity(db, access.user_id, 1)
         line = route(db, access, options)
         identifier = uuid4()
@@ -175,6 +178,8 @@ def create(db, access, options, key, execution=None, request_id=None):
                                   "protocol": line.api_protocol, "adapter": line.video_adapter,
                                   "connection_id": str(line.connection_id), "mapping_version": line.mapping_version,
                                   "capability": options.capability})
+        if target:
+            row.workbench_work_id, row.workbench_version = target.work_id, target.version
         db.add(row)
     db.commit()
     if row.status == "queued":

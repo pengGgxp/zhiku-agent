@@ -2,6 +2,7 @@
 from dataclasses import replace
 from datetime import timedelta
 import hashlib
+import io
 import json
 import logging
 from typing import Literal, Protocol
@@ -12,10 +13,9 @@ from pydantic import Field, model_validator
 from sqlalchemy import select
 
 from app.billing.audio import release_audio_reservation, reserve_audio, settle_audio
-from app.files import business, cache, shared, workspace
+from app.files import business, cache, workspace
 from app.files.downloads import download_name
-from app.files.integrity import object_fingerprint
-from app.files.quotas import check_capacity, lock_workspace
+from app.files.quotas import lock_workspace
 from app.identity.auth import Access, aware, now
 from app.infra import storage
 from app.infra.db import SessionLocal
@@ -230,31 +230,12 @@ def load_asset(db, row):
 
 def read_source(db, access, request):
     source = request["source"]
-    resource, version = workspace.resolve_input(db, access, source)
-    if workspace.read_file(resource)["revision"] != source["revision"]:
-        raise HTTPException(409, "原文件已变化，请重新导入")
-    data = cache.read_bytes(db, access, resource, version)
+    resource, version = business.resource_version(db, access, source)
+    data = cache.read_bytes(db, access, resource, version, revision=source["revision"])
     if (source["sha256"] and hashlib.sha256(data).hexdigest() != source["sha256"]
             or workspace.read_file(resource)["revision"] != source["revision"]):
         raise HTTPException(409, "原文件已变化，请重新导入")
     return data, source["content_type"]
-
-
-def export_resource(db, access, path, data, mime, uploaded):
-    """上传后进程中断时，只接回同账号、同任务路径且内容一致的对象。"""
-    store = shared.backend(db)
-    key = shared.object_key(access.user_id, path)
-    metadata = store.head(key) if store is not None else None
-    if metadata is None:
-        return workspace.stage_generated_file(db, access, path, data, mime, uploaded=uploaded)
-    digest = hashlib.sha256(data).hexdigest()
-    if (str(metadata.get("Type")).lower() == "symlink"
-            or metadata.get("Content-Length") != len(data)
-            or object_fingerprint(store, key) != (len(data), digest)
-            or store.head(key) != metadata):
-        raise HTTPException(409, "另存目标已变化")
-    check_capacity(db, access.user_id, len(data), exclude_key=key)
-    return shared.index_file(db, access, path, size=len(data), content_type=mime, digest=digest)
 
 
 def save(db, row):
@@ -282,7 +263,8 @@ def save(db, row):
     try:
         if request["operation"] == "save":
             name = download_name(str(identifier), mime)
-            resource = export_resource(db, access, f"audio/{name}", data, mime, uploaded)
+            resource = business.deliver(db, access, f"audio/{name}", io.BytesIO(data), len(data),
+                                        hashlib.sha256(data).hexdigest(), mime, uploaded=uploaded)
             row.receipt = {**row.receipt, "resource": resource}
         else:
             file = business.put(db, uid, "audio", data, mime)

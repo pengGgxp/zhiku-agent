@@ -178,3 +178,34 @@ def test_studio_reference_limits_and_access(accounts, monkeypatch, resource_stor
     assert other.get(f"/image-studio/batches/{key}").status_code == 404
     batch["items"][0]["prompt"] = "修改"
     assert client.post("/image-studio/tasks", json=batch).status_code == 409
+
+
+def test_work_batch_pins_reference_and_keeps_old_delivery(accounts, monkeypatch, resource_store):
+    from sqlalchemy.orm import sessionmaker
+    from app.images import adapters, tasks
+
+    client, db, _ = configure(accounts, monkeypatch)
+    model = next(m for m in client.get("/image-studio/models").json()["models"] if m["operation"] == "edit")
+    spec = model["specs"][0]
+    item = upload(client, "frame.png", png())
+    ref = {k: item[k] for k in ("id", "version", "revision")}
+    state = {"prompt": "海报", "refs": [{**ref, "name": "frame.png"}]}
+    work = client.post("/workbench/image/works", json={"title": "海报", "state": state}).json()
+    target = {k: work[k] for k in ("work_id", "version")}
+    body = dict(model_id=model["model_id"], size=spec["size"], quality=spec["quality"], prompt="海报",
+                references=[ref], count=1, confirmed_credits="3.25")
+    batch = dict(idempotency_key=str(uuid4()), target=target, items=[body])
+    monkeypatch.setattr(adapters, "generate", lambda *_: ([(png(), "image/png")], "image", {"images": 1}))
+    factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
+    task, = client.post("/image-studio/tasks", json=batch).json()
+    tasks.run(task["task_id"], factory)
+    result, = client.get("/image-studio/batches", params={"work_id": target["work_id"]}).json()["items"]
+    assert result["work_version"] == 1 and result["status"] == "completed"
+    assert client.get("/image-studio/batches", params={"work_id": str(uuid4())}).json()["items"] == []
+    assert client.get(result["files"][0]["download_url"]).content == png()
+    batch["idempotency_key"] = str(uuid4())
+    late, = client.post("/image-studio/tasks", json=batch).json()
+    objects, _ = resource_store
+    objects[next(k for k in objects if k.endswith("frame.png"))] = b"new"
+    tasks.run(late["task_id"], factory)
+    assert client.get("/image-tasks/" + late["task_id"]).json()["status"] == "failed"

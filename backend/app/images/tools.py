@@ -115,7 +115,7 @@ def declarations(db, access):
             single_default = "Only available option: " + json.dumps(specs[0], ensure_ascii=False, separators=(",", ":")) + ". "
         if operation == "edit":
             properties["references"] = {"type": "array", "minItems": 1, "maxItems": max(s["max_references"] for s in limits),
-                "items": {"type": "object", "properties": {"id": {"type": "string"}, "version": {"type": "integer", "minimum": 1}},
+                "items": {"type": "object", "properties": {"id": {"type": "string"}, "revision": {"type": "string"}, "version": {"type": "integer", "minimum": 1}},
                           "required": ["id", "version"], "additionalProperties": False}}
         default = ("Omit specification unless the user's stated use or requirements call for another size or quality; omission uses the administrator default. "
                    if any(spec["default"] for spec in defaults) else
@@ -174,7 +174,9 @@ def _submit(name, db, access, payload, *, runtime, agent_tool_execution_id=None,
         payload = ImageInput.model_validate({**arguments, "operation": operation})
         from ..agent.tool_jobs import validate_owner
         validate_owner(db, agent_tool_execution_id, access, request_id=runtime.request_id)
-        task = create(db, access, payload, str(agent_tool_execution_id),
+        from app.workbench.contracts import generation_target
+        target = generation_target(db, access, runtime, agent_tool_execution_id, "image")
+        task = create(db, access, payload, str(agent_tool_execution_id), target=target,
             agent_tool_execution_id=agent_tool_execution_id)
         def progress(value):
             if on_progress:

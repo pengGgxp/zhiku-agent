@@ -2,6 +2,7 @@
 import hashlib
 import logging
 import os
+import shutil
 from pathlib import Path
 import tempfile
 import time
@@ -44,24 +45,40 @@ def prune_cache(extra=0):
                 entry.unlink(missing_ok=True)
 
 
-def cached(root, key, length, digest=None):
+def cached(root, key, length, digest=None, *, stream=False):
     target = root / f"{key}.bin"
     with FileLock(str(root / "eviction.lock"), timeout=120):
         if not target.exists():
             return None
-        data = target.read_bytes()
+        if stream:
+            data = tempfile.TemporaryFile()
+            with target.open("rb") as source:
+                shutil.copyfileobj(source, data, 1024 * 1024)
+            data.seek(0)
+            checksum_value = hashlib.file_digest(data, "sha256").hexdigest()
+            data.seek(0)
+        else:
+            data = target.read_bytes()
+            checksum_value = hashlib.sha256(data).hexdigest()
         checksum = target.with_suffix(".sha256")
         expected = digest or (checksum.read_text() if checksum.exists() else None)
-        if (len(data) == length and hashlib.sha256(data).hexdigest() == expected
+        if (target.stat().st_size == length and checksum_value == expected
                 and time.time() - target.stat().st_mtime <= get_settings().resource_cache_idle_seconds):
             os.utime(target, None)
             return data
+        if stream:
+            data.close()
         target.unlink(missing_ok=True)
         checksum.unlink(missing_ok=True)
         return None
 
 
-def read_bytes(db, access, resource, version, *, offset=0, limit=None):
+def read_stream(db, access, resource, version, *, revision):
+    """完整素材走磁盘缓存及原有计量，返回由调用方关闭的文件。"""
+    return read_bytes(db, access, resource, version, stream=True, revision=revision)
+
+
+def read_bytes(db, access, resource, version, *, offset=0, limit=None, stream=False, revision=None):
     """Revalidate before cache access and meter only bytes actually fetched from storage."""
     from app.files.workspace import owned
     if access.session_hash:
@@ -85,30 +102,43 @@ def read_bytes(db, access, resource, version, *, offset=0, limit=None):
         db.refresh(version)
         if version.file_id != resource.id or version.deleted_at or version.available is False:
             raise HTTPException(404, "资源版本已删除或不可用")
-        full = cached(root, full_key, version.size_bytes, version.content_hash)
+        from app.files.operations import file_revision
+        if revision and file_revision(resource) != revision:
+            raise HTTPException(409, "素材已更新，请重新选择")
+        full = cached(root, full_key, version.size_bytes, version.content_hash, stream=stream)
         if full is not None:
-            return full[offset:offset + length]
-        data = cached(root, key, length)
+            return full if stream else full[offset:offset + length]
+        data = None if key == full_key else cached(root, key, length)
         if data is not None:
             return data
         transfer = billing.reserve_download(db, access, length,
             f"model_read:{resource.id}:{version.version}")
         db.commit()
-        data = bytearray()
+        data = tempfile.TemporaryFile() if stream else bytearray()
+        digest = hashlib.sha256()
+        received = 0
         try:
             if length:
                 with download_range_fileobj(version.storage_key, offset, offset + length - 1) as source:
-                    while len(data) < length:
-                        block = source.read(min(1024 * 1024, length - len(data)))
+                    while received < length:
+                        block = source.read(min(1024 * 1024, length - received))
                         if not block:
                             raise IOError("资源内容不完整")
                         billing.transfer_checkpoint(db, transfer, preparing=len(block))
                         db.commit()
                         billing.transfer_checkpoint(db, transfer, sent=len(block))
                         db.commit()
-                        data.extend(block)
+                        received += len(block)
+                        digest.update(block)
+                        if stream:
+                            data.write(block)
+                        else:
+                            data.extend(block)
+            if revision:
+                from app.files.business import resource_version
+                resource_version(db, access, {"id": str(resource.id), "version": version.version, "revision": revision})
             if offset == 0 and length == version.size_bytes:
-                actual_hash = hashlib.sha256(data).hexdigest()
+                actual_hash = digest.hexdigest()
                 if version.content_hash and actual_hash != version.content_hash:
                     raise IOError("资源摘要校验失败")
                 if not version.content_hash:
@@ -119,20 +149,28 @@ def read_bytes(db, access, resource, version, *, offset=0, limit=None):
                 version.available = True
             db.commit()
         except BaseException:
+            if stream:
+                data.close()
             db.rollback()
             billing.transfer_checkpoint(db, transfer, finish="failed")
             db.commit()
             raise
         try:
-            store_bytes(root, key, data)
+            if stream:
+                store_bytes(root, key, data, length=length, digest=digest.hexdigest())
+            else:
+                store_bytes(root, key, data)
         except OSError:
             # Cache failure must not replay a successfully billed object transfer.
             logger.warning("Resource cache write failed", exc_info=True)
+        if stream:
+            data.seek(0)
+            return data
         return bytes(data)
 
 
-def store_bytes(root, key, data):
-    length = len(data)
+def store_bytes(root, key, data, *, length=None, digest=None):
+    length = len(data) if length is None else length
     target = root / f"{key}.bin"
     if length <= get_settings().resource_cache_max_bytes:
         prune_cache(length)
@@ -144,8 +182,12 @@ def store_bytes(root, key, data):
             handle, temporary = tempfile.mkstemp(dir=root, suffix=".part")
             try:
                 with os.fdopen(handle, "wb") as output:
-                    output.write(data)
+                    if digest:
+                        data.seek(0)
+                        shutil.copyfileobj(data, output, 1024 * 1024)
+                    else:
+                        output.write(data)
                 os.replace(temporary, target)
-                target.with_suffix(".sha256").write_text(hashlib.sha256(data).hexdigest())
+                target.with_suffix(".sha256").write_text(digest or hashlib.sha256(data).hexdigest())
             finally:
                 Path(temporary).unlink(missing_ok=True)

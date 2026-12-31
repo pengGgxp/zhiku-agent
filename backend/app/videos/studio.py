@@ -9,12 +9,14 @@ from app.identity.auth import get_access
 from app.infra.db import get_db
 from app.model_runtime.studio_prompt import PromptInput, run_prompt
 from app.models import VideoTask
+from app.workbench.contracts import Target
 from . import service, tasks
 
 router = APIRouter(prefix="/video-studio", tags=["videos"])
 
 
 class Request(service.Submission):
+    target: Target | None = None
     request_id: UUID
 
 
@@ -30,14 +32,16 @@ def quote(payload: service.Options, db=Depends(get_db), access=Depends(get_acces
 
 @router.post("/tasks", status_code=202)
 def submit(payload: Request, db=Depends(get_db), access=Depends(get_access)):
-    options = service.Submission.model_validate(payload.model_dump(exclude={"request_id"}))
-    return service.create(db, access, options, f"studio:{payload.request_id}")
+    options = service.Submission.model_validate(payload.model_dump(exclude={"request_id", "target"}))
+    return service.create(db, access, options, f"studio:{payload.request_id}", target=payload.target)
 
 
 @router.get("/tasks")
-def history(limit: int = Query(20, ge=1, le=200), db=Depends(get_db), access=Depends(get_access)):
-    rows = db.scalars(select(VideoTask).where(VideoTask.account_id == access.user_id)
-                      .order_by(VideoTask.created_at.desc(), VideoTask.id.desc()).limit(limit))
+def history(work_id: UUID | None = None, limit: int = Query(20, ge=1, le=200), db=Depends(get_db), access=Depends(get_access)):
+    query = select(VideoTask).where(VideoTask.account_id == access.user_id)
+    if work_id:
+        query = query.where(VideoTask.workbench_work_id == work_id)
+    rows = db.scalars(query.order_by(VideoTask.created_at.desc(), VideoTask.id.desc()).limit(limit))
     return {"tasks": [service.read(row) for row in rows]}
 
 

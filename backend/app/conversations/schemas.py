@@ -2,7 +2,6 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from app.audio.records import AudioCreation, AudioReference
 
 
 class ExtensionSelection(BaseModel):
@@ -32,7 +31,7 @@ class ContextRequest(BaseModel):
 
 
 class InputReferences(BaseModel):
-    work_reference: AudioReference | AudioCreation | None = None
+    work_reference: dict | None = Field(default=None, max_length=12)
     attachment_ids: list[UUID] = Field(default_factory=list, max_length=6)
     attachment_modes: dict[UUID, Literal["native_pdf", "parsed_text"]] = Field(default_factory=dict, max_length=6)
     document_ids: list[UUID] = Field(default_factory=list, max_length=8)

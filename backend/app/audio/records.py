@@ -21,6 +21,7 @@ class AudioCreation(Input):
     kind: Literal["audio_creation"]
     mode: Literal["文字配音", "长文朗读", "多人对白", "声音设计"]
     draft_id: UUID | None = None
+    version: int | None = Field(default=None, ge=1, strict=True)
     voice_id: str | None = Field(default=None, min_length=1, max_length=100)
 
 

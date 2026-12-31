@@ -362,8 +362,22 @@ class ImageModelOption(Base):
     user_selectable: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
+class WorkbenchWork(Base):
+    """保存媒体编辑快照；文件生命周期和任务由各自的记录维护。"""
+    __tablename__ = "workbench_works"
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    account_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(48))
+    title: Mapped[str] = mapped_column(String(120))
+    version: Mapped[int] = mapped_column(default=1)
+    state: Mapped[dict] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
 class VideoTask(Base):
     __tablename__ = "video_tasks"
+    workbench_work_id: Mapped[UUID | None] = mapped_column(ForeignKey("workbench_works.id", ondelete="SET NULL"), index=True)
+    workbench_version: Mapped[int | None] = mapped_column(Integer)
     __table_args__ = (UniqueConstraint("account_id", "idempotency_key", name="uq_video_task_request"),)
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     agent_tool_execution_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True, unique=True)
@@ -446,6 +460,8 @@ class AudioTask(Base):
 
 class ImageTask(Base):
     __tablename__ = "image_tasks"
+    workbench_work_id: Mapped[UUID | None] = mapped_column(ForeignKey("workbench_works.id", ondelete="SET NULL"), index=True)
+    workbench_version: Mapped[int | None] = mapped_column(Integer)
     __table_args__ = (UniqueConstraint("account_id", "actor_user_id", "idempotency_key", name="uq_image_task_request"),)
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     agent_tool_execution_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True, unique=True)

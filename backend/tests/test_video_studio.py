@@ -116,7 +116,7 @@ def test_catalog_generation(studio, accounts, monkeypatch):
     assert client.post(path + "/cancel").status_code == 409
     tasks.run(identifier, factory)
     with monkeypatch.context() as m:
-        m.setattr(tasks, "stage_generated_file", lambda *_a, **_kw: 1 / 0)
+        m.setattr(tasks.business, "deliver", lambda *_a, **_kw: 1 / 0)
         tasks.run(identifier, factory)
     assert client.get(path).json()["status"] == "save_failed"
     assert client.post(path + "/resume").status_code == 200
@@ -296,3 +296,31 @@ def test_json_rejection_is_redacted_without_replay(studio, monkeypatch):
     assert not any(s in result["summary"] for s in ("secret", "private", "海浪"))
     db.expire_all()
     assert db.get(UserCreditAccount, owner).balance == balance
+
+
+def test_video_candidates_belong_to_original_work_version(studio):
+    client, _, _, options, factory, calls = studio
+    base = "/workbench/video/works"
+    item = upload(client, "movie.mp4", b"source")
+    source = {k: item[k] for k in ("id", "version", "revision")}
+    state = {"prompt": "旋转", "assets": {"原片": {**source, "path": item["path"], "content_type": "video/mp4"}}}
+    work = client.post(base, json={"state": state, "title": "样片"}).json()
+    target = {k: work[k] for k in ("work_id", "version")}
+    body = dict(model_id=options["model_id"], prompt="旋转", video=source, request_id=str(uuid4()),
+                target=target, confirmed_credits="3")
+    url = "/video-studio/tasks"
+    task = client.post(url, json=body).json()
+    assert task["work_id"] == target["work_id"] and task["work_version"] == 1
+    path = f"{base}/{work['work_id']}"
+    assert client.put(path, json={"title": "新版", "state": {"prompt": "停止"}, "version": 1}).is_success
+    assert client.post(url, json=body).json()["task_id"] == task["task_id"]
+    assert client.post(url, json=dict(body, request_id=str(uuid4()))).status_code == 409
+    for _ in range(4):
+        tasks.run(task["task_id"], factory)
+    result, = client.get(url, params={"work_id": work["work_id"]}).json()["tasks"]
+    assert result["status"] == "completed" and result["work_version"] == 1
+    assert client.get(path).json()["state"]["prompt"] == "停止"
+    assert client.get(url, params={"work_id": str(uuid4())}).json()["tasks"] == []
+    assert client.delete(path + "?version=2").is_success
+    assert client.get(result["resource"]["download_url"]).content[4:8] == b"ftyp"
+    assert len(calls) == 3
