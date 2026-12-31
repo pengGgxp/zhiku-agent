@@ -17,11 +17,12 @@ import "./image-studio.css";
 import "./image-editor.css";
 import { PromptAssist } from "./prompt-assist";
 import dynamic from "next/dynamic";
+import { useMediaWork } from "../workspace/media-work";
 const ImageEditor = dynamic(() => import("./image-editor"), { ssr: false });
 const ResourcePicker = dynamic(() => import("../resources/willow/willow-explorer").then(m => m.WillowExplorer),
-  { ssr: false, loading: () => <p role="status">正在打开资源库…</p> });
+  { ssr: false, loading: () => <p role="status">正在打开文件选择器…</p> });
 const formats = ["image/png", "image/jpeg", "image/webp"];
-const sources = [{value:"local", label:"从本地选择"}, {value:"library", label:"从资源库选择"}];
+const sources = [{value:"local", label:"从本地选择"}, {value:"library", label:"从已有文件选择"}];
 
 type Spec = { size: string; quality: string; max_count: number; max_references: number; ratio: boolean };
 type Model = { operation: "generate" | "edit"; model_id: string; model_name: string; description: string; specs: Spec[]; is_default: boolean };
@@ -36,12 +37,12 @@ function resolve(models: Model[], draft: Draft) {
   const excess = spec ? draft.refs.length - spec.max_references : 0;
   const settings: Settings | undefined = draft.refs.every(isReady) && model && spec && excess <= 0 && draft.count <= spec.max_count ? {
     model_id: model.model_id, size: spec.size, quality: spec.quality, count: draft.count,
-    prompt: draft.prompt.trim(), references: draft.refs.map(({ id, version }) => ({ id, version })),
+    prompt: draft.prompt.trim(), references: draft.refs.map(({ id, version, revision }) => ({ id, version, revision })),
   } : undefined;
   return { model, choices, spec, specs, excess, settings };
 }
 
-export function ImageStudio({ account }: { account: string }) {
+export function ImageStudio({ account, workId }: { account: string; workId?: string }) {
   const [models, setModels] = useState<Model[]>([]);
   const [draft, setDraft] = useState<Draft>(blank);
   const [quantity, setQuantity] = useState(1);
@@ -79,7 +80,20 @@ export function ImageStudio({ account }: { account: string }) {
   }, []);
   const editing = refs.length > 0;
   const { choices, model, specs, spec, excess, settings } = resolve(models, draft);
-  const state = useStudioTask(account, !loading && !uploading && settings ? Array.from({ length: quantity }, () => settings) : []);
+  const [selectedRef, selectRef] = useState("");
+  const savedRefs = refs.filter(isReady).map(({ id, version, revision, name }) => ({ id, version, revision, name }));
+  const choice = draft.choice ?? spec;
+  const work = useMediaWork({ account, kind: "image", label: "图片", workId,
+    state: { prompt, selected: draft.selected, count, quantity, refs: savedRefs,
+      choice: choice && { size: choice.size, quality: choice.quality } },
+    selection: savedRefs.some(item => item.id === selectedRef) ? { reference_id: selectedRef } : undefined,
+    blocked: uploading || assisting || reviewing || !refs.every(isReady),
+    restore: ({ quantity, ...value }) => { selectRef(""); setDraft(value); setQuantity(quantity); setPreview(undefined); },
+    clear: () => { setDraft({ ...blank, selected: models.find(m => m.operation === "generate")?.model_id ?? "" }); setQuantity(1); },
+    adopt: prompt => change({ prompt }),
+  });
+  const state = useStudioTask(account, !loading && !uploading && settings ? Array.from({ length: quantity }, () => settings) : [],
+    work.target, work.taskId);
   const { quote } = state;
   const action = editing ? "编辑" : "生成";
   const limit = Math.max(0, ...models.filter(m => m.operation === "edit").flatMap(m => m.specs.map(s => s.max_references)));
@@ -101,12 +115,12 @@ export function ImageStudio({ account }: { account: string }) {
       const url = new URL(window.location.href);
       const action = url.searchParams.get("action"), id = url.searchParams.get("file");
       if (!id || (action !== "edit" && action !== "reference")) return;
-      const file = await request<{ id: string; version: number; path: string; content_type: string; size_bytes: number; availability: string }>(
+      const file = await request<{ id: string; version: number; revision: string; path: string; content_type: string; size_bytes: number; availability: string }>(
         `/resources/${encodeURIComponent(id)}`);
       if (!active) return;
-      if (file.availability !== "available" || !formats.includes(file.content_type)) throw Error("图片暂不可用，请从资源库重新选择。");
-      if (url.searchParams.has("version") && String(file.version) !== url.searchParams.get("version")) throw Error("图片已更新，请从资源库重新选择。");
-      const ref = { id: file.id, version: file.version, name: file.path.split("/").at(-1) || file.path };
+      if (file.availability !== "available" || !formats.includes(file.content_type)) throw Error("图片暂不可用，请重新选择素材。");
+      if (url.searchParams.has("version") && String(file.version) !== url.searchParams.get("version")) throw Error("图片已更新，请重新选择素材。");
+      const ref = { id: file.id, version: file.version, revision: file.revision, name: file.path.split("/").at(-1) || file.path };
       if (action === "edit") open(ref);
       else {
         if (file.size_bytes > 20 * 1024 * 1024) throw Error("单张参考图不能超过 20 MiB。");
@@ -129,12 +143,12 @@ export function ImageStudio({ account }: { account: string }) {
     const controller = new AbortController();
     uploadController.current = controller;
     try {
-      const saved = await directUpload<{ id: string; version: number; path: string }>(
+      const saved = await directUpload<{ id: string; version: number; revision: string; path: string }>(
         file, account, { source: "resource_upload", directory: "", conflict: "keep_both" },
         controller.signal, () => {},
       );
       controller.signal.throwIfAborted();
-      return { id: saved.id, version: saved.version, name: saved.path.split("/").at(-1) || file.name };
+      return { id: saved.id, version: saved.version, revision: saved.revision, name: saved.path.split("/").at(-1) || file.name };
     } finally {
       uploadController.current = null;
     }
@@ -158,13 +172,14 @@ export function ImageStudio({ account }: { account: string }) {
   }
 
   return <div className="workspace-body image-studio">
+    {work.controls}
     <div className="studio-content" data-empty={!state.tasks.length}>
       {!state.tasks.length && <h2 className="studio-intro"><Images size={32} strokeWidth={1.45}/>想创作什么画面？</h2>}
       {picker && <Dialog title={picker === "edit" ? "选择要编辑的图片" : "添加参考图"} wide
         onClose={closePicker} restoreFocusSelector={`#studio-${picker}`}>
         <ResourcePicker select={async file => {
           if (!formats.includes(file.content_type)) throw Error("请选择 PNG、JPEG 或 WebP 图片。");
-          const item = { id: file.id, version: file.version, name: file.path.split("/").at(-1) || file.path };
+          const item = { id: file.id, version: file.version, revision: file.revision, name: file.path.split("/").at(-1) || file.path };
           if (picker === "edit") open(item);
           else {
             if (refs.some(ref => ref.id === item.id)) throw Error("这张图片已在参考图中。");
@@ -191,12 +206,14 @@ export function ImageStudio({ account }: { account: string }) {
           setEditor(undefined);
         }} />}
       <section className="studio-composer" aria-label="图片创作">
-        <fieldset disabled={!!state.busy || uploading || loading}>
+        <fieldset disabled={work.busy || !!state.busy || uploading || loading}>
           {!!refs.length && <div className="studio-refs">
             {refs.map((ref, i) => <div key={ref.local?.key ?? ref.id} className="studio-thumb">
               {ref.local ? <LocalReference local={ref.local} account={account} finish={finishReference} />
-                : isReady(ref) && <GeneratedImagePreview id={ref.id} name={ref.name} />}
-              <span>图 {i + 1}</span>
+                : isReady(ref) && <GeneratedImagePreview id={ref.id} revision={ref.revision} name={ref.name} />}
+              {work.target && isReady(ref) ? <button type="button" aria-label={`协作引用图 ${i + 1}`}
+                aria-pressed={selectedRef === ref.id} onClick={() => selectRef(selectedRef === ref.id ? "" : ref.id)}>
+                {selectedRef === ref.id ? "已引用" : "引用"}图 {i + 1}</button> : <span>图 {i + 1}</span>}
               <button aria-label={`编辑图 ${i + 1}`} onClick={() => { if (ref.local) open(ref.local.file, i); else if (isReady(ref)) open(ref, i); }}>编辑</button>
               <button type="button" aria-label={`移除图 ${i + 1} ${ref.name}`}
                 onClick={() => changeRefs(refs.filter((_, index) => index !== i))}><X size={15} /></button>
@@ -242,7 +259,7 @@ export function ImageStudio({ account }: { account: string }) {
                 options={Array.from({ length: spec.max_count }, (_, i) => ({ value: String(i + 1), label: `${i + 1} 张/任务` }))}
                 onChange={value => change({ count: Number(value) })} />
             </div>}
-            <button className="studio-submit" disabled={assisting || reviewing || !quote || !settings?.prompt || state.busy || !!state.pending}
+            <button className="studio-submit" disabled={!work.canSubmit || assisting || reviewing || !quote || !settings?.prompt || state.busy || !!state.pending}
               onClick={async () => { if (await state.submit()) {
                 setFilter("全部");
                 const studio = input.current?.closest(".image-studio");
@@ -268,7 +285,7 @@ export function ImageStudio({ account }: { account: string }) {
       </section>
       {!!state.tasks.length && <StudioBoard account={account} tasks={state.tasks} update={state.update} filter={filter} setFilter={setFilter}
         loadMore={state.loadMore} loadingMore={state.loadingMore}
-        edit={file => open({ id: file.id, version: file.version, name: file.path.split("/").at(-1) || "图片" })}
+        edit={file => open({ id: file.id, version: file.version, revision: file.revision, name: file.path.split("/").at(-1) || "图片" })}
         disabled={uploading || loading || state.busy || assisting || reviewing} canEdit={models.some(m => m.operation === "edit")}
         reuse={s => {
           setQuantity(1);
@@ -279,7 +296,7 @@ export function ImageStudio({ account }: { account: string }) {
         onReference={file => {
           if (refs.some(item => item.id === file.id)) setError("这张图片已在参考图中。");
           else if (refs.length >= limit) setError(limitError);
-          else changeRefs([...refs, { id: file.id, version: file.version, name: file.path.split("/").at(-1) || "图片" }]);
+          else changeRefs([...refs, { id: file.id, version: file.version, revision: file.revision, name: file.path.split("/").at(-1) || "图片" }]);
           input.current?.focus();
         }} />}
     </div>

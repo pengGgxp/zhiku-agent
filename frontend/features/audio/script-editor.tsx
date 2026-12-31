@@ -242,10 +242,10 @@ export function ScriptEditor({ account, id, initialSegment = "", initialTask, so
     const saved = work!.tasks.findLast(row => row.request.operation === "save" && row.request.candidate_id === t.task_id);
     return <>
       <a href={`${API_URL}${t.download_url}`}><Download size={16}/>下载</a>
-      {saved?.status==="completed" ? <small>已保存到资源库</small> : saved && !saved.terminal ? <small>正在保存…</small> :
+      {saved?.status==="completed" ? <small>已保存成果</small> : saved && !saved.terminal ? <small>正在保存…</small> :
         saved ? recovery(saved) :
         <button disabled={busy || !!stale} onClick={()=>act(()=>task({...version, operation:"save",
-          segment:t.request.segment, candidate_id:t.task_id}))}><FolderPlus size={16}/>保存到资源库</button>}
+          segment:t.request.segment, candidate_id:t.task_id}))}><FolderPlus size={16}/>保存为成果</button>}
     </>;
   }
   const plain = lines.length===1 && !line.role;

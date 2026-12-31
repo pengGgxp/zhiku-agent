@@ -4,7 +4,7 @@ import type { ImageTaskResult } from "./image-task-result";
 import { latestImageTask } from "./image-task-state";
 
 export type Settings = { model_id: string; size: string; quality: string; count: number; prompt: string;
-  references: { id: string; version: number }[] };
+  references: { id: string; version: number; revision?: string }[] };
 export type BoardTask = ImageTaskResult & { settings: Settings; model_name: string; batch: string };
 type Estimate = { credits: string[]; total_credits: string };
 type History = { items: BoardTask[]; next_offset: number | null };
@@ -15,8 +15,10 @@ function append(tasks: BoardTask[], rows: BoardTask[]) {
 const post = (body: string) => ({ method: "POST", body, headers: { "Content-Type": "application/json" } });
 export const message = (error: unknown) => error instanceof Error ? error.message : "操作未完成，请重试";
 
-export function useStudioTask(account: string, items: Settings[]) {
-  const storage = `studio-batches:${account}`;
+export function useStudioTask(account: string, items: Settings[], targetWork?: import("../workspace/work-reference").WorkTarget, taskId?: string) {
+  const workId = targetWork?.work_id;
+  const storage = `studio-batches:${account}` + (workId ? `:${workId}` : "");
+  const url = "/image-studio/batches" + (workId ? `?work_id=${workId}` : "");
   const [tasks, setTasks] = useState<BoardTask[]>([]);
   const [offset, setOffset] = useState<number | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -35,7 +37,7 @@ export function useStudioTask(account: string, items: Settings[]) {
     const attempt = recovery.current;
     setLoadingMore(true);
     try {
-      const page = await request<History>(`/image-studio/batches?offset=${offset}`);
+      const page = await request<History>(`${url}${workId ? "&" : "?"}offset=${offset}`);
       if (attempt !== recovery.current) return;
       setTasks(old => append(old, page.items));
       setOffset(page.next_offset);
@@ -49,7 +51,7 @@ export function useStudioTask(account: string, items: Settings[]) {
     setError("");
     try {
       const key = sessionStorage.getItem(`${storage}:pending`);
-      const target = new URL(window.location.href).searchParams.get("batch");
+      const target = !workId && new URL(window.location.href).searchParams.get("batch");
       const rows: BoardTask[] = [];
       if (key) {
         setPending(key);
@@ -66,7 +68,7 @@ export function useStudioTask(account: string, items: Settings[]) {
         }
         setPending("");
       }
-      const page = await request<History>("/image-studio/batches");
+      const page = await request<History>(url);
       if (attempt !== recovery.current) return;
       let history = append(rows, page.items);
       if (target && !history.some(row => row.batch === target)) {
@@ -79,8 +81,10 @@ export function useStudioTask(account: string, items: Settings[]) {
       }
     } catch (cause) { if (attempt === recovery.current) setError(message(cause)); }
     finally { if (attempt === recovery.current) setBusy(false); }
-  }, [storage]);
-  useEffect(() => { void recover(); }, [recover]);
+  }, [storage, url, workId, taskId]);
+  useEffect(() => { setTasks([]); setOffset(null); setPending(""); retry.current = ""; void recover();
+    return () => { ++recovery.current; };
+  }, [recover]);
 
   useEffect(() => {
     setQuote(undefined);
@@ -129,13 +133,15 @@ export function useStudioTask(account: string, items: Settings[]) {
     setBusy(true);
     setError("");
     setQuote(undefined);
+    const attempt = recovery.current;
     const key = retry.current || crypto.randomUUID();
     try {
       sessionStorage.setItem(`${storage}:pending`, key);
       setPending(key);
-      const payload = { idempotency_key: key, items: items.map((item, i) => ({ ...item, confirmed_credits: current.credits[i] })) };
+      const payload = { target: targetWork, idempotency_key: key, items: items.map((item, i) => ({ ...item, confirmed_credits: current.credits[i] })) };
       const rows = await request<BoardTask[]>("/image-studio/tasks", post(JSON.stringify(payload)));
       sessionStorage.removeItem(`${storage}:pending`);
+      if (attempt !== recovery.current) return false;
       setTasks(old => [...rows, ...old.filter(t => !rows.some(r => r.task_id === t.task_id))]);
       retry.current = "";
       setPending("");

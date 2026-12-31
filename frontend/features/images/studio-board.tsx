@@ -63,7 +63,7 @@ export function StudioBoard({ account, tasks, update, filter, setFilter, disable
     const { prompt, size, quality } = task.settings;
     return <article key={file?.id ?? number} className="studio-card" data-picked={picked}>
       {file ? <div className="studio-art">
-        <GeneratedImagePreview id={file.id} name={file.path.split("/").at(-1) || "图片"} />
+        <GeneratedImagePreview id={file.id} revision={file.revision} name={file.path.split("/").at(-1) || "图片"} />
         {!large && <button className="studio-star" aria-label={`候选 ${number}`} aria-pressed={picked}
           onClick={() => toggle(file.id)}><Star size={18} fill={picked ? "currentColor" : "none"} /></button>}
       </div> : <div className="studio-wait">
@@ -83,7 +83,7 @@ export function StudioBoard({ account, tasks, update, filter, setFilter, disable
           <Link title="生成视频" aria-label="生成视频" href={`/video-studio?file=${encodeURIComponent(file.id)}&version=${file.version}&revision=${encodeURIComponent(file.revision ?? "")}`}><Film size={15}/></Link>
           <button title="下载原图" aria-label="下载原图" onClick={async () => {
             setError("");
-            try { await downloadFile(`/resources/${file.id}/download`, file.path.split("/").at(-1) || "图片"); }
+            try { await downloadFile(`/resources/${file.id}/download${file.revision ? `?revision=${encodeURIComponent(file.revision)}` : ""}`, file.path.split("/").at(-1) || "图片"); }
             catch (cause) { setError(message(cause)); }
           }}><Download size={15}/></button>
         </>}
@@ -108,7 +108,7 @@ export function StudioBoard({ account, tasks, update, filter, setFilter, disable
         </div>
         {!!settings.references.length && <div className="studio-sources">参考图
           {settings.references.map((ref, index) => <GeneratedImagePreview key={`${ref.id}:${index}`}
-            id={ref.id} version={ref.version} name={`参考图 ${index + 1}`} />)}
+            id={ref.id} version={ref.version} revision={ref.revision} name={`参考图 ${index + 1}`} />)}
         </div>}
         <div className="studio-grid">{items.map(item => card(item))}</div>
       </section>;

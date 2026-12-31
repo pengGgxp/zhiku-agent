@@ -64,11 +64,11 @@ export function ImageTaskActivity({ initial, onUpdate, showStatus = true, showFi
     {showCancel && !value.terminal && !value.cancel_requested && <button type="button" className="secondary" disabled={busy} onClick={() => void act("cancel")}><Square size={14} />停止</button>}
     {value.status === "save_failed" && <button type="button" className="secondary" disabled={busy} onClick={() => void act("retry-save")}><RotateCcw size={14} />重试保存</button>}
     {showFiles && value.files.map(file => <div key={file.id} className="image-task-files">
-      <GeneratedImagePreview id={file.id} name={file.path.split("/").at(-1) || "图片"} />
+      <GeneratedImagePreview id={file.id} revision={file.revision} name={file.path.split("/").at(-1) || "图片"} />
       <div className="image-result-actions" role="group" aria-label={`${file.path.split("/").at(-1)} 图片操作`}>
         <button type="button" className="image-result-download" disabled={downloading !== null} onClick={async () => {
           setDownloading(file.id); setError("");
-          try { await downloadFile(`/resources/${file.id}/download`, file.path.split("/").at(-1) || "图片"); }
+          try { await downloadFile(`/resources/${file.id}/download${file.revision ? `?revision=${encodeURIComponent(file.revision)}` : ""}`, file.path.split("/").at(-1) || "图片"); }
           catch (cause) { setError(cause instanceof Error ? cause.message : "下载失败，请重试"); }
           finally { setDownloading(null); }
         }}>{downloading === file.id ? <Loader2 size={16} className="spin" /> : <Download size={16} />}<span>{downloading === file.id ? "下载中" : "下载原图"}</span></button>

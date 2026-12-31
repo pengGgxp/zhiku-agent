@@ -22,6 +22,7 @@ backend/app/
   model_catalog/  模型目录、连接、可用性配置
   images/         生图、编辑及图片任务
   audio/          声音库与授权参考、云端配音、音频作品、片段与候选、异步任务、素材交付和 Agent 工具
+  workbench/      作品定位、编辑快照与协作事件，见 [工作台接入](workbench-integration.md)
   files/          文件、资源、预览、下载与额度
   cloud_computer/ 云电脑生命周期、供应商及预览授权
   skills/         Skill 目录、安装、上传与发现
@@ -47,6 +48,7 @@ backend/app/
 | --- | --- |
 | 后台 | `admin/router.py` 登记各域的管理路由，`admin/audit_routes.py` 查询全站审计 |
 | 文件 | `files/workspace.py`、`resources.py`、`shared.py` 管理工作区文件和共享对象，`quotas.py` 管理额度 |
+| 工作台 | [接入说明](workbench-integration.md)：`workbench/registry.py` 装配领域解析、工具与事件，领域保留编辑和任务服务。 |
 | 业务文件 | `files/business.py` 管理按账号和业务域隔离的不可变文件，统一登记、读写、下载、计量和失败清理。与资源目录之间或跨业务使用时复制；同业务内由业务决定复用和释放。 |
 | 云电脑 | `cloud_computer/runtime.py` 管理会话与命令，`adapter.py` 接入供应商，`preview.py` 管理预览授权 |
 | Skill | `skills/catalog.py`、`personal.py`、`uploads.py` 管理平台目录、个人 Skill 和直传 |

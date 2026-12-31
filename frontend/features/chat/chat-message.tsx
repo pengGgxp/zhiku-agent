@@ -4,8 +4,7 @@ import { Motion } from "../../components/ui/motion";
 import { Tooltip } from "../../components/ui/tooltip";
 import { AnswerFeedback, type Feedback } from "./answer-feedback";
 import { MessageFileProvider, MessageFiles } from "./conversation-files";
-import { AudioResults } from "../audio/handoff";
-import { VoiceSuggestion } from "../audio/voice-assist";
+import { WorkResults } from "../workspace/work-registry";
 import { QuestionContent, AnswerContent } from "./message-content";
 import type { Message } from "./message-types";
 import type { useConversationInspector } from "./conversation-inspector";
@@ -40,10 +39,8 @@ export function ChatMessage({ message, precedingReference, conversationId, highl
       ) : (
         <MessageFileProvider key={message.id} open={actions.openFile} activeChunk={activeChunk} events={message.tool_events}>
           <AnswerContent message={message} conversationId={conversationId} openCitation={actions.openCitation} />
-          <AudioResults events={message.tool_events}/>
-          {message.status === "completed" && !message.refused && message.content.trim() &&
-            precedingReference?.kind === "audio_creation" && precedingReference.mode === "声音设计" && precedingReference.draft_id &&
-            <VoiceSuggestion id={precedingReference.draft_id} text={message.content}/>}
+          <WorkResults events={message.tool_events} preceding={precedingReference}
+            text={message.status === "completed" && !message.refused ? message.content.trim() : undefined}/>
           {["failed", "cancelled", "interrupted"].includes(
             message.status,
           ) && (

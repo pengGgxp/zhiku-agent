@@ -8,7 +8,7 @@ import { cachedPreview, clearPreviewCache } from "./resource-preview-cache";
  * 因此单独用路径引用，绝不借用 ID 语义冒充已有文件。
  */
 export type FileReference =
-  | { type: "resource" | "attachment" | "document"; id: string; name: string }
+  | { type: "resource" | "attachment" | "document"; id: string; name: string; fileRevision?: string }
   | { type: "resource-path"; path: string; name: string };
 export type FileAccess = {
   id: string; filename: string; content_type: string; size_bytes: number; revision: string;
@@ -23,11 +23,12 @@ export function fileEndpoint(file: FileReference) {
 }
 export function fileDownload(file: FileReference) {
   if (file.type === "resource-path") return `${fileEndpoint(file)}/download?path=${encodeURIComponent(file.path)}`;
+  if (file.type === "resource" && file.fileRevision) return `${fileEndpoint(file)}/download?revision=${encodeURIComponent(file.fileRevision)}`;
   return `${fileEndpoint(file)}/${file.type === "attachment" ? "content" : "download"}`;
 }
 /** 预览缓存的隔离键：同一路径与同一台账文件不能共用缓存条目。 */
 export function fileIdentity(file: FileReference) {
-  return file.type === "resource-path" ? `path:${file.path}` : `${file.type}:${file.id}`;
+  return file.type === "resource-path" ? `path:${file.path}` : `${file.type}:${file.id}${file.fileRevision ? `:${file.fileRevision}` : ""}`;
 }
 
 export class FileReaderSession {
@@ -41,7 +42,7 @@ export class FileReaderSession {
       // 避免把目录列表推导的旧 revision 当成预览修订而误判冲突。
       const payload = this.file.type === "resource-path"
         ? { path: this.file.path, ...(this.access?.revision ? { revision: this.access.revision } : {}) }
-        : { revision: this.access?.revision };
+        : { revision: this.access?.revision, file_revision: this.file.fileRevision };
       const next = await request<FileAccess>(`${fileEndpoint(this.file)}/preview-access`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload), signal: this.signal,

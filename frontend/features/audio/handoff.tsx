@@ -61,14 +61,14 @@ function AudioResult({ id, segment, task }: { id: string; segment?: string; task
 export function AudioResults({ events, reference }: { events?: ToolEvent[]; reference?: import("../workspace/work-reference").MessageReference }) {
   const surface = useWorkspaceWork();
   if (!surface || surface.embedded) return null;
-  if (reference?.kind === "audio_creation") return <div className="audio-answer"><small>{reference.mode}{reference.voice_id && " · 已指定声音"}</small></div>;
+  if (reference && "mode" in reference && reference.kind === "audio_creation") return <div className="audio-answer"><small>{reference.mode}{reference.voice_id && " · 已指定声音"}</small></div>;
   const items = new Map<string, { segment?: string; task?: string }>();
-  if (reference?.kind === "audio") items.set(reference.work_id, { segment: reference.segment, task: reference.task_id });
+  if (reference && "work_id" in reference && reference.kind === "audio") items.set(reference.work_id, { segment: reference.segment, task: reference.task_id });
   for (const event of events ?? []) {
     if (event.status !== "completed") continue;
     const change = event.work_change;
     if (change?.kind === "audio") items.set(change.work_id, { ...items.get(change.work_id), segment: change.segment });
-    const task = event.audio_task;
+    const task = event.work_candidate?.kind === "audio" ? event.work_candidate : event.audio_task;
     if (task) items.set(task.work_id, { ...items.get(task.work_id), task: task.task_id });
   }
   return Array.from(items, ([id, value]) => <AudioResult key={`${id}:${value.task}`} id={id} {...value}/>);

@@ -66,7 +66,7 @@ export function Narration({account,text,busy,voice,rate,price,actions,submit,onT
           <ChoiceMenu actionId={trigger} label="导入文稿" value="" triggerClass="sound-upload" disabled={busy}
             icon={<FileUp size={16}/>} width={202} options={[
               {value:"local",label:"从本机选择",content:<span><Monitor size={16}/>从本机选择</span>},
-              {value:"library",label:"从资源库选择",content:<span><Folder size={16}/>从资源库选择</span>},
+              {value:"library",label:"从已有文件选择",content:<span><Folder size={16}/>从已有文件选择</span>},
             ]} onChange={value=>{
               document.getElementById(trigger)?.focus();
               if(value==="local") file.current?.click();

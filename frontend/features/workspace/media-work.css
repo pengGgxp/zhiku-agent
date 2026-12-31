@@ -1,0 +1,11 @@
+.media-work { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:12px 0; color:var(--ink); font-size:14px; }
+.media-work :is(input,select,button) { max-width:100%; font:inherit; color:inherit; border:1px solid var(--line); border-radius:8px; padding:7px 10px; background:var(--surface); }
+.media-work select { max-width:min(240px,100%); }
+.media-work input { flex:1; min-width:130px; }
+.media-work button { display:inline-flex; align-items:center; gap:6px; cursor:pointer; }
+.media-work button:hover:not(:disabled) { background:var(--hover); }
+.media-work button:disabled { opacity:.55; cursor:default; }
+.media-proposal { flex-basis:100%; background:var(--surface-muted); padding:12px; border-radius:12px; }
+.media-proposal p { white-space:pre-wrap; overflow-wrap:anywhere; max-height:10em; overflow:auto; }
+.media-proposal button + button { margin-left:8px; }
+.work-body > .workspace-body.image-studio { min-height:100%; height:auto; }
