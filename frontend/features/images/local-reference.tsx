@@ -12,7 +12,7 @@ export function isReady(ref: Reference): ref is Resource {
   return !!ref.id?.trim() && typeof ref.version === "number" && Number.isSafeInteger(ref.version) && ref.version > 0;
 }
 
-const target = { source: "resource_upload", directory: "", conflict: "keep_both" } as const;
+const target = { source: "image_asset", directory: "", conflict: "keep_both" } as const;
 
 export function LocalReference({ local, account, finish }: {
   local: Local; account: string; finish: (key: string, result: UploadResult) => void;

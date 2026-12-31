@@ -16,10 +16,15 @@ export type FileAccess = {
   rendered_pdf?: boolean;
   etag: string; headers: Record<string, string>; url: string; expires_at: number;
 };
+export function mediaEndpoint(id: string, revision?: string) {
+  const domain = revision?.match(/^wb:(image|video):/)?.[1];
+  return `${domain ? `/workbench/${domain}/files` : "/resources"}/${encodeURIComponent(id)}`;
+}
 export function fileEndpoint(file: FileReference) {
+  if (file.type === "resource") return mediaEndpoint(file.id, file.fileRevision);
   // 按路径的预览授权与下载走独立入口，服务端从路径重新核对权限与对象状态。
   if (file.type === "resource-path") return "/resources/by-path/file";
-  return `${file.type === "resource" ? "/resources" : file.type === "document" ? "/documents" : "/chat/attachments"}/${encodeURIComponent(file.id)}`;
+  return `${file.type === "document" ? "/documents" : "/chat/attachments"}/${encodeURIComponent(file.id)}`;
 }
 export function fileDownload(file: FileReference) {
   if (file.type === "resource-path") return `${fileEndpoint(file)}/download?path=${encodeURIComponent(file.path)}`;

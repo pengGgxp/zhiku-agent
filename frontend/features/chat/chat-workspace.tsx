@@ -469,6 +469,14 @@ export function ChatWorkspace({
     }
     setChoosing(false);
     setMention(draft?.mention);
+    if (assist) {
+      const key = `work-assist:${account}:${assist}`;
+      const handoff = sessionStorage.getItem(key);
+      if (handoff) {
+        const tab = restoreWork(account, JSON.parse(handoff));
+        if (tab) surface.open(tab);
+      }
+    }
     liveDraft.current = { text, mentions, mention: draft?.mention,
       attachments: Array.isArray(draft?.attachments) ? draft.attachments : [],
       scroll: draft?.scroll ?? 0, follow: draft?.follow ?? true };

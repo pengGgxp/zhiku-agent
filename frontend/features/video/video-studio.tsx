@@ -1,9 +1,10 @@
 "use client";
 
+import { mediaEndpoint } from "../resources/file-preview-access";
 import { useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { useMediaWork } from "../workspace/media-work";
-import { Film, ImagePlus, Pencil, X } from "lucide-react";
+import { ImagePlus, Pencil, X } from "lucide-react";
 import { Dialog } from "../../components/ui/dialog";
 import { API_URL, request } from "../../lib/http/api";
 import { GeneratedImagePreview } from "../images/generated-image-preview";
@@ -62,19 +63,21 @@ export function VideoStudio({ account, workId }: { account: string; workId?: str
   const dimensions = size ?? sizes[0];
   const durations = specs.filter(s => s.size === dimensions).map(s => s.seconds).sort((a, b) => a - b);
   const seconds = duration ?? durations[0];
-  const work = useMediaWork({ account, kind: "video", label: "视频", workId,
+  const work = useMediaWork({ account, kind: "video", label: "视频", workId, hasFile: !!file,
     state: { prompt: text, selection: { ...selection, [capability]: selection[capability] || model?.model_id || "" },
       duration: duration ?? seconds, size: size ?? dimensions,
+      previous: Object.fromEntries(Object.entries(undo ?? {}).filter(([, f]) => f.revision?.startsWith("wb:"))
+        .map(([key, f]) => [key, { ...reference(f), path: f.path, content_type: f.content_type }])),
       assets: file ? { [role]: { ...reference(file), path: file.path, content_type: file.content_type } } : {} },
     selection: role ? { role } : undefined, blocked: uploading || busy || preview !== undefined,
     restore: value => {
       setText(value.prompt); setSelection(value.selection); setDuration(value.duration ?? undefined); setSize(value.size ?? undefined);
-      setAssets(value.assets as Assets); setUndo(undefined); setPreview(undefined);
+      setAssets(value.assets as Assets); setUndo(Object.keys(value.previous ?? {}).length ? value.previous as Assets : undefined); setPreview(undefined);
     },
     clear: () => { setAssets({}); setText(""); setUndo(undefined); setDuration(undefined); setSize(undefined);
       setSelection({ video_generation: "", video_edit: "" }); }, adopt: setText,
   });
-  const historyState = useVideoTasks(account, setError, work.target?.work_id, work.taskId);
+  const historyState = useVideoTasks(account, setError, work.target?.work_id, work.taskId, work.legacy);
   const issue = !models ? "" : !model ? (choices.length ? "原模型已不可用，请重新选择。" :
     assets.原片 ? "暂无可用的视频编辑模型。" : "暂无可用的视频生成模型。") :
     assets.首帧 && !model.first_frame ? "当前模型不支持首帧，请更换模型或移除图片。" :
@@ -91,7 +94,7 @@ export function VideoStudio({ account, workId }: { account: string; workId?: str
     const isVideo = role === "原片";
     setUploading(true);
     try {
-      const file = ref && await request<ResourceFile>(`/resources/${ref.id}`);
+      const file = ref && await request<ResourceFile>(mediaEndpoint(ref.id, ref.revision));
       if (file && ref && (file.revision !== ref.revision || file.version !== ref.version)) throw Error("素材已更新，请重新选择。");
       change(file ? { [role]: file } : {});
       setText(edit ? "" : original.prompt); setPreview(undefined);
@@ -107,9 +110,9 @@ export function VideoStudio({ account, workId }: { account: string; workId?: str
     let active = true;
     const url = new URL(location.href);
     const id = url.searchParams.get("file");
-    if (id) {
+    if (id && !url.searchParams.get("revision")?.startsWith("wb:image:")) {
       setUploading(true);
-      request<ResourceFile>(`/resources/${encodeURIComponent(id)}`).then(file => {
+      request<ResourceFile>(mediaEndpoint(id, url.searchParams.get("revision") ?? undefined)).then(file => {
         if (!active) return;
         validate(file, "首帧");
         const revision = url.searchParams.get("revision");
@@ -138,7 +141,7 @@ export function VideoStudio({ account, workId }: { account: string; workId?: str
     try {
       if (!file.type.startsWith(role === "原片" ? "video/" : "image/")) throw Error("文件类型不匹配，请重新选择。");
       const saved = await directUpload<ResourceFile>(file, account,
-        { source: "resource_upload", directory: "", conflict: "keep_both" }, task.signal, () => {});
+        { source: "video_asset", directory: "", conflict: "keep_both" }, task.signal, () => {});
       task.signal.throwIfAborted();
       validate(saved, role);
       change({ [role]: saved });
@@ -172,10 +175,11 @@ export function VideoStudio({ account, workId }: { account: string; workId?: str
         el.click();
       }} />;
   }
-  return <div className="workspace-body image-studio video-studio">
-    {work.controls}
-    <div className="studio-content" data-empty={!historyState.items.length}>
-      {historyState.items.length ? <VideoHistory history={historyState} disabled={locked} reuse={reuse}/> : <h2 className="studio-intro"><Film size={32} strokeWidth={1.45}/>想让什么动起来？</h2>}
+  const started = !!work.target && !!historyState.items.length;
+  const candidates = { account, kind: "video", selected: work.candidate, select: work.select, target: work.target, refresh: historyState.refresh };
+  return <>{work.controls(started)}<div className="workspace-body image-studio video-studio">
+    {work.browse ? work.gallery : <div className="studio-content" data-empty={!historyState.items.length}>
+      {historyState.items.length ? <VideoHistory focus={candidates} history={historyState} disabled={locked} reuse={reuse}/> : <h2 className="studio-intro">从一个镜头开始</h2>}
       {picker && <Dialog wide title={picker === "原片" ? "选择要编辑的视频" : `选择${picker}`}
         onClose={() => setPicker(undefined)} restoreFocusSelector={`#video-${picker}`}>
         <Picker accept={picker === "原片" ? videos : images} select={async file => {
@@ -184,6 +188,7 @@ export function VideoStudio({ account, workId }: { account: string; workId?: str
         }}/>
       </Dialog>}
       <section className="studio-composer" aria-label="视频创作">
+        {work.proposal}
         <fieldset disabled={work.busy || uploading || historyState.pending}>
           <div className="studio-refs studio-tools">
             {roles.map(role => {
@@ -192,7 +197,7 @@ export function VideoStudio({ account, workId }: { account: string; workId?: str
               return <div className="video-asset" key={role} title={name}>
                 {role === "原片" ? <video ref={player} crossOrigin="use-credentials" controls playsInline preload="metadata" aria-label={name}
                   onError={() => setError("原片无法预览，请检查视频格式或重新选择。")}
-                  src={`${API_URL}/resources/${file.id}/download?revision=${encodeURIComponent(file.revision)}`}/> :
+                  src={`${API_URL}${mediaEndpoint(file.id, file.revision)}/download?revision=${encodeURIComponent(file.revision)}`}/> :
                   <GeneratedImagePreview id={file.id} revision={file.revision} version={file.version} name={name}/>}
                 {choose(role, role)}
                 <button disabled={busy} aria-label={`移除${role}`} onClick={() => remove(role)}><X size={15}/></button>
@@ -210,6 +215,7 @@ export function VideoStudio({ account, workId }: { account: string; workId?: str
               preview={preview} setPreview={setPreview} busy={busy} wait={setBusy} focus={focus}/>
           </div>
           <div className="studio-tools studio-sources">
+            {work.assistButton(started)}
             <input hidden type="file" ref={local} onChange={e => {
               const file = e.target.files?.[0];
               if (file) void upload(file, e.target.dataset.role as Role);
@@ -243,6 +249,7 @@ export function VideoStudio({ account, workId }: { account: string; workId?: str
         {uploading && <p role="status">正在准备素材…</p>}
         {error && <p role="alert">{error}</p>}
       </section>
-    </div>
-  </div>;
+      {!work.legacy && !work.opened && !historyState.items.length && work.gallery}
+    </div>}
+  </div></>;
 }

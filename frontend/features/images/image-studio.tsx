@@ -1,7 +1,8 @@
 "use client";
 
+import { mediaEndpoint } from "../resources/file-preview-access";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ImagePlus, Layers, Pencil, Ratio, SlidersHorizontal, X, Images, ArrowUp } from "lucide-react";
+import { ImagePlus, Layers, Pencil, Ratio, SlidersHorizontal, X, ArrowUp } from "lucide-react";
 import { StudioMenu as FilterMenu } from "./studio-menu";
 import { Dialog } from "../../components/ui/dialog";
 import "@svar-ui/react-filemanager/all.css";
@@ -83,7 +84,7 @@ export function ImageStudio({ account, workId }: { account: string; workId?: str
   const [selectedRef, selectRef] = useState("");
   const savedRefs = refs.filter(isReady).map(({ id, version, revision, name }) => ({ id, version, revision, name }));
   const choice = draft.choice ?? spec;
-  const work = useMediaWork({ account, kind: "image", label: "图片", workId,
+  const work = useMediaWork({ account, kind: "image", label: "图片", workId, hasFile: !!savedRefs.length,
     state: { prompt, selected: draft.selected, count, quantity, refs: savedRefs,
       choice: choice && { size: choice.size, quality: choice.quality } },
     selection: savedRefs.some(item => item.id === selectedRef) ? { reference_id: selectedRef } : undefined,
@@ -93,7 +94,7 @@ export function ImageStudio({ account, workId }: { account: string; workId?: str
     adopt: prompt => change({ prompt }),
   });
   const state = useStudioTask(account, !loading && !uploading && settings ? Array.from({ length: quantity }, () => settings) : [],
-    work.target, work.taskId);
+    work.target, work.taskId, work.legacy);
   const { quote } = state;
   const action = editing ? "编辑" : "生成";
   const limit = Math.max(0, ...models.filter(m => m.operation === "edit").flatMap(m => m.specs.map(s => s.max_references)));
@@ -116,7 +117,7 @@ export function ImageStudio({ account, workId }: { account: string; workId?: str
       const action = url.searchParams.get("action"), id = url.searchParams.get("file");
       if (!id || (action !== "edit" && action !== "reference")) return;
       const file = await request<{ id: string; version: number; revision: string; path: string; content_type: string; size_bytes: number; availability: string }>(
-        `/resources/${encodeURIComponent(id)}`);
+        mediaEndpoint(id, url.searchParams.get("revision") ?? undefined));
       if (!active) return;
       if (file.availability !== "available" || !formats.includes(file.content_type)) throw Error("图片暂不可用，请重新选择素材。");
       if (url.searchParams.has("version") && String(file.version) !== url.searchParams.get("version")) throw Error("图片已更新，请重新选择素材。");
@@ -139,12 +140,12 @@ export function ImageStudio({ account, workId }: { account: string; workId?: str
     change({ refs: next, ...(!!next.length !== editing ? { choice: undefined, count: 1 } : {}) });
   }
 
-  async function saveImage(file: File): Promise<Resource> {
+  async function saveImage(file: File, deliver = false): Promise<Resource> {
     const controller = new AbortController();
     uploadController.current = controller;
     try {
       const saved = await directUpload<{ id: string; version: number; revision: string; path: string }>(
-        file, account, { source: "resource_upload", directory: "", conflict: "keep_both" },
+        file, account, { source: deliver ? "resource_upload" : "image_asset", directory: "", conflict: "keep_both" },
         controller.signal, () => {},
       );
       controller.signal.throwIfAborted();
@@ -171,10 +172,11 @@ export function ImageStudio({ account, workId }: { account: string; workId?: str
     finally { setUploading(false); }
   }
 
-  return <div className="workspace-body image-studio">
-    {work.controls}
-    <div className="studio-content" data-empty={!state.tasks.length}>
-      {!state.tasks.length && <h2 className="studio-intro"><Images size={32} strokeWidth={1.45}/>想创作什么画面？</h2>}
+  const started = !!work.target && !!state.tasks.length;
+  const focus = { account, kind: "image", selected: work.candidate, select: work.select, target: work.target, refresh: state.refresh };
+  return <>{work.controls(started)}<div className="workspace-body image-studio">
+    {work.browse ? work.gallery : <div className="studio-content" data-empty={!state.tasks.length}>
+      {!state.tasks.length && <h2 className="studio-intro">从一个画面开始</h2>}
       {picker && <Dialog title={picker === "edit" ? "选择要编辑的图片" : "添加参考图"} wide
         onClose={closePicker} restoreFocusSelector={`#studio-${picker}`}>
         <ResourcePicker select={async file => {
@@ -202,10 +204,11 @@ export function ImageStudio({ account, workId }: { account: string; workId?: str
               refs: position < 0 ? [...old.refs, item] : old.refs.map((r, i) => i === position ? item : r) }));
             setError("");
             setQuantity(1);
-          } else await saveImage(file);
+          } else await saveImage(file, true);
           setEditor(undefined);
         }} />}
       <section className="studio-composer" aria-label="图片创作">
+        {work.proposal}
         <fieldset disabled={work.busy || !!state.busy || uploading || loading}>
           {!!refs.length && <div className="studio-refs">
             {refs.map((ref, i) => <div key={ref.local?.key ?? ref.id} className="studio-thumb">
@@ -228,6 +231,7 @@ export function ImageStudio({ account, workId }: { account: string; workId?: str
               focus={() => requestAnimationFrame(() => input.current?.focus({preventScroll:true}))} />
           </div>
           <div className="studio-tools studio-sources">
+            {work.assistButton(started)}
             <input hidden ref={local} type="file" accept={formats.join(",")}
               onChange={event => { const file = event.target.files?.[0]; if (file) open(file); event.target.value = ""; }} />
             <input ref={fileInput} hidden type="file" multiple accept={formats.join(",")}
@@ -283,7 +287,7 @@ export function ImageStudio({ account, workId }: { account: string; workId?: str
         </p>}
         {state.recover && !state.busy && <button onClick={state.recover}>查询原任务</button>}
       </section>
-      {!!state.tasks.length && <StudioBoard account={account} tasks={state.tasks} update={state.update} filter={filter} setFilter={setFilter}
+      {!!state.tasks.length && <StudioBoard focus={focus} account={account} tasks={state.tasks} update={state.update} filter={filter} setFilter={setFilter}
         loadMore={state.loadMore} loadingMore={state.loadingMore}
         edit={file => open({ id: file.id, version: file.version, revision: file.revision, name: file.path.split("/").at(-1) || "图片" })}
         disabled={uploading || loading || state.busy || assisting || reviewing} canEdit={models.some(m => m.operation === "edit")}
@@ -299,6 +303,7 @@ export function ImageStudio({ account, workId }: { account: string; workId?: str
           else changeRefs([...refs, { id: file.id, version: file.version, revision: file.revision, name: file.path.split("/").at(-1) || "图片" }]);
           input.current?.focus();
         }} />}
-    </div>
-  </div>;
+      {!work.legacy && !work.opened && !state.tasks.length && work.gallery}
+    </div>}
+  </div></>;
 }

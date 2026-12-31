@@ -15,7 +15,7 @@ function append(tasks: BoardTask[], rows: BoardTask[]) {
 const post = (body: string) => ({ method: "POST", body, headers: { "Content-Type": "application/json" } });
 export const message = (error: unknown) => error instanceof Error ? error.message : "操作未完成，请重试";
 
-export function useStudioTask(account: string, items: Settings[], targetWork?: import("../workspace/work-reference").WorkTarget, taskId?: string) {
+export function useStudioTask(account: string, items: Settings[], targetWork?: import("../workspace/work-reference").WorkTarget, taskId?: string, legacy = false) {
   const workId = targetWork?.work_id;
   const storage = `studio-batches:${account}` + (workId ? `:${workId}` : "");
   const url = "/image-studio/batches" + (workId ? `?work_id=${workId}` : "");
@@ -68,6 +68,7 @@ export function useStudioTask(account: string, items: Settings[], targetWork?: i
         }
         setPending("");
       }
+      if (!workId && !legacy && !key) return;
       const page = await request<History>(url);
       if (attempt !== recovery.current) return;
       let history = append(rows, page.items);
@@ -81,7 +82,7 @@ export function useStudioTask(account: string, items: Settings[], targetWork?: i
       }
     } catch (cause) { if (attempt === recovery.current) setError(message(cause)); }
     finally { if (attempt === recovery.current) setBusy(false); }
-  }, [storage, url, workId, taskId]);
+  }, [storage, url, workId, taskId, legacy]);
   useEffect(() => { setTasks([]); setOffset(null); setPending(""); retry.current = ""; void recover();
     return () => { ++recovery.current; };
   }, [recover]);
@@ -158,7 +159,7 @@ export function useStudioTask(account: string, items: Settings[], targetWork?: i
       setBusy(false);
     }
   }
-  return { tasks, update, submit, busy, pending, error: error || pollError, quote: current,
+  return { tasks, refresh: recover, update, submit, busy, pending, error: error || pollError, quote: current,
     loadMore: offset === null ? undefined : loadMore, loadingMore,
     recover: pending || retry.current ? recover : undefined,
     retryQuote: () => { setError(""); refresh(value => value + 1); } };
