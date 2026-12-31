@@ -137,6 +137,21 @@ def test_reference_lifetime_and_duplicate_registration(library, accounts):
     assert s.list()[0]["models"][s.model] == "register"
 
 
+def test_reference_save_is_idempotent(library):
+    s = library
+    file = upload(s.client, "voice.wav", b"same recording")
+    args = dict(action="reference", name="旁白", resource_id=file["id"],
+                revision=file["revision"], authorized=True, transcript="原声")
+    headers = {"Idempotency-Key": "voice-reference-1"}
+    first = s.client.post("/audio/voices", json=args, headers=headers)
+    second = s.client.post("/audio/voices", json=args, headers=headers)
+    assert first.status_code == 200 and second.status_code == 200
+    assert first.json() == second.json()
+    conflict = s.client.post("/audio/voices", json={**args, "name": "另一旁白"}, headers=headers)
+    assert conflict.status_code == 409
+    assert len([voice for voice in s.list() if voice["name"] in {"旁白", "另一旁白"}]) == 1
+
+
 def test_instant_reference_meter_and_agent_library(library, monkeypatch):
     from app.integrations.business_tools import collect
     from test_resources import access_for

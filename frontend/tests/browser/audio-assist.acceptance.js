@@ -33,6 +33,7 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
       return route.fulfill({contentType:"audio/wav",body:samples[0]});
     if(path==="/audio/voices" && request.method()==="POST" && request.postDataJSON().action==="reference"){
       const item=request.postDataJSON();
+      if(!request.headers()["idempotency-key"])throw Error("复刻保存缺少幂等请求键");
       if(!item.authorized || item.revision!=="r1")throw Error("未确认录音授权或版本");
       cloned={voice_id:"clone",kind:"clone",name:item.name,rate:1,pitch:1,sample:"/audio/tasks/test-0/content"};
       return send(cloned);

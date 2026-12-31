@@ -68,6 +68,7 @@ export function Reference({account,library,refresh,task,setTask,pending,error,se
   const recorder=useRef<MediaRecorder|null>(null);
   const wav=useRef<((discard?:boolean)=>void)|null>(null);
   const last=useRef({body:"",key:""});
+  const referenceKey=useRef("");
   const active=useRef(true);
   const model=library.models.find(m=>m.prices.voice_cloning) ?? library.models.find(m=>m.instant);
   const voice=library.voices.find(v=>v.voice_id===voiceId);
@@ -105,7 +106,7 @@ export function Reference({account,library,refresh,task,setTask,pending,error,se
   },[selected,ready]);
   function reset(){
     setFile(undefined);setResource(undefined);setOriginal("");setAuthorized(false);setFromMic(false);
-    setVoiceId("");setError("");last.current.body="";
+    setVoiceId("");setError("");last.current.body="";referenceKey.current="";
   }
   function choose(value:File,script=""){
     if(useSample && !/\.(wav|mp3)$/i.test(value.name)){setError("对白仅支持 WAV 或 MP3");return;}
@@ -186,8 +187,10 @@ export function Reference({account,library,refresh,task,setTask,pending,error,se
           setResource(source);
         }
         if(!source || !active.current)return;
+        if(!referenceKey.current)referenceKey.current=crypto.randomUUID();
         const saved=await post<{voice_id:string}>("voices",{action:"reference",resource_id:source.id,
-          revision:source.revision,authorized,name:name.trim(),transcript:route?.instant?original:""});
+          revision:source.revision,authorized,name:name.trim(),transcript:route?.instant?original:""},
+          referenceKey.current);
         id=saved.voice_id;setVoiceId(id);
       }
       if(useSample){

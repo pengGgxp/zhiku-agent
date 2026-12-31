@@ -1,5 +1,6 @@
 """账号声音库：录音授权、样音、兼容性与模型映射。"""
 import hashlib
+import json
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -48,7 +49,7 @@ def get(db, uid, key):
     raise HTTPException(404, "声音不存在")
 
 
-def change(db, access, value, *, agent=False):
+def change(db, access, value, *, agent=False, idempotency_key=None):
     from .tasks import read_source
     uid = access.user_id
     lock_workspace(db, uid)
@@ -63,6 +64,24 @@ def change(db, access, value, *, agent=False):
         db.add(row)
         db.commit()
         return {"voice_id": row.voice_key}
+    request_digest = hashlib.sha256(json.dumps({
+        "action": value.action,
+        "name": value.name,
+        "resource_id": str(value.resource_id) if value.resource_id else None,
+        "revision": value.revision,
+        "transcript": value.transcript,
+        "authorized": value.authorized,
+    }, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    if idempotency_key:
+        if len(idempotency_key) > 100:
+            raise HTTPException(422, "请求标识过长")
+        for existing in db.scalars(select(AudioVoice).where(AudioVoice.account_id == uid)):
+            settings = existing.settings or {}
+            if settings.get("reference_request_key") != idempotency_key:
+                continue
+            if settings.get("reference_request_digest") != request_digest:
+                raise HTTPException(409, "请求标识已用于另一声音")
+            return {"voice_id": existing.voice_key}
     key = str(uuid4())
     asset = None
     row = AudioVoice(account_id=uid, voice_key=key, name=value.name, bindings={})
@@ -83,7 +102,9 @@ def change(db, access, value, *, agent=False):
         asset = business.get(db, uid, "audio", existing) if existing else business.put(db, uid, "audio", data, mime)
         row.kind = "clone"
         row.settings = {"authorized_at": now().isoformat(), "transcript": value.transcript,
-                        "source": str(file.id), "revision": value.revision, "origin": key}
+                        "source": str(file.id), "revision": value.revision, "origin": key,
+                        **({"reference_request_key": idempotency_key,
+                            "reference_request_digest": request_digest} if idempotency_key else {})}
     elif value.action == "save_design":
         task = owned(db, uid, AudioTask, value.task_id)
         if task.status != "completed" or task.request.get("capability") != DESIGN or not task.receipt.get("remote"):
