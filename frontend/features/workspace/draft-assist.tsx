@@ -14,6 +14,7 @@ export function useDraftAssist(account: string, kind: string, snapshot: string, 
   const [id] = useState(() => crypto.randomUUID?.());
   const version = useRef(1);
   const previous = useRef(snapshot);
+  const appliedChange = useRef("");
   const [error, setError] = useState("");
   const surface = useWorkspaceWork();
   useLayoutEffect(() => {
@@ -38,6 +39,9 @@ export function useDraftAssist(account: string, kind: string, snapshot: string, 
     changePort.onmessage = ({ data }) => {
       if (data?.kind !== kind || data.draft_id !== id || data.version !== target.version ||
           typeof data.text !== "string" || !data.text.trim()) return;
+      const key = `${data.version}:${data.text}`;
+      if (appliedChange.current === key) return;
+      appliedChange.current = key;
       change?.(data.text);
       suggest(undefined);
     };
