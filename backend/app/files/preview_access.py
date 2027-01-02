@@ -23,6 +23,10 @@ class PreviewRequest(BaseModel):
     revision: str | None = Field(default=None, max_length=64)
 
 
+class ResourcePreviewRequest(PreviewRequest):
+    file_revision: str | None = Field(default=None, min_length=1, max_length=256)
+
+
 def kind(filename, content_type):
     suffix = PurePosixPath(filename).suffix.lower()
     if content_type in {"image/png", "image/jpeg", "image/webp", "image/gif", "image/avif", "image/bmp"}:
@@ -40,12 +44,16 @@ def kind(filename, content_type):
     return "unsupported"
 
 
-def grant(storage, key, *, identifier, filename, content_type, expected, response, document=False):
+def grant(storage, key, *, identifier, filename, content_type, expected, response, document=False, file_revision=None):
     metadata = storage.head(key)
     if metadata is None:
         raise HTTPException(404, "文件已删除或不可用，请刷新后重试")
     etag = metadata.get("ETag") or metadata.get("etag")
     size = int(metadata.get("Content-Length", metadata.get("ContentLength", metadata.get("content-length", 0))))
+    if file_revision is not None:
+        from app.files.operations import revision as object_revision
+        if object_revision({"ETag": etag, "Content-Length": size}) != file_revision:
+            raise HTTPException(409, "素材已更新，请重新选择")
     # A revision is about the object, not a renderer or an expiring capability URL.
     revision = hashlib.sha256(json.dumps([str(identifier), etag,
         str(metadata.get("Last-Modified", metadata.get("LastModified", ""))), size]).encode()).hexdigest()
@@ -64,11 +72,12 @@ def grant(storage, key, *, identifier, filename, content_type, expected, respons
 
 
 @router.post("/resources/{identifier}/preview-access")
-def resource_access(identifier: UUID, payload: PreviewRequest, response: Response,
+def resource_access(identifier: UUID, payload: ResourcePreviewRequest, response: Response,
                     db=Depends(get_db), access: Access = Depends(get_access)):
     row = owned(db, access, access.user_id, identifier)
     return grant(current_storage(db), _current_file_version(db, row).storage_key, identifier=row.id,
-        filename=row.path, content_type=row.content_type, expected=payload.revision, response=response)
+        filename=row.path, content_type=row.content_type, expected=payload.revision, response=response,
+        file_revision=payload.file_revision)
 
 
 @router.post("/chat/attachments/{identifier}/preview-access")

@@ -416,7 +416,8 @@ def test_export_after_worker_loss(studio, monkeypatch, changed):
     work = s.client.get(row["view_url"]).json()
     export = s.submit("export", operation="save", work_id=row["work_id"],
                       version=work["version"], candidate_id=row["task_id"])
-    store = tasks.shared.backend(s.db)
+    from app.files import shared
+    store = shared.backend(s.db)
     writes = []
 
     def interrupted_put(key, stream, content_type, *, create):

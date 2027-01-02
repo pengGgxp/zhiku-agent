@@ -22,7 +22,7 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
     content_type:"audio/wav",source:"resource_upload",updated_at:"2026-12-01T00:00:00Z"};
   let cloned, registered=false;
   const cloneCalls=[];
-  await page.route(`${base}/api/**`, route => {
+  await page.context().route(`${base}/api/**`, route => {
     const request = route.request();
     const path = new URL(request.url()).pathname.slice(4);
     const clip = path.match(/^\/audio\/tasks\/test-(\d+)\/content$/);
@@ -139,7 +139,7 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
     const manuscript=page.getByRole("textbox",{name:"文字配音"});
     await manuscript.fill("序言");
     await button("导入文稿").press("Enter");
-    await page.getByRole("menuitem",{name:"从资源库选择"}).click();
+    await page.getByRole("menuitem",{name:"从已有文件选择"}).click();
     await page.getByRole("dialog",{name:"选择文稿"}).waitFor();
     await page.keyboard.press("Escape");
     await page.locator(".sound-upload:focus").waitFor();
@@ -436,15 +436,15 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
     await page.getByRole("checkbox",{name:/拥有复刻/}).check();
     await button("重新选择").click();
   }
-  await button("从资源库选择").press("Enter");
+  await button("从已有文件选择").press("Enter");
   await page.getByRole("dialog",{name:"选择参考录音"}).waitFor();
   const recordingRow = page.getByRole("option",{name:recording.name,exact:true});
   await recordingRow.waitFor();
   await page.evaluate(() => document.fonts.ready.then(() => true));
   await screenshot("resource-picker");
   await page.keyboard.press("Escape");
-  await focused(button("从资源库选择"));
-  await button("从资源库选择").click();
+  await focused(button("从已有文件选择"));
+  await button("从已有文件选择").click();
   await recordingRow.locator(".resource-item-name").click();
   await page.getByRole("group",{name:recording.name}).waitFor();
   if(await page.getByRole("checkbox",{name:/拥有复刻/}).isChecked())throw Error("替换样音后仍沿用原授权");
@@ -469,10 +469,11 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
   const idea = "帮我写一段城市树荫的播客开场";
   await page.getByRole("textbox",{name:"文字配音"}).fill(idea);
   await screenshot("idea");
-  await button("Agent 协助").click();
-  await page.locator(".audio-intent").filter({hasText:"文字配音 · 龙安灵心"}).waitFor();
-  if (await input.inputValue() !== idea) throw Error("创作意图丢失");
-  await screenshot("idea-chat");
+  const [ideaChat] = await Promise.all([page.waitForEvent("popup"), button("Agent 协助").click()]);
+  await ideaChat.locator(".audio-intent").filter({hasText:"文字配音 · 龙安灵心"}).waitFor();
+  if (await ideaChat.getByRole("textbox", { name: "发送消息" }).inputValue() !== idea) throw Error("创作意图丢失");
+  await ideaChat.screenshot({path:"playwright/idea-chat.png"});
+  await ideaChat.close();
   await page.goto(`${base}/audio-studio?voices=1`);
   await button("Agent 协助：龙安欢").click();
   await page.locator(".audio-intent").filter({hasText:"龙安欢"}).waitFor();
@@ -518,7 +519,7 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
           task.terminal=false;
           task.status="queued";
         }
-        if (body.operation==="save") Object.assign(task,{status:"save_failed",error:"资源库保存失败"});
+        if (body.operation==="save") Object.assign(task,{status:"save_failed",error:"成果保存失败"});
         return send(task);
       }
       if (path === "/api/audio/tasks/control") {
@@ -578,9 +579,9 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
     let bytes=0;
     for await (const chunk of await download.createReadStream()) bytes+=chunk.length;
     if (bytes!==samples[0].length) throw Error("下载不完整");
-    await button("保存到资源库").click();
+    await button("保存为成果").click();
     await button("重试保存").click();
-    await page.getByText("已保存到资源库").waitFor();
+    await page.getByText("已保存成果").waitFor();
     if (calls[1].candidate_id!=="take-1" || calls[1].operation!=="save") throw Error("保存目标错误");
     await page.getByRole("textbox",{name:"文字配音"}).fill("新的开场。");
     await button("龙安灵心").click();
@@ -633,9 +634,9 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
     await page.goto(`${base}/audio-studio`);
     await page.locator(".narration-mode").click();
     await page.getByRole("option",{name:"音频转文字"}).click();
-    await button("从资源库选择").focus();
+    await button("从已有文件选择").focus();
     await screenshot("asr-home");
-    await button("从资源库选择").click();
+    await button("从已有文件选择").click();
     await page.getByRole("dialog").waitFor();
     const searchRecording = page.getByRole("searchbox",{name:"搜索资源"});
     await searchRecording.fill("无匹配");
@@ -645,9 +646,9 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
     await page.waitForFunction(()=>getComputedStyle(document.querySelector(".modal > div")).transform==="none");
     await screenshot("asr-picker");
     await page.keyboard.press("Escape");
-    await focused(button("从资源库选择"));
+    await focused(button("从已有文件选择"));
     await page.setViewportSize({width:375,height:812});
-    await button("从资源库选择").click();
+    await button("从已有文件选择").click();
     await recordingRow.waitFor();
     await screenshot("asr-picker-mobile");
     await recordingRow.locator(".resource-item-name").click();
@@ -683,7 +684,7 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
     await page.getByRole("textbox",{name:"文字配音"}).fill(original);
     await page.locator(".narration-controls>button").first().click();
     await button("创建声音").click();
-    await button("从资源库选择").click();
+    await button("从已有文件选择").click();
     await recordingRow.locator(".resource-item-name").click();
     await page.getByRole("textbox",{name:"声音名称"}).fill("夏日旁白");
     await page.getByRole("checkbox",{name:/拥有复刻/}).check();

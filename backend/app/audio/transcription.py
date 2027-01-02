@@ -62,7 +62,7 @@ def capture(db, access, payload):
     mime = FORMATS.get(PurePosixPath(path).suffix.lower())
     if not mime:
         raise HTTPException(415, "暂不支持这种录音格式")
-    return business.capture_audio(db, access.user_id, store, key, size, mime, upload=upload, etag=etag)
+    return business.capture(db, access.user_id, "audio", store, key, size, mime, upload=upload, etag=etag)
 
 
 def signed_url(db, row):

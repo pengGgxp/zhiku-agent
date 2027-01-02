@@ -244,7 +244,7 @@ export function Reference({account,library,refresh,task,setTask,pending,error,se
               const value=e.target.files?.[0];if(value)choose(value);e.target.value="";
             }}/>
             <button disabled={busy} onClick={()=>input.current?.click()}><Upload size={16}/>上传音频</button>
-            <i/><button disabled={busy} onClick={()=>setPicker(true)}><Folder size={16}/>从资源库选择</button>
+            <i/><button disabled={busy} onClick={()=>setPicker(true)}><Folder size={16}/>从已有文件选择</button>
           </>}
         </div>
         {!recording && <small>{useSample?"WAV、MP3 · 30 秒以内":"WAV、MP3、M4A"} · 最大 10 MiB</small>}

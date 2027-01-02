@@ -40,7 +40,11 @@ def test_resource_capability_checks_permissions_revision_and_never_meters(accoun
     assert signed[-1][1:] == (300, True)
     assert owner.post(endpoint, json={"revision": grant["revision"]}).json()["revision"] == grant["revision"]
     assert owner.post(endpoint, json={"object_key": "other-user"}).status_code == 422
+    from app.files.operations import revision
+    pinned = {"file_revision": revision(store.head(signed[-1][0]))}
+    assert owner.post(endpoint, json=pinned).status_code == 200
     store.objects[signed[-1][0]] = b"same object updated"
+    assert owner.post(endpoint, json=pinned).status_code == 409
     assert owner.post(endpoint, json={"revision": grant["revision"]}).status_code == 409
     assert owner.post(endpoint, json={}).json()["revision"] != grant["revision"]
     row.deleted_at = auth.now()

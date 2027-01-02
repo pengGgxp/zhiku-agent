@@ -52,6 +52,7 @@ from .identity.email_auth import router as email_auth_router
 from .identity.wechat_auth import router as wechat_auth_router
 from .images.routes import router as image_tasks_router
 from .audio.routes import router as audio_router
+from .workbench.routes import router as workbench_router
 from .images.studio import router as image_studio_router
 from .videos.studio import router as video_studio_router
 from .knowledge.ingestion import failures as document_failures
@@ -252,6 +253,7 @@ app.include_router(plugin_mcp_setup_router)
 app.include_router(suggestions_router)
 app.include_router(image_tasks_router)
 app.include_router(audio_router)
+app.include_router(workbench_router)
 app.include_router(image_studio_router)
 app.include_router(video_studio_router)
 app.include_router(cloud_computer_router)

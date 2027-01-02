@@ -19,8 +19,10 @@ def submit(db, access, payload, *, runtime, agent_tool_execution_id=None, check_
         return {"error": "请从会话发起视频生成"}
     if check_active:
         check_active()
+    from app.workbench.contracts import generation_target
+    target = generation_target(db, access, runtime, agent_tool_execution_id, "video")
     return service.create(db, access, payload, f"agent:{agent_tool_execution_id}",
-                          agent_tool_execution_id, runtime.request_id)
+                          agent_tool_execution_id, runtime.request_id, target=target)
 
 
 def declarations(db, access):

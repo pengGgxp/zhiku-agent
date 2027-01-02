@@ -802,3 +802,13 @@ def test_rename_and_validation(client):
     assert http.patch(f"/conversations/{id}", json={"title": "  "}).status_code == 422
     assert http.post(f"/conversations/{id}/messages", json={"request_id": str(uuid4()), "query": "  "}).status_code == 422
     assert http.get(f"/conversations/{id}").json()["messages"] == []
+
+
+def test_deleted_work_does_not_block_chat(client):
+    http, _, captured = client
+    conversation = create(http, [])
+    ref = dict(kind="video", work_id=str(uuid4()), version=1)
+    events, _ = turn(http, conversation["id"], "你好", work_reference=ref)
+    assert events[-1][1]["status"] == "completed"
+    assert ref["work_id"] not in str(captured)
+    assert "work_reference" not in http.get(f"/conversations/{conversation['id']}").json()["messages"][0]

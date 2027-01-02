@@ -1,4 +1,4 @@
-"""聊天与资源库共用的私有分片上传。"""
+"""聊天、工作台与文件目录共用的私有分片上传。"""
 import hashlib
 import mimetypes
 from datetime import timedelta
@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from app.conversations import attachments
+from app.files.business import PRIVATE_UPLOADS
 from app.files import mutations, operations as ops, quotas, shared, workspace
 from app.identity.auth import aware, get_access, now
 from app.infra.db import get_db
@@ -23,7 +24,7 @@ router = APIRouter(prefix="/file-uploads", tags=["file-uploads"])
 class UploadInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_id: UUID
-    source: Literal["chat_upload", "resource_upload", "audio_transcription"]
+    source: Literal["chat_upload", "resource_upload", *PRIVATE_UPLOADS]
     filename: str = Field(min_length=1, max_length=255)
     size_bytes: int = Field(gt=0, strict=True)
     directory: str = ""
@@ -55,9 +56,10 @@ def reserve(db, access, row, *, keep_both=False):
     limit = quotas.settings(db).upload_limit_bytes
     if row.size_bytes > limit:
         raise HTTPException(413, f"单个文件不能超过 {limit // quotas.MIB} MiB")
-    if row.source == "audio_transcription":
-        if row.size_bytes > 2 * 1024**3:
-            raise HTTPException(413, "录音不能超过 2 GB")
+    if row.source in PRIVATE_UPLOADS:
+        _, maximum, error = PRIVATE_UPLOADS[row.source]
+        if row.size_bytes > maximum:
+            raise HTTPException(413, error)
         quotas.check_capacity(db, access.user_id, row.size_bytes, exclude_key=row.object_key)
         row.reserved_bytes, row.state = row.size_bytes, "uploading"
         return row.object_key
@@ -129,8 +131,9 @@ def start(payload: UploadInput, db=Depends(get_db), access=Depends(get_access)):
                 revision=payload.revision if payload.conflict == "replace" and payload.source == "resource_upload" else None,
                 object_key=f"accounts/{access.user_id}/file-uploads/{uuid4()}",
                 expires_at=now() + timedelta(hours=24))
-            if payload.source == "audio_transcription":
-                row.object_key = f"accounts/{access.user_id}/business/audio/{uuid4()}"
+            if payload.source in PRIVATE_UPLOADS:
+                domain, _, _ = PRIVATE_UPLOADS[payload.source]
+                row.object_key = f"accounts/{access.user_id}/business/{domain}/{uuid4()}"
             reserve(db, access, row, keep_both=payload.conflict == "keep_both")
             store = ops.storage(db)
             key = row.object_key
@@ -176,9 +179,13 @@ def publish(db, access, row):
     if not head or int(head["Content-Length"]) != row.size_bytes:
         raise HTTPException(409, "文件大小已变化，请重新选择文件")
     name = PurePosixPath(row.path).name
-    if row.source == "audio_transcription":
-        # 任务接管前保留预占，未提交的录音由过期上传清理。
+    if row.source in PRIVATE_UPLOADS:
+        # 任务接管前保留预占，未提交的素材由过期上传清理。
         row.state, row.result = "sealed", {"upload_id": str(row.id)}
+        if row.source.endswith("_asset"):
+            from app.files.assets import sealed
+            row.result = sealed(row, PRIVATE_UPLOADS[row.source][0]).view()
+            row.revision = head.get("ETag")
         db.commit()
         return row.result
     kind = mimetypes.guess_type(name)[0] or "application/octet-stream"

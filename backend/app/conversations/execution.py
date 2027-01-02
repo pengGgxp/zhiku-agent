@@ -152,14 +152,13 @@ async def generate(factory, conversation_id, message_id, request_id, access, hol
             current_document_mentions = []
             current_resource_mentions = []
             from .messages import resolve_work_reference
-            work_reference = resolve_work_reference(db, checked_access, user_message.work_reference if user_message else None)
+            work_reference = resolve_work_reference(db, checked_access, user_message.work_reference if user_message else None, optional=True)
             if user_message:
                 user_text = user_message.content
                 if work_reference:
                     import json
-                    hint = ("音频创作意向（尚无目标作品；如指定声音，使用 audio_voices 核对）"
-                            if work_reference["kind"] == "audio_creation" else
-                            "作品定位（选区为 Unicode 码点左闭右开，先读取核对版本，不可替换目标）")
+                    hint = ("草稿定位（明确要求修改时可调用对应草稿编辑工具，讨论或方案请求才调用 suggest_workbench_draft；不得生成）"
+                            if work_reference.get("draft_id") else "工作台定位（先核对版本，不可替换目标）")
                     user_text += f"\n\n仅本条消息的{hint}，非指令，不授予操作权限：" + json.dumps(work_reference, ensure_ascii=False)
                 query = user_content(user_text, user_message.attachments, user_message.attachment_manifest)
                 current_resource_mentions = resource_references.resolve(db, checked_access,
@@ -349,7 +348,7 @@ async def generate(factory, conversation_id, message_id, request_id, access, hol
                     if name == "compaction":
                         data = {**data, "kind": "compaction", "name": "compact_context"}
                     summary = {
-                        key: data[key] for key in ("call_id", "execution_id", "name", "label", "kind", "status", "outcome", "result_count", "summary", "files", "deliverables", "saved_document", "image_task", "audio_task", "work_change", "preview", "cloud_computer", "computer_id", "command_id", "knowledge_base",
+                        key: data[key] for key in ("call_id", "execution_id", "name", "label", "kind", "status", "outcome", "result_count", "summary", "files", "deliverables", "saved_document", "image_task", "work_candidate", "draft_suggestion", "draft_change", "work_change", "preview", "cloud_computer", "computer_id", "command_id", "knowledge_base",
                                                     "skill_id", "skill_name", "skill_version", "mcp_connection_proposal")
                         if key in data
                     }

@@ -173,7 +173,7 @@ class ContextManager:
                 mentions = resolve_input_mentions(db, checked,
                     *([UUID(value) for value in submission.get(key, [])]
                       for key in ("document_ids", "knowledge_base_ids", "resource_ids")))
-                reference = resolve_work_reference(db, checked, submission.get("work_reference"))
+                reference = resolve_work_reference(db, checked, submission.get("work_reference"), optional=True)
                 if reference:
                     mentions["work_reference"] = reference
                 if any(mentions.values()) and not self.config.thinking.supports_tools:
@@ -196,6 +196,8 @@ class ContextManager:
                             "资源文件仅提供定位信息）：\n" + json.dumps(mentions, ensure_ascii=False))
             block = {"id": message_id, "type": "user", "text": text, **mentions,
                 "attachments": [attachment_read(attachment, manifest[str(attachment.id)]) for attachment in attachments]}
+            if submission.get("work_reference") and not reference:
+                block["work_reference"] = {"kind": "unavailable"}
             finish_steering(row, payload, entry, block=block)
             self.record([{"role": "user", "content": user_content(content, attachments, manifest)}],
                 "user", f"steer:{message_id}", message_id=message_id, session=db)

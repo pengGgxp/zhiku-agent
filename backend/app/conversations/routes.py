@@ -610,8 +610,8 @@ def send(conversation_id: UUID, payload: TurnRequest, db: Session = Depends(get_
     resource_ids = ([UUID(item["id"]) for item in resource_mentions] if retry
         else list(dict.fromkeys(payload.resource_ids)))
     checked_access = access.revalidate(db)
-    work_reference = resolve_work_reference(db, checked_access,
-        (previous_user.work_reference if previous_user else None) if retry else payload.work_reference)
+    requested_work = (previous_user.work_reference if previous_user else None) if retry else payload.work_reference
+    work_reference = resolve_work_reference(db, checked_access, requested_work, optional=True)
     current_mentions = resolve_input_mentions(db, checked_access, mention_ids, knowledge_base_mention_ids,
         resource_ids, skip_unavailable=bool(retry))
     saved_mentions = ({"document_mentions": document_mentions, "knowledge_base_mentions": knowledge_base_mentions,
@@ -689,7 +689,7 @@ def send(conversation_id: UUID, payload: TurnRequest, db: Session = Depends(get_
     user_message = ChatMessage(
         conversation_id=conversation.id, sequence=next_sequence - 2,
         role="user", content=query, attachments=attachments, attachment_manifest=manifest,
-        work_reference=work_reference,
+        work_reference=work_reference if work_reference or requested_work is None else {"kind": "unavailable"},
         **saved_mentions,
     )
     db.add(user_message)

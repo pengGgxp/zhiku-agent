@@ -208,3 +208,37 @@ def test_postgres_bigint_and_duplicate_completion(auth_postgres, store, monkeypa
     with Session(auth_postgres) as db:
         for model in (WorkspaceFile, WorkspaceFileVersion, ChatAttachment):
             assert db.scalars(select(model.size_bytes).where(model.account_id == access.user_id)).all() == [size]
+
+@pytest.mark.parametrize("kind", ["image", "video"])
+def test_private_media_upload_and_release(accounts, store, kind, monkeypatch):
+    (owner, other, _), db = accounts
+    register(owner)
+    register(other, "peer@example.org")
+    monkeypatch.setattr("app.infra.storage.delete_object", store.delete)
+    store.read_url = lambda *_a, **_kw: "https://example.invalid/local-test"
+    data = payload(filename="frame.png", source=kind + "_asset")
+    root = f"/file-uploads/{data['request_id']}"
+    assert owner.post("/file-uploads", json=data).is_success
+    row = db.get(FileUpload, UUID(data["request_id"]))
+    store.upload_part(row.object_key, row.multipart_id, 1, b"hello")
+    file = owner.post(root + "/complete").json()
+    assert owner.get(root).json()["state"] == "sealed"
+    assert other.get(file["download_url"]).status_code == 404
+    assert file["revision"].startswith(f"wb:{kind}:")
+    ref = {k: file[k] for k in ("id", "version", "revision")}
+    state = {"prompt": ""}
+    if kind == "image":
+        state["refs"] = [dict(ref, name="frame.png")]
+    else:
+        state["assets"] = {"首帧": dict(ref, path="frame.png", content_type="image/png")}
+    base = f"/workbench/{kind}/works"
+    work = owner.post(base, json={"title": "草稿", "state": state})
+    assert work.status_code == 201, work.text
+    assert owner.get(root).json()["state"] == "completed"
+    assert quotas.inventory(db, row.account_id)["used_bytes"] == 5
+    assert db.scalar(select(WorkspaceFile)) is None
+    url = file["download_url"].replace("/download", "/preview-access")
+    assert owner.post(url, json={"file_revision": file["revision"]}).is_success
+    assert owner.post(url, json={"file_revision": "old"}).status_code == 409
+    assert owner.delete(f"{base}/{work.json()['work_id']}?version=1").is_success
+    assert not store.objects

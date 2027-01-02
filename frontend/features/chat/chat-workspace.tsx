@@ -35,7 +35,7 @@ import { generationPhase } from "./generation-phase";
 import { WorkspaceNavigation, useWorkspaceInspector } from "../workspace/workspace-shell";
 import { WorkSurface, useWorkSurface } from "../workspace/work-surface";
 import { latestWorkChange, type WorkMention } from "../workspace/work-reference";
-import { audioHomeTab, audioWork } from "../audio/handoff";
+import { candidateOf, newWork, restoreWork, workLabel, workTab } from "../workspace/work-registry";
 import { WorkspaceHeader, WorkspaceSkeleton } from "../workspace/workspace-header";
 import { useUiStore } from "../workspace/ui-store";
 import { AnimatePresence, Motion, springPress, springToast } from "../../components/ui/motion";
@@ -146,8 +146,7 @@ export function ChatWorkspace({
   const account = session.user.id;
   const surface = useWorkSurface(workScope(conversationId) + (assist ?? ""),
     !reader && conversationId ? `work-scene:${account}:${conversationId}` : "",
-    item => item.kind === "audio" ? audioWork(account, item.id)
-      : item.kind === "audio-home" ? audioHomeTab(account, item.id) : undefined);
+    item => restoreWork(account, item));
   const workOpen = !!surface.work && surface.layout !== "chat";
   useLayoutEffect(() => {
     if (!workOpen) return;
@@ -168,7 +167,8 @@ export function ChatWorkspace({
     ? latestWorkChange(surface.work, conversation.messages) : undefined, [conversation, conversationId, surface.work]);
   const taskId = useMemo(() => surface.work && conversation?.id === conversationId
     ? conversation.messages.flatMap(message => message.tool_events ?? [])
-      .findLast(event => event.audio_task?.work_id === surface.work?.id)?.audio_task?.task_id
+      .filter(event => event.status === "completed").map(candidateOf)
+      .findLast(item => item && item.kind === surface.work?.kind && item.work_id === surface.work?.id)?.task_id
     : undefined, [conversation, conversationId, surface.work]);
   const [manualChoice, setDraftExtensions] = useState<DraftExtensionSelection | null>(null);
   const [question, setQuestion] = useState("");
@@ -260,7 +260,7 @@ export function ChatWorkspace({
   function restoreHeld(entries: HeldInput[], prepend = false) {
     const first = entries[0]?.workReference;
     setMention(first && entries.every(item => JSON.stringify(item.workReference) === JSON.stringify(first))
-      ? { reference: first, label: first.kind === "audio" ? "音频作品" : first.mode } : undefined);
+      ? { reference: first, label: workLabel(first) } : undefined);
     const draft = liveDraft.current;
     const { text, mentions } = mergeHeldText(draft, entries, prepend);
     liveDraft.current = { ...draft, text, mentions };
@@ -469,6 +469,14 @@ export function ChatWorkspace({
     }
     setChoosing(false);
     setMention(draft?.mention);
+    if (assist) {
+      const key = `work-assist:${account}:${assist}`;
+      const handoff = sessionStorage.getItem(key);
+      if (handoff) {
+        const tab = restoreWork(account, JSON.parse(handoff));
+        if (tab) surface.open(tab);
+      }
+    }
     liveDraft.current = { text, mentions, mention: draft?.mention,
       attachments: Array.isArray(draft?.attachments) ? draft.attachments : [],
       scroll: draft?.scroll ?? 0, follow: draft?.follow ?? true };
@@ -882,8 +890,9 @@ export function ChatWorkspace({
           if (!reader && name === "tool_result") {
             const event = data as ToolEvent;
             const created = event.work_change;
-            if (event.status === "completed" && created?.kind === "audio" && created.created) {
-              surface.open(audioWork(account, created.work_id));
+            if (event.status === "completed" && created?.created) {
+              const tab = workTab(account, created);
+              if (tab) surface.open(tab);
             }
           }
           if (name === "submitted") {
@@ -1165,7 +1174,7 @@ export function ChatWorkspace({
           router.push(`/?conversation=${encodeURIComponent(id)}`, { scroll: false });
         } catch (error) { report(error); }
       }}/>}
-      <WorkSurface newTab={() => surface.open(audioHomeTab(account, crypto.randomUUID()))}
+      <WorkSurface newTab={() => surface.open(newWork(account, surface.work?.kind))}
         surface={{ ...surface, change, taskId, embedded: !!reader, mention: (value, text) => {
         if (text) setQuestion(old => [old, text].filter(Boolean).join("\n\n"));
         setMention(value);
@@ -1240,7 +1249,7 @@ export function ChatWorkspace({
             message.request_id === item.turn && message.display_blocks?.some(block => block.type === "user" && block.id === item.id))),
             ...heldInputs.filter(item => !item.turn)].map(item => {
             const ref = item.workReference;
-            const summary = [ref?.kind === "audio" ? `作品 v${ref.version}` : ref?.mode, item.text, ...(item.attachments ?? []).map(attachment => attachment.filename)].filter(Boolean).join(" · ");
+            const summary = [ref && ("work_id" in ref ? `作品 v${ref.version}` : workLabel(ref)), item.text, ...(item.attachments ?? []).map(attachment => attachment.filename)].filter(Boolean).join(" · ");
             const requireTools = webMode === "on" || hasSelectedExtensions(selectedExtensions) || !!item.mentions?.length;
             const mediaError = !item.turn && selectedModel?.available
               ? webUnavailableError || planAttachments(item.attachments ?? [], selectedModel, requireTools).error : "";
@@ -1277,8 +1286,8 @@ export function ChatWorkspace({
             }}
           >
             {mention && target && <div className="work-reference">
-              {target.kind === "audio" ? <button type="button" className="text-button" title={mention.label}
-                onClick={() => surface.open(audioWork(account, target.work_id, target.segment, target.task_id))}>
+              {"work_id" in target ? <button type="button" className="text-button" title={mention.label}
+                onClick={() => { const tab = workTab(account, target); if (tab) surface.open(tab); }}>
                 <span>{mention.label}</span> · v{target.version}</button> :
                 <span className="audio-intent" title={mention.label}>{mention.label}</span>}
               <button type="button" aria-label="取消本条消息的作品引用" onClick={() => setMention(undefined)}><X size={14}/></button>

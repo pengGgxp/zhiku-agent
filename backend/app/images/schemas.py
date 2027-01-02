@@ -1,12 +1,15 @@
 """图片任务与管理接口的请求模型。"""
 from uuid import UUID
 
+from app.workbench.contracts import Target
+
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class Reference(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: UUID
+    revision: str | None = Field(default=None, min_length=1, max_length=256)
     version: int = Field(ge=1, strict=True)
 
 
@@ -51,6 +54,7 @@ class StudioItem(StudioQuote):
 
 
 class StudioBatch(BaseModel):
+    target: Target | None = None
     model_config = ConfigDict(extra="forbid")
     idempotency_key: UUID
     items: list[StudioItem] = Field(min_length=1, max_length=8)

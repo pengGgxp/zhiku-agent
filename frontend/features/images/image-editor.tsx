@@ -20,7 +20,7 @@ const handles = { cornerColor: "#fff", cornerStrokeColor: "#333", borderColor: "
 
 type Props = {
   replace: (file: File) => void;
-  source: File | { id: string; name: string; version: number };
+  source: File | { id: string; name: string; version: number; revision?: string };
   account: string; close: () => void; canUse: boolean;
   save: (file: File, use: boolean) => Promise<void>;
 };
@@ -90,7 +90,7 @@ export default function ImageEditor({ source, account, close, save, canUse, repl
     let src = "";
     async function load() {
       const blob = source instanceof File ? source : await new FileReaderSession(
-        { type: "resource", id: source.id, name: source.name }, account, controller.signal).read();
+        { type: "resource", id: source.id, name: source.name, fileRevision: source.revision }, account, controller.signal).read();
       controller.signal.throwIfAborted();
       if (!["image/png", "image/jpeg", "image/webp"].includes(blob.type)) throw Error("请选择 PNG、JPEG 或 WebP 图片");
       src = URL.createObjectURL(blob);

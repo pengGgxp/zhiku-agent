@@ -80,13 +80,15 @@ def batch_rows(db, access, keys):
 
 
 @router.get("/batches")
-def history(offset: int = 0, db=Depends(get_db), access=Depends(get_access)):
+def history(offset: int = 0, db=Depends(get_db), access=Depends(get_access), work_id: UUID | None = None):
     """按整批分页，避免截断同一批中的作品。"""
     if offset < 0:
         raise HTTPException(422, "历史位置无效")
     first = studio_rows(access).where(or_(ImageTask.idempotency_key.like("studio:%:0"),
         ImageTask.agent_tool_execution_id.is_not(None))).order_by(
         ImageTask.created_at.desc(), ImageTask.id.desc()).offset(offset).limit(21)
+    if work_id:
+        first = first.where(ImageTask.workbench_work_id == work_id)
     heads = db.execute(first.with_only_columns(ImageTask.idempotency_key, ImageTask.agent_tool_execution_id)).all()
     keys = [tasks.batch_key(row) for row in heads[:20]]
     rows = batch_rows(db, access, keys) if keys else []
@@ -128,4 +130,4 @@ def submit(payload: StudioBatch, db=Depends(get_db), access=Depends(get_access))
     digest = sha256(payload.model_dump_json().encode()).hexdigest()
     items = [(ImageInput(operation=item.operation, **item.model_dump(exclude={"confirmed_credits"})),
               Decimal(item.confirmed_credits)) for item in payload.items]
-    return [board_item(row) for row in tasks.admit(db, access, items, key, digest, studio=True)]
+    return [board_item(row) for row in tasks.admit(db, access, items, key, digest, studio=True, target=payload.target)]

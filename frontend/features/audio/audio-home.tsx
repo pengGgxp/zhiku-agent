@@ -10,6 +10,7 @@ import { ChoiceMenu } from "../../components/ui/choice-menu";
 import { useRouter } from "next/navigation";
 import { Dialog } from "../../components/ui/dialog";
 import { stageWork, type WorkMention } from "../workspace/work-reference";
+import { useDraftAssist } from "../workspace/draft-assist";
 import { useWorkspaceWork } from "../workspace/work-surface";
 import { WorkspaceHeader } from "../workspace/workspace-header";
 import { audioWork } from "./handoff";
@@ -140,6 +141,8 @@ export function AudioHome({ account, initial = 0, tabId, workId }: { account: st
   const model = library?.models.find(m => m.id === voice?.settings.model_id && selected?.models[m.id] && selected.models[m.id] !== "register");
   const price = speechPrice(model);
   const text = drafts[mode] ?? "";
+  const [proposal, suggest] = useState<string>();
+  const draft = useDraftAssist(account, "audio", JSON.stringify([key, workId, mode, text, voice, rate]), suggest);
   const limit = Array.from(text).length > 50000;
   async function generate() {
     if (!voice || !model || !price || limit || !text.trim()) return;
@@ -214,13 +217,19 @@ export function AudioHome({ account, initial = 0, tabId, workId }: { account: st
         setVoice(next);
         remember(drafts,mode,next);
       }}
-      actions={<button disabled={busy} onClick={()=>assist({
+      actions={<button disabled={busy} onClick={()=>draft.assist({
         label:[modes[mode/2].title,mode===0?voice?.name:undefined].filter(Boolean).join(" · "),
         reference:{kind:"audio_creation",mode:mode===2?"多人对白":"文字配音",voice_id:mode===0?voice?.settings.voice_id:undefined},
       },text)}><MessageCirclePlus size={16}/>Agent 协助</button>}
       submit={mode ? <button className="sound-primary" disabled={busy || !text.trim()} onClick={create}>分配角色<ArrowRight size={16}/></button> :
         <button className="sound-primary" disabled={busy || !price || !text.trim() || limit} onClick={generate}>
           <AudioLines size={17}/>生成配音</button>}/>}
+    {draft.error && <p role="alert">{draft.error}</p>}
+    {proposal && mode !== 4 && <section className="voice-suggestion">
+      <strong>Agent 建议</strong><p style={{ whiteSpace: "pre-wrap" }}>{proposal}</p>
+      <button onClick={() => suggest(undefined)}>忽略</button>
+      <button disabled={busy || Array.from(proposal).length > 50000} onClick={() => { update(proposal); suggest(undefined); }}>采用建议</button>
+    </section>}
     {!!items.length && <div className="sound-row sound-recent"><h2>继续创作</h2>
       <button onClick={() => change(1)}>全部作品<ArrowRight size={15}/></button></div>}</>}
     {screen===1 && <><div className="sound-row"><h1>我的作品</h1><button className="sound-primary" onClick={() => change(0)}><Plus size={17}/>新建作品</button></div>

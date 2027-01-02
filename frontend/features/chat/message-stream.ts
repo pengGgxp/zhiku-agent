@@ -59,7 +59,8 @@ export function applyMessageEvent(message: Message, requestId: string, name: str
     const tools = message.tool_events ?? [];
     const existing = tools.find(tool => tool.call_id === update.call_id);
     if (existing?.work_change && update.work_change &&
-        existing.work_change.version >= update.work_change.version) return message;
+        (existing.work_change.kind !== update.work_change.kind || existing.work_change.work_id !== update.work_change.work_id ||
+         existing.work_change.version >= update.work_change.version)) return message;
     if (existing && !["waiting", "running"].includes(existing.status) &&
         ["waiting", "running"].includes(update.status)) return message;
     const next = { ...existing, ...update, ...(name === "compaction" ? { kind: "compaction", name: "compact_context" } : {}) };

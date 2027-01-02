@@ -7,7 +7,7 @@ import { activityItem, processBlocks, type DisplayBlock } from "./conversation-d
 import { AnswerMarkdown } from "./answer-markdown";
 import { ConversationActivity } from "./conversation-activity";
 import { ConversationThinking } from "./conversation-thinking";
-import { AudioResults } from "../audio/handoff";
+import { WorkResults } from "../workspace/work-registry";
 
 function questionText(text: string, mentions: PositionedMention[]) {
   if (!text) return null;
@@ -25,7 +25,7 @@ export function QuestionContent({ message }: { message: Message }) {
   return (
     <div className="user-message-bubble-group">
       <MessageAttachments items={message.attachments} />
-      {message.work_reference && <AudioResults reference={message.work_reference}/>}
+      {message.work_reference && <WorkResults reference={message.work_reference}/>}
       {message.content ? (
         <div className="user-message-bubble">
           {questionText(message.content, storedMentions(message))}
@@ -45,7 +45,7 @@ export function AnswerContent({ message, conversationId, openCitation }: {
       if (block.type === "text") return <AnswerMarkdown key={block.id} message={message} text={block.text} onCitation={(citation) => openCitation(citation, message.id)} />;
       if (block.type === "user") return <div key={block.id} className="turn-steering">
         <span className="answer-label">你</span><MessageAttachments items={block.attachments} />
-          {block.work_reference && <AudioResults reference={block.work_reference}/>}
+          {block.work_reference && <WorkResults reference={block.work_reference}/>}
         {questionText(block.text, storedMentions(block))}
       </div>;
       const thinking = (detail: Extract<DisplayBlock, { type: "thinking" }>) =>

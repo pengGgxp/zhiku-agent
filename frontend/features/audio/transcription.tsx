@@ -91,7 +91,7 @@ export function Transcribe({account, open, busy, setBusy}: {
         <small>MP3、WAV、M4A、AAC、FLAC、OGG、Opus · 最大 2 GB</small>
         <div className="sound-row">
           <button onClick={()=>input.current?.click()}><Upload size={16}/>上传录音</button>
-          <button onClick={()=>setPicker(true)}><Folder size={16}/>从资源库选择</button>
+          <button onClick={()=>setPicker(true)}><Folder size={16}/>从已有文件选择</button>
         </div>
       </>}
     </div>

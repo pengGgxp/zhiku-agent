@@ -40,8 +40,10 @@ def collect(db, access):
     from app.audio.tools import declarations as audio_declarations
     from app.videos.tools import declarations as videos
 
+    from app.workbench.registry import declarations as workbench
+
     result = {}
-    for provider in (declarations, audio_declarations, videos):
+    for provider in (declarations, audio_declarations, videos, workbench):
         for tool in provider(db, access):
             if tool.name in result:
                 raise ValueError(f"业务工具名称重复：{tool.name}")

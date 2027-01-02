@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Dialog } from "../../components/ui/dialog";
 import { directUpload, discardUpload } from "../resources/direct-upload";
 
-export type Resource = { id: string; version: number; name: string };
+export type Resource = { id: string; version: number; revision?: string; name: string };
 export type UploadResult = Resource | "failed" | "retrying";
 type Local = { key: string; file: File };
 export type Reference = (Resource & { local?: Local; failed?: false }) |
@@ -12,7 +12,7 @@ export function isReady(ref: Reference): ref is Resource {
   return !!ref.id?.trim() && typeof ref.version === "number" && Number.isSafeInteger(ref.version) && ref.version > 0;
 }
 
-const target = { source: "resource_upload", directory: "", conflict: "keep_both" } as const;
+const target = { source: "image_asset", directory: "", conflict: "keep_both" } as const;
 
 export function LocalReference({ local, account, finish }: {
   local: Local; account: string; finish: (key: string, result: UploadResult) => void;
@@ -38,10 +38,10 @@ export function LocalReference({ local, account, finish }: {
     async function upload() {
       if (signal.aborted) return;
       try {
-        const saved = await directUpload<{ id: string; version: number; path: string }>(file, account, target, signal,
+        const saved = await directUpload<{ id: string; version: number; revision: string; path: string }>(file, account, target, signal,
           bytes => setStatus(`上传中 ${Math.floor(bytes * 100 / file.size)}%`), () => setStatus("正在确认"));
         if (signal.aborted) return;
-        const resource = { id: saved.id, version: saved.version, name: saved.path.split("/").at(-1) || file.name };
+        const resource = { id: saved.id, version: saved.version, revision: saved.revision, name: saved.path.split("/").at(-1) || file.name };
         if (!isReady(resource)) throw Error();
         finish(key, resource);
         setStatus("已就绪");

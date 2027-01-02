@@ -12,6 +12,7 @@ export type WorkspaceWork = {
   id: string;
   title: string;
   editor: ReactNode;
+  keepMounted?: boolean;
   icon?: ReactNode;
 };
 
@@ -159,7 +160,10 @@ export function WorkSurface({ surface, children, starting, running, newTab }: {
         }}/>}
       {work && <section className="work-editor" hidden={layout === "chat"} aria-label={work.title}>
         {layout !== "chat" && toolbar}
-        <div key={key} className="work-body">{work.editor}</div>
+        {surface.tabs.map((tab, index) => index === surface.active || tab.keepMounted ?
+          <div key={JSON.stringify([tab.kind, tab.id])} hidden={index !== surface.active} className="work-body">
+            {tab.editor}
+          </div> : null)}
       </section>}
     </div>
   </WorkContext.Provider>;

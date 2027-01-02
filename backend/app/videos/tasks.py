@@ -1,15 +1,15 @@
 """每轮只推进一个阶段，重派不能再次创建上游视频。"""
 import logging
 from datetime import timedelta
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import httpx
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from app.files.cache import read_bytes
+from app.files.cache import read_bytes, read_stream
 from app.files.operations import workspace_lock
-from app.files.workspace import stage_generated_file
+from app.files.assets import output
 from app.identity.auth import Access, aware, now
 from app.infra.db import SessionLocal
 from app.infra.storage import delete_object
@@ -53,7 +53,20 @@ def submit(db, row):
     source = None
     if pair := source_file(db, access, row.payload):
         resource, version = pair
-        source = (read_bytes(db, access, resource, version), version.content_type)
+        ref = row.payload.get("video") or row.payload.get("first_frame") or row.payload["reference_image"]
+        if row.payload.get("video"):
+            body = read_stream(db, access, resource, version, revision=ref["revision"])
+        else:
+            body = read_bytes(db, access, resource, version, revision=ref["revision"])
+        source = (body, version.content_type)
+    try:
+        return send(db, row, access, source)
+    finally:
+        if source and hasattr(source[0], "close"):
+            source[0].close()
+
+
+def send(db, row, access, source):
     # 读取素材可能提交事务；重新领取并持久化提交边界，再发送唯一一次 POST。
     row = db.get(VideoTask, row.id, populate_existing=True, with_for_update=True)
     if row.status != "queued":
@@ -71,12 +84,14 @@ def submit(db, row):
 
 
 def save(db, row, client, uploaded):
-    data = openai.content(client, row.upstream_request_id)
-    access = Access(row.account_id, row.session_hash).revalidate(db)
-    with workspace_lock(db, row.account_id):
-        row.resource = stage_generated_file(db, access, f"videos/{uuid4()}.mp4", data, "video/mp4", uploaded=uploaded)
-        settle(db, row, "completed")
-        db.commit()
+    stream, size, digest = openai.content(client, row.upstream_request_id)
+    with stream:
+        access = Access(row.account_id, row.session_hash).revalidate(db)
+        with workspace_lock(db, row.account_id):
+            row.resource = output(db, access, row, "video", f"videos/{row.id}.mp4", stream, size, digest,
+                                            "video/mp4", uploaded=uploaded)
+            settle(db, row, "completed")
+            db.commit()
 
 
 def run(identifier, factory=SessionLocal):

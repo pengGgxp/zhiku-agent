@@ -4,6 +4,7 @@ from base64 import b64encode
 
 import httpx
 
+from app.files.business import spool
 from app.files.workspace import MAX_BYTES
 from app.model_catalog.video import ADAPTERS, DEFAULT
 
@@ -77,11 +78,8 @@ def poll(client, identifier):
 def content(client: httpx.Client, identifier):
     with client.stream("GET", f"videos/{identifier}/content") as response:
         response.raise_for_status()
-        data = bytearray()
-        for part in response.iter_bytes(65536):
-            if len(data) + len(part) > MAX_BYTES:
-                raise ValueError("视频超出资源库文件大小限制")
-            data.extend(part)
-    if len(data) < 16 or data[4:8] != b"ftyp":
-        raise ValueError("未收到 MP4 文件")
-    return bytes(data)
+        def verify(stream, size):
+            if size < 16 or stream.read(8)[4:8] != b"ftyp":
+                raise ValueError("未收到 MP4 文件")
+
+        return spool(response.iter_bytes(65536), limit=MAX_BYTES, verify=verify)

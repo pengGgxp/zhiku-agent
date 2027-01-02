@@ -56,10 +56,9 @@ def build_tool_result(call, result, *, label, kind, activity):
             if call.name == PLUGIN_PREVIEW_TOOL and result.get("plugin_install_preview_id") else {}),
         **({"skill_id": result["id"], "skill_name": result["name"], "skill_version": result["version"]}
            if call.name in ("load_skill", "read_skill_resource") and result.get("id") else {})}
-    if call.name in ("edit_audio_segment", "save_audio_script") and record["status"] == "completed" and result.get("work_change"):
-        record["work_change"] = event["work_change"] = result["work_change"]
-    if (call.name in ("submit_audio", "control_audio", "inspect_audio") and result.get("work_id")
-            and result.get("task_id") and record["status"] == "completed"):
-        record["audio_task"] = event["audio_task"] = {
-            "work_id": result["work_id"], "task_id": result["task_id"]}
+    if record["status"] == "completed":
+        from app.workbench.contracts import event_fields
+        fields = event_fields(call.name, result)
+        record.update(fields)
+        event.update(fields)
     return record, event
