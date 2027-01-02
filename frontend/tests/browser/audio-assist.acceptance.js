@@ -310,12 +310,9 @@ async (page, base = "http://127.0.0.1:3286", samples = []) => {
   await screenshot("studio-mobile");
   await page.setViewportSize({width:1360,height:850});
   await button("Agent 协助 第 2 段").click();
-  await button("选择已有对话").click();
-  await page.locator("[data-search-result]").first().click();
   const input = page.getByRole("textbox", { name: "发送消息" });
-  await page.getByText("上一期的片头").waitFor();
   if (!await input.isVisible()) throw Error("交接后输入框未显示");
-  if (await input.inputValue() !== "未发的草稿") throw Error("未恢复会话草稿");
+  if (await button("选择已有对话").count()) throw Error("工作台仍要求先选择已有会话");
   await page.locator(".work-reference button").first().click();
   await button("树荫下的城市").waitFor();
   await button("打开音频作品").click();

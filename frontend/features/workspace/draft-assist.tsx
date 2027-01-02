@@ -1,8 +1,7 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useAuth } from "../auth/session";
-import { acceptsSuggestion, stageWork, type Suggestion, type WorkMention } from "./work-reference";
+import { useLayoutEffect, useRef, useState } from "react";
+import { acceptsSuggestion, stageWork, type WorkMention } from "./work-reference";
 import { useWorkspaceWork } from "./work-surface";
 
 function channel(account: string, kind: string, id: string) {
@@ -64,25 +63,3 @@ export function useDraftAssist(account: string, kind: string, snapshot: string, 
   return { assist, error, id };
 }
 
-export function DraftSuggestion({ value, label }: { value: Suggestion; label: string }) {
-  const { session } = useAuth();
-  const [status, setStatus] = useState("");
-  const cleanup = useRef<() => void>(() => {});
-  useEffect(() => () => cleanup.current(), []);
-  function send() {
-    if (!crypto.randomUUID || !window.BroadcastChannel) return setStatus("当前浏览器无法送回，请复制建议。");
-    cleanup.current();
-    const key = crypto.randomUUID();
-    const port = channel(session.user.id, value.kind, value.draft_id);
-    const timer = setTimeout(() => { port.close(); setStatus("原草稿已关闭或发生变化，可复制建议。"); }, 3000);
-    cleanup.current = () => { clearTimeout(timer); port.close(); };
-    port.onmessage = ({ data }) => {
-      if (data?.received !== key) return;
-      cleanup.current();
-      setStatus(`已送回${label}，请在原页面确认采用。`);
-    };
-    setStatus("正在送回…");
-    port.postMessage({ ...value, key });
-  }
-  return <div className="audio-answer"><button onClick={send}>带回{label}</button><small role="status">{status}</small></div>;
-}

@@ -31,7 +31,7 @@ async (page, base = 'http://127.0.0.1:3320', api = 'http://127.0.0.1:8320') => {
       results.push('图片候选、交付和已保存作品协作');
     }
   }
-  for (const [kind,label,title] of [['audio','文字配音','文字配音'],['image','画面描述','图片作品'],['video','视频描述','视频作品']]) {
+  for (const [kind,label] of [['audio','文字配音'],['image','画面描述'],['video','视频描述']]) {
     await page.goto(`${base}/${kind}-studio`);
     const text=page.getByLabel(label,{exact:true});
     await text.fill('原稿');
@@ -42,24 +42,10 @@ async (page, base = 'http://127.0.0.1:3320', api = 'http://127.0.0.1:8320') => {
     }
     const input=chat.getByLabel('发送消息',{exact:true}).first();
     await input.fill('建议测试'); await input.press('Enter');
-    await button(`带回${title}`,chat).click({timeout:16000});
-    await button('采用建议').waitFor({timeout:5000});
-    if(await text.inputValue()!=='原稿')throw Error('原稿被覆盖');
-    await button('采用建议').click();
-    if(await text.inputValue()!=='云海上的山峰')throw Error('未采用建议');
+    await page.getByText('建议测试',{exact:true}).waitFor({timeout:16000});
+    if(await button('带回图片作品',chat).count() || await button('采用建议',chat).count()) throw Error('讨论结果仍要求二次带回');
     if (kind==='audio') await chat.close();
-    else {
-      await button('撤回').click();
-      if(await text.inputValue()!=='原稿') throw Error('未撤回');
-      await text.fill('新稿');
-      await button(`带回${title}`).click();
-      await page.getByText(/原草稿已关闭或发生变化/).waitFor({timeout:6000});
-      if(await button('采用建议').count())throw Error('迟到的建议仍可采用');
-      await button('新建标签').click();
-      await page.locator('.work-tabs > div').first().locator('button').first().click();
-      if(await page.locator('.work-body:not([hidden])').getByLabel(label,{exact:true}).inputValue()!=='新稿') throw Error('切换丢失修改');
-    }
-    results.push(kind+' 草稿协作');
+    results.push(kind+' 讨论结果直接留在当前线程');
   }
   return results;
 }

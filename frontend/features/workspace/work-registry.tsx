@@ -5,7 +5,6 @@ import { Image, Film } from "lucide-react";
 import { audioHomeTab, audioWork, AudioResults } from "../audio/handoff";
 import { useAuth } from "../auth/session";
 import type { ToolEvent } from "../chat/conversation-display";
-import { DraftSuggestion } from "./draft-assist";
 import type { MessageReference, WorkReference } from "./work-reference";
 import { useWorkspaceWork, type WorkspaceWork } from "./work-surface";
 
@@ -78,16 +77,10 @@ export function WorkResults({ reference, events, preceding, text }: {
   if (!surface || surface.embedded) return null;
   const items = new Map<string, { kind: string; work_id: string }>();
   if (reference && "work_id" in reference) items.set(reference.kind + reference.work_id, reference);
-  const suggestions = [];
   for (const event of events ?? []) {
     if (event.status !== "completed") continue;
     const item = event.work_change ?? candidateOf(event);
     if (item) items.set(item.kind + item.work_id, item);
-    if (event.draft_suggestion) suggestions.push(event.draft_suggestion);
-  }
-  if (text && !suggestions.length && preceding && "draft_id" in preceding && preceding.draft_id) {
-    suggestions.push({ kind: preceding.kind.replace(/_creation$/, ""), draft_id: preceding.draft_id,
-      version: preceding.version ?? 1, text });
   }
   return <>{Array.from(registry, ([key, { Results }]) => Results && <Results key={key} events={events} reference={reference}/>)}
     {reference && reference.kind.endsWith("_creation") && !registry.get(reference.kind.replace(/_creation$/, ""))?.Results &&
@@ -97,7 +90,5 @@ export function WorkResults({ reference, events, preceding, text }: {
       return adapter && !adapter.Results && <div key={key} className="audio-answer"><button type="button"
         onClick={() => surface.open(adapter.open(session.user.id, item.work_id))}>打开{adapter.label}</button></div>;
     })}
-    {suggestions.map((item, index) => <DraftSuggestion key={index} value={item}
-      label={preceding ? workLabel(preceding) : registry.get(item.kind)?.label ?? "草稿"}/>)}
   </>;
 }

@@ -27,7 +27,7 @@ import type { Conversation } from "./conversation-types";
 import { useConversationHistory } from "./use-conversation-history";
 import { useConversationInspector } from "./conversation-inspector";
 import { ApiError, request, streamRequest } from "../../lib/http/api";
-import { ConversationSearch, InlineConversationTitle } from "./conversation-history";
+import { InlineConversationTitle } from "./conversation-history";
 import { useAuth } from "../auth/session";
 import { listPublicModels, type PublicModelList } from "../../lib/unified-models";
 import { ConversationNavigation, updateConversation } from "./conversation-navigation";
@@ -155,7 +155,6 @@ export function ChatWorkspace({
   }, [workOpen, inspector.setWorkOpen]);
   const [conversation, setConversation] = useState<Conversation | null>(null);
   const [mention, setMention] = useState<WorkMention>();
-  const [choosing, setChoosing] = useState(false);
   const transferTo = useRef<string | null>(null);
   useLayoutEffect(() => {
     if (!conversationId || transferTo.current !== conversationId) return;
@@ -467,7 +466,6 @@ export function ChatWorkspace({
         text += token + " ";
       }
     }
-    setChoosing(false);
     setMention(draft?.mention);
     if (assist) {
       const key = `work-assist:${account}:${assist}`;
@@ -1156,24 +1154,6 @@ export function ChatWorkspace({
         </Tooltip>
       } />
       </>}
-      {choosing && mention && <ConversationSearch libraries={libraries} recent={history.conversations} onClose={() => setChoosing(false)} onSelect={id => {
-        setChoosing(false);
-        try {
-          const key = draftPrefix + id;
-          const saved = JSON.parse(sessionStorage.getItem(key) || "{}");
-          if (saved.mention) throw Error("该对话草稿已引用其他作品，请先处理原引用。");
-          const merged = mergeHeldText({ text: saved.text ?? "", mentions: saved.mentions ?? [] },
-            [{ id, text: question, mentions: documentMentions }], false);
-          sessionStorage.setItem(key, JSON.stringify({ ...saved, ...merged, mention,
-            attachments: [...(saved.attachments ?? []), ...attachments.ready] }));
-          attachments.reset(false);
-          setQuestion("");
-          setDocumentMentions([]);
-          setMention(undefined);
-          transferTo.current = id;
-          router.push(`/?conversation=${encodeURIComponent(id)}`, { scroll: false });
-        } catch (error) { report(error); }
-      }}/>}
       <WorkSurface newTab={() => surface.open(newWork(account, surface.work?.kind))}
         surface={{ ...surface, change, taskId, embedded: !!reader, mention: (value, text) => {
         if (text) setQuestion(old => [old, text].filter(Boolean).join("\n\n"));
@@ -1291,9 +1271,6 @@ export function ChatWorkspace({
                 <span>{mention.label}</span> · v{target.version}</button> :
                 <span className="audio-intent" title={mention.label}>{mention.label}</span>}
               <button type="button" aria-label="取消本条消息的作品引用" onClick={() => setMention(undefined)}><X size={14}/></button>
-              {!conversationId && !conversation && <button type="button" className="text-button"
-                disabled={asking || attachments.blocked}
-                onClick={() => setChoosing(true)}>选择已有对话</button>}
             </div>}
             <DraftAttachments items={attachments.items} disabled={draftReferencesDisabled} modes={draftMedia.modes}
               onRemove={attachments.remove} onRetry={item => void attachments.retry(item)} />
