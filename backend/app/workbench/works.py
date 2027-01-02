@@ -10,7 +10,7 @@ from sqlalchemy import Text, cast, select, update
 from app.files import business
 
 from app.models import WorkbenchWork
-from .contracts import Draft, Reference, Target, change, message_target
+from .contracts import Draft, Reference, Target, change, draft_change, message_target, resolve
 
 
 class Save(BaseModel):
@@ -202,3 +202,11 @@ class Editing:
             return {"summary": "作品提示词未变化"}
         result = save(db, access, self.kind, Save(title=work.title, version=previous, state=state), state, work.id)
         return {"summary": "已更新作品提示词", "work_change": change(self.kind, result, previous_version=previous)}
+
+    def edit_creation_prompt(self, db, access, payload, *, runtime, agent_tool_execution_id=None, **_):
+        raw = message_target(db, access, runtime, agent_tool_execution_id)
+        if not raw or raw.get("kind") != f"{self.kind}_creation" or not raw.get("draft_id"):
+            raise HTTPException(409, "请先在当前消息引用要修改的草稿")
+        reference = resolve(db, access, raw)
+        text = self.suggestion(reference, payload.text)
+        return {"summary": "已更新草稿提示词", "draft_change": draft_change(self.kind, reference, text)}

@@ -35,6 +35,7 @@ class Collaboration:
     change_tools: tuple[str, ...] = ()
     candidate_tools: tuple[str, ...] = ()
     suggestion: Callable | None = None
+    draft_change_tools: tuple[str, ...] = ()
 
 
 def resolve(db, access, value, *, optional=False):
@@ -96,6 +97,10 @@ def change(kind, result, **fields):
     return {"kind": kind, "work_id": result["work_id"], "version": result["version"], **fields}
 
 
+def draft_change(kind, reference, text):
+    return {"kind": kind, "draft_id": reference["draft_id"], "version": reference.get("version", 1), "text": text}
+
+
 class Suggestion(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     text: str = Field(min_length=1, max_length=12000)
@@ -122,6 +127,8 @@ def event_fields(name, result):
     for kind, adapter in adapters().items():
         if name in adapter.change_tools and result.get("work_change", {}).get("kind") == kind:
             return {"work_change": result["work_change"]}
+        if name in adapter.draft_change_tools and result.get("draft_change", {}).get("kind") == kind:
+            return {"draft_change": result["draft_change"]}
         if name in adapter.candidate_tools and result.get("work_id") and result.get("task_id"):
             candidate = {"kind": kind, "work_id": result["work_id"], "task_id": result["task_id"]}
             if "work_version" in result:
@@ -138,7 +145,7 @@ def generation_target(db, access, runtime, execution_id, kind):
     if not raw:
         return None
     if raw.get("draft_id"):
-        raise HTTPException(409, "草稿仅接收建议，请先采用并确认生成")
+        raise HTTPException(409, "草稿尚未保存，不能提交生成任务")
     if raw.get("kind") == kind:
         return Reference.model_validate(resolve(db, access, raw))
     return None

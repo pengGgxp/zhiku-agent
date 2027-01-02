@@ -95,6 +95,21 @@ def test_agent_targets_only_bound_snapshot(accounts, kind):
     assert client.get(f"{base}/{b['work_id']}").json() == b
 
 
+@pytest.mark.parametrize("kind", ["image", "video"])
+def test_agent_updates_referenced_creation_draft(accounts, kind):
+    (client, _, _), db = accounts
+    register(client)
+    access = access_for(client, db)
+    reference = dict(kind=f"{kind}_creation", draft_id=str(uuid4()), version=1)
+    context = invocation(db, access, reference)
+    adapter = editors()[kind]
+    result = adapter.edit_creation_prompt(db, access, works.Prompt(text="直接改好的草稿"),
+                                         **context)
+    assert result["draft_change"] == dict(kind=kind, draft_id=reference["draft_id"], version=1,
+                                          text="直接改好的草稿")
+    assert contracts.event_fields(f"edit_{kind}_creation_prompt", result)["draft_change"] == result["draft_change"]
+
+
 @pytest.mark.parametrize("kind", ["image", "video", "audio"])
 def test_suggestion_is_not_an_edit(accounts, kind):
     (client, _, _), db = accounts

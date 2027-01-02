@@ -9,7 +9,8 @@ function channel(account: string, kind: string, id: string) {
   return new BroadcastChannel(`workbench:${account}:${kind}:${id}`);
 }
 
-export function useDraftAssist(account: string, kind: string, snapshot: string, suggest: (text?: string) => void) {
+export function useDraftAssist(account: string, kind: string, snapshot: string, suggest: (text?: string) => void,
+  change?: (text: string) => void) {
   const [id] = useState(() => crypto.randomUUID?.());
   const version = useRef(1);
   const previous = useRef(snapshot);
@@ -24,6 +25,7 @@ export function useDraftAssist(account: string, kind: string, snapshot: string, 
     suggest(undefined);
     if (!id || !window.BroadcastChannel) return;
     const port = channel(account, kind, id);
+    const changePort = new BroadcastChannel(`workbench-draft-change:${account}:${kind}:${id}`);
     const seen = new Set<string>();
     port.onmessage = ({ data }) => {
       if (!acceptsSuggestion(target, data) || version.current !== target.version) return;
@@ -33,8 +35,14 @@ export function useDraftAssist(account: string, kind: string, snapshot: string, 
       }
       port.postMessage({ received: data.key });
     };
-    return () => port.close();
-  }, [account, id, kind, snapshot, suggest]);
+    changePort.onmessage = ({ data }) => {
+      if (data?.kind !== kind || data.draft_id !== id || data.version !== target.version ||
+          typeof data.text !== "string" || !data.text.trim()) return;
+      change?.(data.text);
+      suggest(undefined);
+    };
+    return () => { port.close(); changePort.close(); };
+  }, [account, id, kind, snapshot, suggest, change]);
   function assist(mention: WorkMention, text: string, inline = true) {
     setError("");
     if (!("work_id" in mention.reference)) {

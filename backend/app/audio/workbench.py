@@ -12,4 +12,5 @@ def suggestion(reference, text):
 
 
 adapter = Collaboration("audio", lambda db, access, value: resolve_reference(db, access.user_id, value),
-    ("edit_audio_segment", "save_audio_script"), ("submit_audio", "control_audio", "inspect_audio"), suggestion)
+    change_tools=("edit_audio_segment", "save_audio_script"),
+    candidate_tools=("submit_audio", "control_audio", "inspect_audio"), suggestion=suggestion)

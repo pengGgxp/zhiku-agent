@@ -16,8 +16,10 @@ def editors():
 def adapters():
     from app.audio.workbench import adapter as audio
     return {audio.kind: audio, **{kind: Collaboration(kind, editor.resolve,
-            (f"edit_{kind}_work_prompt",), editor.candidate_tools, editor.suggestion)
-            for kind, editor in editors().items()}}
+        change_tools=(f"edit_{kind}_work_prompt",),
+        candidate_tools=editor.candidate_tools, suggestion=editor.suggestion,
+        draft_change_tools=(f"edit_{kind}_creation_prompt",))
+        for kind, editor in editors().items()}}
 
 
 def declarations(db, access):
@@ -28,3 +30,7 @@ def declarations(db, access):
         yield BusinessTool(f"edit_{kind}_work_prompt", f"修改{editor.label}作品提示词",
             f"仅在明确要求时修改本条消息引用的已保存{editor.label}作品的提示词，不生成、不扣费。",
             Prompt, editor.edit_prompt)
+        yield BusinessTool(f"edit_{kind}_creation_prompt", f"修改{editor.label}草稿提示词",
+            f"仅在明确要求时修改本条消息引用的未保存{editor.label}草稿提示词，不生成、不扣费。"
+            "用户要求讨论或提供方案时不要调用此工具。",
+            Prompt, editor.edit_creation_prompt)

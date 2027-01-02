@@ -58,13 +58,21 @@ export function WorkResults({ reference, events, preceding, text }: {
   const surface = useWorkspaceWork();
   const { session } = useAuth();
   useEffect(() => {
-    if (!window.BroadcastChannel || !events || surface?.embedded) return;
+    if (!window.BroadcastChannel || !events) return;
     for (const event of events) {
       const change = event.work_change;
-      if (!change || event.status !== "completed") continue;
-      const port = new BroadcastChannel(`saved-work:${session.user.id}:${change.kind}:${change.work_id}`);
-      port.postMessage(change);
-      port.close();
+      if (event.status !== "completed") continue;
+      if (change) {
+        const port = new BroadcastChannel(`saved-work:${session.user.id}:${change.kind}:${change.work_id}`);
+        port.postMessage(change);
+        port.close();
+      }
+      const draft = event.draft_change;
+      if (draft) {
+        const port = new BroadcastChannel(`workbench-draft-change:${session.user.id}:${draft.kind}:${draft.draft_id}`);
+        port.postMessage(draft);
+        port.close();
+      }
     }
   }, [events, session.user.id, surface?.embedded]);
   if (!surface || surface.embedded) return null;

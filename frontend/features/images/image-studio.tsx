@@ -16,7 +16,6 @@ import { qualities, StudioBoard } from "./studio-board";
 import { message, useStudioTask, type Settings } from "./use-studio-task";
 import "./image-studio.css";
 import "./image-editor.css";
-import { PromptAssist } from "./prompt-assist";
 import dynamic from "next/dynamic";
 import { useMediaWork } from "../workspace/media-work";
 const ImageEditor = dynamic(() => import("./image-editor"), { ssr: false });
@@ -61,9 +60,6 @@ export function ImageStudio({ account, workId }: { account: string; workId?: str
   const [expanded, expand] = useState(false);
   const [revision, reload] = useState(0);
   const input = useRef<HTMLTextAreaElement>(null);
-  const [preview, setPreview] = useState<string>();
-  const [assisting, wait] = useState(false);
-  const reviewing = preview !== undefined;
   const fileInput = useRef<HTMLInputElement>(null);
   const [picker, pick] = useState<"edit" | "reference">();
   const local = useRef<HTMLInputElement>(null);
@@ -88,8 +84,9 @@ export function ImageStudio({ account, workId }: { account: string; workId?: str
     state: { prompt, selected: draft.selected, count, quantity, refs: savedRefs,
       choice: choice && { size: choice.size, quality: choice.quality } },
     selection: savedRefs.some(item => item.id === selectedRef) ? { reference_id: selectedRef } : undefined,
-    blocked: uploading || assisting || reviewing || !refs.every(isReady),
-    restore: ({ quantity, ...value }) => { selectRef(""); setDraft(value); setQuantity(quantity); setPreview(undefined); },
+    blocked: uploading || !refs.every(isReady),
+    showDraftProposal: false,
+    restore: ({ quantity, ...value }) => { selectRef(""); setDraft(value); setQuantity(quantity); },
     clear: () => { setDraft({ ...blank, selected: models.find(m => m.operation === "generate")?.model_id ?? "" }); setQuantity(1); },
     adopt: prompt => change({ prompt }),
   });
@@ -208,7 +205,6 @@ export function ImageStudio({ account, workId }: { account: string; workId?: str
           setEditor(undefined);
         }} />}
       <section className="studio-composer" aria-label="图片创作">
-        {work.proposal}
         <fieldset disabled={work.busy || !!state.busy || uploading || loading}>
           {!!refs.length && <div className="studio-refs">
             {refs.map((ref, i) => <div key={ref.local?.key ?? ref.id} className="studio-thumb">
@@ -222,13 +218,10 @@ export function ImageStudio({ account, workId }: { account: string; workId?: str
                 onClick={() => changeRefs(refs.filter((_, index) => index !== i))}><X size={15} /></button>
             </div>)}
           </div>}
-          <div className="studio-writing"><textarea ref={input} aria-label={reviewing ? "提示词预览" : editing ? "修改要求" : "画面描述"} rows={reviewing ? 4 : 2}
+          <div className="studio-writing"><textarea ref={input} aria-label={editing ? "修改要求" : "画面描述"} rows={2}
             placeholder={editing ? "描述要保留和修改的内容…" : "描述你想要的画面…"}
-            value={preview ?? prompt} readOnly={assisting} maxLength={12000}
-            onChange={event => reviewing ? setPreview(event.target.value) : change({ prompt: event.target.value })} />
-            <PromptAssist account={account} text={prompt} references={refs.length} apply={prompt => change({ prompt })}
-              preview={preview} setPreview={setPreview} busy={assisting} wait={wait}
-              focus={() => requestAnimationFrame(() => input.current?.focus({preventScroll:true}))} />
+            value={prompt} maxLength={12000}
+            onChange={event => change({ prompt: event.target.value })} />
           </div>
           <div className="studio-tools studio-sources">
             {work.assistButton(started)}
@@ -263,7 +256,7 @@ export function ImageStudio({ account, workId }: { account: string; workId?: str
                 options={Array.from({ length: spec.max_count }, (_, i) => ({ value: String(i + 1), label: `${i + 1} 张/任务` }))}
                 onChange={value => change({ count: Number(value) })} />
             </div>}
-            <button className="studio-submit" disabled={!work.canSubmit || assisting || reviewing || !quote || !settings?.prompt || state.busy || !!state.pending}
+            <button className="studio-submit" disabled={!work.canSubmit || !quote || !settings?.prompt || state.busy || !!state.pending}
               onClick={async () => { if (await state.submit()) {
                 setFilter("全部");
                 const studio = input.current?.closest(".image-studio");
@@ -290,7 +283,7 @@ export function ImageStudio({ account, workId }: { account: string; workId?: str
       {!!state.tasks.length && <StudioBoard focus={focus} account={account} tasks={state.tasks} update={state.update} filter={filter} setFilter={setFilter}
         loadMore={state.loadMore} loadingMore={state.loadingMore}
         edit={file => open({ id: file.id, version: file.version, revision: file.revision, name: file.path.split("/").at(-1) || "图片" })}
-        disabled={uploading || loading || state.busy || assisting || reviewing} canEdit={models.some(m => m.operation === "edit")}
+        disabled={uploading || loading || state.busy} canEdit={models.some(m => m.operation === "edit")}
         reuse={s => {
           setQuantity(1);
           change({ selected: s.model_id, choice: { size: s.size, quality: s.quality }, count: s.count,

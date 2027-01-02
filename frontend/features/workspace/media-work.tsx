@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { MessageCirclePlus, ArrowLeft, ArrowRight, FilePenLine, Trash2, Pencil, Search } from "lucide-react";
 import { GeneratedImagePreview } from "../images/generated-image-preview";
 import { WorkspaceHeader } from "./workspace-header";
@@ -18,7 +18,7 @@ type Work<T> = Summary & { state: T };
 type Props<T> = {
   account: string; kind: string; label: string; workId?: string; state: T;
   restore: (value: T) => void; adopt: (text: string) => void; clear: () => void;
-  hasFile: boolean; selection?: Record<string, string>; blocked?: boolean;
+  hasFile: boolean; selection?: Record<string, string>; blocked?: boolean; showDraftProposal?: boolean;
 };
 
 function snapshot(value: unknown): string {
@@ -30,7 +30,7 @@ function snapshot(value: unknown): string {
 }
 
 export function useMediaWork<T extends { prompt: string }>(props: Props<T>) {
-  const { account, kind, label, workId, state, restore, adopt, clear, selection, blocked } = props;
+  const { account, kind, label, workId, state, restore, adopt, clear, selection, blocked, showDraftProposal = true } = props;
   const base = `/workbench/${kind}/works`;
   const surface = useWorkspaceWork();
   const router = useRouter();
@@ -61,7 +61,9 @@ export function useMediaWork<T extends { prompt: string }>(props: Props<T>) {
   live.current = current;
   const dirty = work ? current !== snapshot(work.state) || title !== work.title : !!(state.prompt.trim() || props.hasFile);
   const target = work && { work_id: work.work_id, version: work.version };
-  const { assist, error: assistError, id } = useDraftAssist(account, kind, snapshot([work?.work_id, state, title]), suggest);
+  const applyDraftChange = useCallback((text: string) => { if (!work) adopt(text); }, [work, adopt]);
+  const { assist, error: assistError, id } = useDraftAssist(account, kind, snapshot([work?.work_id, state, title]), suggest,
+    applyDraftChange);
   const active = surface?.work?.kind === kind && surface.work.id === workId;
   const change = active ? surface?.change : undefined;
   const outdated = !!(work && (externalVersion > work.version ||
@@ -202,11 +204,9 @@ export function useMediaWork<T extends { prompt: string }>(props: Props<T>) {
       router.push(`/?chat=1&assist=${token}`);
       return;
     }
-    const text = state.prompt ? `当前提示词：${state.prompt}\n` : "";
     if (started && work) assist({ label: work.title, reference: { kind, ...target!,
-      selection: selected } }, text);
-    else assist({ label: `${label}草稿`, reference: { kind: `${kind}_creation` as const, draft_id: id, version: 1 } },
-      `${text}请给出一条可直接采用的${label}提示词建议，不生成。`);
+      selection: selected } }, "");
+    else assist({ label: `${label}草稿`, reference: { kind: `${kind}_creation` as const, draft_id: id, version: 1 } }, "");
   }
   const locked = pending || dirty || outdated;
   useEffect(() => {
@@ -215,11 +215,11 @@ export function useMediaWork<T extends { prompt: string }>(props: Props<T>) {
     window.addEventListener("beforeunload", preventLoss);
     return () => window.removeEventListener("beforeunload", preventLoss);
   }, [dirty, saving]);
-  const proposalView = proposal ? <div className="media-proposal"><strong>Agent 建议</strong><p>{proposal}</p>
+  const proposalView = showDraftProposal && proposal ? <div className="media-proposal"><strong>Agent 建议</strong><p>{proposal}</p>
     <button onClick={() => suggest(undefined)}>忽略</button>
     <button disabled={pending || proposal.length > 12000} onClick={() => {
       setUndo({ before: state.prompt, after: proposal }); adopt(proposal); suggest(undefined);
-    }}>采用建议</button></div> : undo && undo.after === state.prompt && <div className="media-proposal">已采用建议
+    }}>采用建议</button></div> : showDraftProposal && undo && undo.after === state.prompt && <div className="media-proposal">已采用建议
       <button onClick={() => { adopt(undo.before); setUndo(undefined); }}>撤回</button></div>;
   function controls(started: boolean) {
     const editing = opened || started;
